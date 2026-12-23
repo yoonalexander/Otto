@@ -1,0 +1,40 @@
+# Roadmap
+
+Statuses: planned → implemented → verified → reviewed. Only Phase 0 is authorized.
+
+## Phase 0 – Foundation: **Implemented, awaiting final review**
+- P0-1 Environment inspection, stack evaluation, docs – implemented.
+- P0-R1 Review corrections (decisions, cancellation design, hotkey strategy, cleanup table, GUI gate, license, consistency) – implemented.
+- Exit: technical lead approval. Nothing beyond Phase 0 is authorized.
+
+## Phase 1 – Native input engine (planned)
+- **P1-1 Project skeleton.** Cargo crate, module stubs, release profile (`opt-level="s"`, LTO, `strip`, `panic="unwind"`), `.gitignore`, `windows-integration` feature, check script. *AC:* `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` pass with one trivial test; no engine logic; no GUI deps.
+- P1-2 Key model and validation (keys, modifiers, F/nav/numpad, hold, repeat). *AC:* unit tests incl. invalid combos.
+- P1-3 `InputSink` trait, `MockInput`, `HeldInputs` tracker with `release_all`. *AC:* tests for tracking and release, only own inputs.
+- P1-4 Win32 keyboard `SendInput` backend. *AC:* partial/failed results handled (mock-tested); manual ignored test passes.
+- P1-5 Mouse model/validation and Win32 mouse backend, current-position clicks, restore cursor. *AC:* same pattern.
+
+## Phase 2 – Scheduler and cancellation (planned)
+- P2-1 `Clock`, deadline grid, interval mode, ordering, missed-tick skipping. *AC:* zero drift in simulated 24 h.
+- P2-2 `Control` object, `wait_until`, generations, dispatch gate (ARCHITECTURE §4). *AC:* tests for lost wakeup, cancel-before-dispatch, stale generation, duplicate stop.
+- P2-3 Lifecycle state machine, pause/resume, shutdown-with-timeout, panic guard. *AC:* rapid start/stop storm and shutdown tests.
+- P2-4 Timing/latency harness (real clock, mock input): request/acknowledgment/cleanup latencies. *AC:* measured values recorded, not assumed.
+
+## Phase 3 – GUI (planned)
+- **P3-0 GUI performance gate spike** (before any real GUI work). *AC:* all criteria in ARCHITECTURE §8 measured and recorded; go/no-go decision documented.
+- P3-1 Main window and action list. P3-2 Action editing and validation messages. P3-3 Key capture. P3-4 Controls, log panel, themes. *AC:* basic action configured and started in ≈15 s; idle CPU/RAM within gate.
+
+## Phase 4 – Display (planned)
+P4-1 Monitor enumeration + DPI manifest. P4-2 Coordinate conversion (pure, property-tested). P4-3 Position picker. P4-4 Topology change handling. *AC:* tests + manual multi-monitor/DPI matrix.
+
+## Phase 5 – Hotkeys and tray (planned)
+P5-1 Hotkey thread and registration errors. P5-2 Conflict validation and runtime guard (ARCHITECTURE §6). P5-3 Emergency stop integration with measured latencies. P5-4 Tray and graceful exit. P5-5 Sleep/lock handling.
+
+## Phase 6 – Advanced automation (planned)
+P6-1 Sequence mode. P6-2 Scheduled mode (date-time library decision, DST/clock tests). P6-3 Profiles CRUD. P6-4 Storage: `%LOCALAPPDATA%\Otto`, `portable.flag`, unwritable directory behavior, atomic writes, migration, corruption recovery. P6-5 Import/export.
+
+## Phase 7 – Release (planned)
+Security review; ≥ 8 h soak; integration matrix; benchmarks; `cargo audit`; UI polish; icon/metadata/manifest; portable `Otto.exe`; reproducible build and release docs.
+
+## Open questions
+None blocking P1-1.
