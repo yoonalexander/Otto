@@ -53,3 +53,30 @@ fn real_display_enumerate_monitors() {
         .expect("EnumDisplayMonitors should return at least one monitor");
     eprintln!("enumerated {} monitor(s): {monitors:#?}", monitors.len());
 }
+
+#[test]
+#[ignore = "Registers a temporary global hotkey (Ctrl+Alt+Shift+F24) and immediately unregisters it."]
+fn real_hotkey_register_and_shutdown() {
+    use otto::hotkeys::conflict::{ControlHotkeyRole, HotkeyBinding, HotkeyModifiers};
+    use otto::hotkeys::win::HotkeyThreadHandle;
+    use std::sync::mpsc;
+
+    eprintln!(
+        "WARNING: About to register temporary global hotkey Ctrl+Alt+Shift+F24 via \
+         Win32 RegisterHotKey and immediately unregister it."
+    );
+    let binding = HotkeyBinding {
+        role: ControlHotkeyRole::EmergencyStop,
+        key: Key::F24,
+        modifiers: HotkeyModifiers {
+            ctrl: true,
+            alt: true,
+            shift: true,
+            win: false,
+        },
+    };
+    let (tx, _rx) = mpsc::channel();
+    let handle = HotkeyThreadHandle::spawn(vec![binding], tx)
+        .expect("RegisterHotKey for Ctrl+Alt+Shift+F24 should succeed");
+    handle.shutdown();
+}
