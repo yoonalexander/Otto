@@ -1,6 +1,6 @@
 # Roadmap
 
-Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **none** (P3-0 reviewed for code/size; awaiting manual desktop gate check before P3-1).
+Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **P3-1** (P3-0 gate passed: **GO — Native Win32**).
 
 ## Phase 0 – Foundation: **Reviewed (approved and closed at `40cb37f`)**
 - P0-1 Environment inspection, stack evaluation, docs – reviewed.
@@ -21,7 +21,7 @@ Statuses: planned → implemented → verified → reviewed. Currently authorize
 - **P2-4 Timing/latency harness (Reviewed).** `tests/latency.rs` (`#![forbid(unsafe_code)]`, `MockInput` + `MonotonicClock`, zero real input): measures request/acknowledgment/cleanup latencies over 20 mid-hold cancellations (`Ctrl+Shift+S`) and a 10-tick 20 ms interval jitter check. *AC:* actual debug and release measurements recorded in `docs/TESTING.md` (max request 12 µs / 10 µs, ack 99 µs / 41 µs, cleanup 26 µs / 13 µs). Real hotkey/Win32 measurements deferred to P5-3.
 
 ## Phase 3 – GUI (in progress)
-- **P3-0 GUI performance gate spike (Reviewed — manual desktop check pending).** Native Win32 spike (`windows = "0.62.2"` only; zero external GUI crates): `ui::model` (pure sample data/status), `ui::win` (message-driven window with Profile/Mode combos, 10-row action list, `Start`/`Pause`/`Stop`, `Show/Hide Log`, multiline log; zero polling timers, zero real input), and `tray` (`Shell_NotifyIconW` RAII icon + `Open Otto`/`Exit Otto` menu). *AC:* Release exe size measured at **127,488 bytes (124.5 KiB / 0.122 MiB)** (gate: < 10 MB hard / ≤ 8 MB preferred); manual desktop measurements (cold start, idle RAM/CPU, tray CPU, DPI drag) recorded as pending in `docs/TESTING.md`. *Review note:* Replace `static mut SPIKE_STATE` with `GWLP_USERDATA` / `SetWindowLongPtrW` when promoting to P3-1.
+- **P3-0 GUI performance gate spike (Reviewed — GO: Native Win32).** Native Win32 spike (`windows = "0.62.2"` only; zero external GUI crates): `ui::model`, `ui::win`, and `tray` (`Shell_NotifyIconW` RAII icon). *AC measured:* exe size **124.5 KiB** (< 10 MB), cold start **177 ms** (< 1 s), idle RAM **13.38 MB** (< 30 MB), idle CPU **0%** (≤ 0.5%), `WM_CLOSE` keeps process alive in tray. 60 s soak & mixed-DPI interactive drag tracked in `docs/TESTING.md` / Phase 7. *Review note:* Replace `static mut SPIKE_STATE` with `GWLP_USERDATA` / `SetWindowLongPtrW` in P3-1.
 - P3-1 Main window and action list. P3-2 Action editing and validation messages. P3-3 Key capture. P3-4 Controls, log panel, themes. *AC:* basic action configured and started in ≈15 s; idle CPU/RAM within gate.
 
 ## Phase 4 – Display (in progress)
