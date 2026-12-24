@@ -1,6 +1,6 @@
 # Roadmap
 
-Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **P6-1** (P5-1 and P5-2 reviewed; P3-0 deferred until after core P4/P5/P6 packages).
+Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **none** (P4-1, P4-2, P5-1, P5-2, and P6-1 reviewed; pausing for P3-0 GUI performance gate).
 
 ## Phase 0 – Foundation: **Reviewed (approved and closed at `40cb37f`)**
 - P0-1 Environment inspection, stack evaluation, docs – reviewed.
@@ -32,8 +32,8 @@ Statuses: planned → implemented → verified → reviewed. Currently authorize
 - **P5-1 Win32 `RegisterHotKey` message-thread wrapper (Reviewed).** `hotkeys::backend` (`#![forbid(unsafe_code)]`: `HotkeyEvent`, `HotkeyError`, ID round-trip, `1409` error formatting) and `hotkeys::win` (`HotkeyThreadHandle`, `MOD_NOREPEAT`, `PeekMessageW` queue init, `GetMessageW`/`PostThreadMessageW(WM_QUIT)` shutdown, rollback on partial registration failure via `RawHotkeyRegistrar` seam; zero global hooks). *AC:* unit tests for modifier flags, IDs, `1409` formatting, duplicate rejection, and partial rollback pass; live hotkey test gated behind `windows-integration` + `#[ignore]`.
 - **P5-2 Hotkey conflict validation and runtime guard (Reviewed).** `hotkeys::conflict` (`#![forbid(unsafe_code)]`, zero Win32/deps): `ControlHotkeyRole`, side-independent `HotkeyModifiers`, `HotkeyBinding` (default `F8`/`F9`), `effective_modifiers`, `validate_hotkey_bindings`, conservative cross-action `validate_actions_against_hotkeys`, and fail-safe `RuntimeHotkeyGuard` (never suppresses incoming emergency stop). *AC:* duplicate, bare-key, superset, cross-action held modifier, safe action, and runtime guard unit tests pass. P5-3/P5-4/P5-5 remain planned.
 
-## Phase 6 – Advanced automation (planned)
-P6-1 Sequence mode. P6-2 Scheduled mode (date-time library decision, DST/clock tests). P6-3 Profiles CRUD. P6-4 Storage: `%LOCALAPPDATA%\Otto`, `portable.flag`, unwritable directory behavior, atomic writes, migration, corruption recovery. P6-5 Import/export.
+## Phase 6 – Advanced automation (in progress)
+- **P6-1 Sequence mode (Reviewed).** `scheduler::sequence` (`#![forbid(unsafe_code)]`, zero Win32/deps): `SequenceRepeat` (`Once`, `Count(n >= 1)`, `Infinite`), `SequenceStep` (`delay_before`, `hold <= MAX_HOLD`), `SequencePlan`, `SequenceError`, and deterministic zero-sleep `SequenceRunner` (saturating cycle counter, `reset`, `completed_cycles`, `is_finished`). *AC:* unit tests for `Once`, `Count(3)`, `Infinite`, validation errors, `reset`, and `FakeClock` step deadlines pass. P6-2/P6-3/P6-4/P6-5 remain planned.
 
 ## Phase 7 – Release (planned)
 Security review; ≥ 8 h soak; integration matrix; benchmarks; `cargo audit`; UI polish; icon/metadata/manifest; portable `Otto.exe`; reproducible build and release docs.
