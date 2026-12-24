@@ -1,3 +1,8 @@
-//! Keyboard and mouse input dispatch and held-input tracking.
+//! Keyboard and mouse input description, dispatch and held-input tracking.
 //!
-//! Not yet implemented (see ROADMAP.md).
+//! Currently only the pure keyboard model exists ([`key`], [`keyboard`]). Dispatch,
+//! held-input tracking and the Win32 backend arrive in later work packages
+//! (see ROADMAP.md).
+
+pub mod key;
+pub mod keyboard;

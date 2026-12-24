@@ -23,6 +23,12 @@ tests/           deterministic tests; tests/windows_integration (feature-gated)
 
 **GUI independence:** the engine exposes a plain Rust API (`Command` in, `Snapshot`/events out, no framework types). `ui/` is a thin adapter; replacing egui with native Win32 controls must not touch `automation`, `scheduler`, `input`, `display` (core), `profiles`.
 
+### Keyboard model and separation of concerns (P1-2)
+- `input::key` defines `Key`, `Modifier` (left/right), validated `Modifiers` and `KeyChord`; `input::keyboard` defines `KeyboardAction` (chord + hold duration). These are pure and contain no Windows virtual-key codes.
+- A `KeyboardAction` describes only the input operation. Repeat counts, intervals, sequence delays, schedules and lifecycle state live in `automation`/`scheduler`.
+- A standalone modifier press and a key-with-modifiers chord are distinct representations; a chord without a primary key is unrepresentable. Left+right of one modifier in a chord is rejected as ambiguous.
+- Keys are logical keys, not layout-dependent characters or physical scan codes. The Win32 backend (P1-4) alone translates them to `SendInput` data.
+- `MAX_HOLD` (1 hour) is a documented safety bound against unit mistakes that would leave a key down, not a technical limit.
 ## 2. Decisions
 | Topic | Decision |
 |---|---|
