@@ -29,6 +29,14 @@ tests/           deterministic tests; tests/windows_integration (feature-gated)
 - A standalone modifier press and a key-with-modifiers chord are distinct representations; a chord without a primary key is unrepresentable. Left+right of one modifier in a chord is rejected as ambiguous.
 - Keys are logical keys, not layout-dependent characters or physical scan codes. The Win32 backend (P1-4) alone translates them to `SendInput` data.
 - `MAX_HOLD` (1 hour) is a documented safety bound against unit mistakes that would leave a key down, not a technical limit.
+
+### Input dispatch contract and held-input tracking (P1-3)
+- `input::event` defines typed `KeyboardInput` (`Key` | `Modifier`) and `InputEvent` (`KeyDown` | `KeyUp`), plus deterministic chord expansion (modifiers pressed in canonical order, primary key last; released in exact reverse).
+- `input::sink::InputSink::dispatch(&mut self, events: &[InputEvent]) -> Result<(), DispatchError>` submits ordered batches: `Ok(())` means all accepted; `DispatchError::Failed` means 0 accepted; `DispatchError::Partial { accepted, .. }` means the first `accepted` events (`0 < accepted < len`) were accepted. Acceptance by the OS does not prove the target application processed the input. Sinks do not retry internally.
+- `input::held::HeldInputs` tracks confirmed key-downs in acquisition order and removes entries only after confirmed key-ups. Duplicate key-downs and unmatched key-ups are rejected before calling the sink (overlapping-action coordination belongs to the Phase 2 scheduler).
+- **Fail-closed on invalid sink responses:** if a sink reports `Partial { accepted, .. }` with `accepted == 0` or `accepted >= batch.len()`, `HeldInputs` does not panic or slice out of bounds; it conservatively retains targeted key-ups and records targeted key-downs as potentially held, returning `HeldInputError::InvalidSinkResponse`.
+- **Cleanup (`release_all`):** releases only tracked inputs in reverse acquisition order, one `KeyUp` per tracked input, continuing best-effort on individual failures. Only confirmed releases are removed; unresolved entries stay tracked and return `Err(CleanupError)` so cleanup can never falsely report success. Calling `release_all` again attempts the remaining entries. No `Drop`-based dispatch yet (P2-3).
+- **Physical input limitation:** tracking synthetic key-downs does not grant exclusive ownership of physical keys; physical and synthetic input may interact. `MockInput` verifies the contract in memory and does not verify Windows behavior.
 ## 2. Decisions
 | Topic | Decision |
 |---|---|

@@ -1,6 +1,6 @@
 # Roadmap
 
-Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **P1-2** only.
+Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **P1-3** only.
 
 ## Phase 0 – Foundation: **Reviewed (approved and closed at `40cb37f`)**
 - P0-1 Environment inspection, stack evaluation, docs – reviewed.
@@ -9,8 +9,8 @@ Statuses: planned → implemented → verified → reviewed. Currently authorize
 
 ## Phase 1 – Native input engine (in progress)
 - **P1-1 Project skeleton (Reviewed).** Cargo crate, module stubs, release profile (`opt-level="s"`, LTO, `strip`, `panic="unwind"`), `.gitignore`, `windows-integration` feature, check script. *AC:* `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`, `cargo test --all-features`, `cargo build --release` pass with one smoke test; `scripts/check.ps1` passes; no engine logic; no GUI deps.
-- **P1-2 Keyboard model and validation (Implemented, verified, awaiting review).** Pure `input::key` (keys, left/right modifiers, `KeyChord`) and `input::keyboard` (`KeyboardAction` = chord + hold, `MAX_HOLD`), typed `KeyValidationError`, labels. Repeat counts/intervals/delays are scheduler concerns and are not part of the action. *AC:* unit tests for key categories, chords, duplicate/conflicting modifiers, hold bounds/overflow, labels; no dependencies, no Win32, no real input.
-- P1-3 `InputSink` trait, `MockInput`, `HeldInputs` tracker with `release_all`. *AC:* tests for tracking and release, only own inputs.
+- **P1-2 Keyboard model and validation (Reviewed).** Pure `input::key` (keys, left/right modifiers, `KeyChord`) and `input::keyboard` (`KeyboardAction` = chord + hold, `MAX_HOLD`), typed `KeyValidationError`, labels. Repeat counts/intervals/delays are scheduler concerns and are not part of the action. *AC:* unit tests for key categories, chords, duplicate/conflicting modifiers, hold bounds/overflow, labels; no dependencies, no Win32, no real input.
+- **P1-3 Input abstraction and held-input tracking (Implemented, verified, awaiting review).** Typed `KeyboardInput`/`InputEvent`, deterministic chord expansion (`press_events`/`release_events`), `InputSink` + `DispatchError` (preserving partial accepted count), `HeldInputs` (conservative ownership, fail-closed on invalid sink responses, best-effort reverse-order `release_all` with `CleanupReport`/`CleanupError`), and scripted `MockInput`. *AC:* unit tests for expansion, partial dispatch, duplicate/unmatched rejection, invalid sink counts, cleanup failure/retry, and mock isolation; no Win32, no dependencies, no real input.
 - P1-4 Win32 keyboard `SendInput` backend. *AC:* partial/failed results handled (mock-tested); manual ignored test passes.
 - P1-5 Mouse model/validation and Win32 mouse backend, current-position clicks, restore cursor. *AC:* real-input tests exist only behind `windows-integration` + `#[ignore]`; `cargo test` and `cargo test --all-features` send no real input.
 

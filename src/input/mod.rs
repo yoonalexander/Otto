@@ -1,8 +1,14 @@
 //! Keyboard and mouse input description, dispatch and held-input tracking.
 //!
-//! Currently only the pure keyboard model exists ([`key`], [`keyboard`]). Dispatch,
-//! held-input tracking and the Win32 backend arrive in later work packages
+//! Currently implements the platform-independent keyboard model ([`key`], [`keyboard`]),
+//! typed events and chord expansion ([`event`]), the [`sink::InputSink`] contract,
+//! held-input tracking and cleanup ([`held`]), and the deterministic [`mock::MockInput`].
+//! The Win32 `SendInput` backend and mouse support arrive in P1-4 and P1-5
 //! (see ROADMAP.md).
 
+pub mod event;
+pub mod held;
 pub mod key;
 pub mod keyboard;
+pub mod mock;
+pub mod sink;
