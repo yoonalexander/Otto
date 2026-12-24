@@ -1,3 +1,7 @@
-//! User interface (the only module that may depend on a GUI framework).
+//! User interface (native Win32 spike for P3-0; zero external GUI crates).
 //!
-//! Not yet implemented (see ROADMAP.md).
+//! Pure spike model lives in [`model`] (`#![forbid(unsafe_code)]`).
+//! Native Win32 window implementation lives in [`win`].
+
+pub mod model;
+pub mod win;

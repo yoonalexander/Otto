@@ -214,7 +214,7 @@ Result: pass → continue with egui. Marginal fail → try tuning (repaint polic
 ### Active
 | Crate | Version | License | Features | Justification |
 |---|---|---|---|---|
-| `windows` | `0.62.2` | `MIT OR Apache-2.0` | `Win32_Foundation`, `Win32_Graphics_Gdi`, `Win32_System_Threading`, `Win32_UI_HiDpi`, `Win32_UI_Input_KeyboardAndMouse`, `Win32_UI_WindowsAndMessaging` | Minimal Win32 bindings for P1-4/P1-5 `SendInput` / `GetLastError` / `GetSystemMetrics` / `GetCursorPos`, P4-1 `EnumDisplayMonitors` / `GetMonitorInfoW` / `GetDpiForMonitor`, and P5-1 `RegisterHotKey` / `UnregisterHotKey` / `GetCurrentThreadId` / message loop. No async, network, or GUI features enabled. |
+| `windows` | `0.62.2` | `MIT OR Apache-2.0` | `Win32_Foundation`, `Win32_Graphics_Gdi`, `Win32_System_LibraryLoader`, `Win32_System_Threading`, `Win32_UI_HiDpi`, `Win32_UI_Input_KeyboardAndMouse`, `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging` | Minimal Win32 bindings for P1-4/P1-5 `SendInput` / `GetLastError` / `GetSystemMetrics` / `GetCursorPos`, P4-1 `EnumDisplayMonitors` / `GetMonitorInfoW` / `GetDpiForMonitor`, P5-1 `RegisterHotKey` / `UnregisterHotKey` / `GetCurrentThreadId` / message loop, and P3-0 native Win32 spike + `Shell_NotifyIconW` tray (`src/ui/win.rs`, `src/tray/mod.rs`). No async, network, or external GUI crates enabled. |
 
 ### Provisional (not yet added)
 `eframe`, `serde`, `serde_json`, `tray-icon`, build-time `winresource`. Date/time library for Scheduled mode decided in P6-2. `cargo audit` required; `cargo-deny` is not installed and not required.

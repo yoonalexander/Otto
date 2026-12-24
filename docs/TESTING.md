@@ -36,5 +36,22 @@ Measured via `tests/latency.rs` (`cargo test --test latency -- --nocapture` and 
 
 Max overshoot (~15.2–15.7 ms) matches the default Windows system timer tick (~15.6 ms); `timeBeginPeriod(1)` evaluation remains scheduled per `docs/ARCHITECTURE.md` §7.
 
+## P3-0 Native Win32 Spike (`windows = "0.62.2"` only)
+Representative native Win32 window + built-in controls (Profile combo, Mode combo, 10-row action list, `Start`/`Pause`/`Stop`, `Show/Hide Log`, read-only multiline log) + `Shell_NotifyIconW` system tray (`Open Otto` / `Exit Otto`). Strictly message-driven (`GetMessageW`); zero external GUI crates, zero polling timers, zero real input dispatch.
+
+### Measured automatically
+| Criterion | Measured value | Gate threshold | Status |
+|---|---|---|---|
+| Release exe size (`target\release\Otto.exe`) | **127,488 bytes (124.5 KiB / 0.122 MiB)** | < 10 MB (hard), ≤ 8 MB (preferred) | **PASS** |
+| Automated headless tests (`cargo test` / `--all-features`) | 116 passed, 0 failed, 4 ignored | Safe, no GUI window opened | **PASS** |
+
+### Pending manual desktop verification
+- Cold start to first interactive frame (target `< 1 s`, 3 runs)
+- Idle RAM working set, visible window, 60 s (target `< 30 MB`)
+- Idle CPU, visible window, 60 s (target `≤ 0.5%`, zero continuous repaint)
+- Minimized / hidden to tray CPU and working set (target `≤ 0.1% CPU`, no repaint requests)
+- Mixed-DPI drag across 100% / 150% / 200% monitors (PMv2 manifest not yet added)
+- Tray menu `Open Otto` / `Exit Otto`, close/minimize hide-to-tray, and clean icon removal (`NIM_DELETE`)
+
 ## Measurements (Phase 7, with machine specs and date, in docs/BENCHMARKS.md only once measured)
 Timing error (p50/p99/max, ≥ 8 h soak); CPU and working set idle/running/minimized; startup; request, acknowledgment and cleanup latency separately (P2-4 harness, P5-3 with real hotkeys); exe size. The GUI spike (P3-0) uses the criteria in ARCHITECTURE.md §8.
