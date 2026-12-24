@@ -15,5 +15,26 @@ Keyboard/mouse validation; hotkey-conflict validation (bare keys, modifiers, hel
 ## Manual / integration matrix
 Real input into a test window; hotkeys while unfocused; conflicts with another program; DPI 100/150/200%; ≥2 monitors incl. left-of-primary and portrait; hot-unplug; sleep/resume; lock/unlock; elevated target (expected failure reported); forced kill while key held (documents the non-guarantee).
 
+## P2-4 Measured Latencies (`MockInput` + `MonotonicClock` baseline)
+Measured via `tests/latency.rs` (`cargo test --test latency -- --nocapture` and `cargo test --release --test latency -- --nocapture`) on Windows. **Scope note:** this is the in-memory `MockInput` + `MonotonicClock` baseline only; real hotkey + Win32 `SendInput` latencies are deferred to P5-3.
+
+### Cancellation latencies (20 iterations, mid-hold `Ctrl+Shift+S` interrupted inside `wait_until`)
+| Profile | Stage | Min | Median | Max | Project target |
+|---|---|---|---|---|---|
+| Debug (`test`) | Request | 0.002 ms (2 µs) | 0.007 ms (7 µs) | 0.012 ms (12 µs) | < 10 ms |
+| Debug (`test`) | Acknowledgment | 0.003 ms (3 µs) | 0.020 ms (19 µs) | 0.100 ms (99 µs) | < 100 ms |
+| Debug (`test`) | Cleanup | 0.000 ms (0 µs) | 0.004 ms (4 µs) | 0.027 ms (26 µs) | < 100 ms |
+| Release (`--release`) | Request | 0.000 ms (0 µs) | 0.005 ms (4 µs) | 0.010 ms (10 µs) | < 10 ms |
+| Release (`--release`) | Acknowledgment | 0.003 ms (3 µs) | 0.024 ms (23 µs) | 0.042 ms (41 µs) | < 100 ms |
+| Release (`--release`) | Cleanup | 0.000 ms (0 µs) | 0.001 ms (0 µs) | 0.013 ms (13 µs) | < 100 ms |
+
+### Interval jitter sanity check (10 ticks @ 20 ms, default Windows timer resolution)
+| Profile | Min overshoot | Median overshoot | Max overshoot |
+|---|---|---|---|
+| Debug (`test`) | 2.044 ms (2043 µs) | 9.050 ms (9050 µs) | 15.691 ms (15690 µs) |
+| Release (`--release`) | 1.840 ms (1840 µs) | 7.677 ms (7676 µs) | 15.237 ms (15236 µs) |
+
+Max overshoot (~15.2–15.7 ms) matches the default Windows system timer tick (~15.6 ms); `timeBeginPeriod(1)` evaluation remains scheduled per `docs/ARCHITECTURE.md` §7.
+
 ## Measurements (Phase 7, with machine specs and date, in docs/BENCHMARKS.md only once measured)
 Timing error (p50/p99/max, ≥ 8 h soak); CPU and working set idle/running/minimized; startup; request, acknowledgment and cleanup latency separately (P2-4 harness, P5-3 with real hotkeys); exe size. The GUI spike (P3-0) uses the criteria in ARCHITECTURE.md §8.
