@@ -1,6 +1,6 @@
 # Roadmap
 
-Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **P2-3** (P2-2 reviewed).
+Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **P2-4** (P2-3 reviewed).
 
 ## Phase 0 – Foundation: **Reviewed (approved and closed at `40cb37f`)**
 - P0-1 Environment inspection, stack evaluation, docs – reviewed.
@@ -17,7 +17,7 @@ Statuses: planned → implemented → verified → reviewed. Currently authorize
 ## Phase 2 – Scheduler and cancellation (in progress)
 - **P2-1 `Clock`, deadline grid, interval mode, ordering, missed-tick skipping (Reviewed).** `scheduler::clock` (`Clock`, `MonotonicClock`, `FakeClock`) and `scheduler::interval` (`IntervalSpec`, `ScheduleError`, `DueEvent`, `IntervalScheduler` with `#![forbid(unsafe_code)]`, zero Win32/GUI deps). Drift-free `D_n = start + n * interval`, deterministic `(deadline, action_index)` ordering, missed-tick skipping (max 1 event per action with `skipped_ticks`), overflow-safe `u128` nanosecond math. *AC:* zero drift verified across simulated 24 h (86,400 ticks).
 - **P2-2 `Control` state, `wait_until`, generations, dispatch gate, request/acknowledgment split (Reviewed).** `automation::control` (`#![forbid(unsafe_code)]`, zero Win32/GUI deps): `Phase`, mutex-protected `ControlState` + `Condvar` (single source of truth), fixed-priority `classify` (`Shutdown > Cancelled > Superseded > Paused`), `wait_until` with `wait_timeout_while` and per-wake remaining-time recomputation, `begin_run` restricted to `Phase::Idle`, generation-checked pause/resume, strict lock-ordered `dispatch_gate` + `acknowledge_cancel`. *AC:* unit tests for lost/spurious wakeup, priority, cancel-before-dispatch, no dispatch after ack, stale gen, duplicate stop, non-Idle Start rejection, and multi-thread wait interruption.
-- P2-3 Lifecycle state machine, pause/resume, bounded shutdown (`ShutdownComplete` + `recv_timeout`, forced-exit path), panic guard. *AC:* rapid start/stop storm, shutdown, and unresponsive-engine tests. A shutdown-completion message does not by itself make a later `JoinHandle::join()` bounded: the implementation must keep the documented timeout policy even if thread termination is delayed. Failed held-input cleanup must produce an explicit fault (unsafe-to-restart state).
+- **P2-3 Lifecycle state machine, pause/resume, bounded shutdown, panic guard (Reviewed).** `automation::engine` (`#![forbid(unsafe_code)]`, zero Win32/GUI deps): `EngineHandle` (exclusive engine-thread ownership of `HeldInputs`/`InputSink`), `IntervalAction`/`IntervalPlan`, `EngineCommand`/`EngineEvent`, pause releases held inputs, cancel acknowledges then cleans up (failure → `Faulted`, blocking restart until `Recover`), `catch_unwind` panic guard, bounded `shutdown(timeout)` returning `ForcedExitTimeout` without unbounded `join()`. *AC:* unit tests for normal cycle, 20-cycle start/stop storm, pause/resume/stop-from-paused, cleanup failure + recovery, unresponsive timeout, and sink panic.
 - P2-4 Timing/latency harness (real clock, mock input): request/acknowledgment/cleanup latencies. *AC:* measured values recorded, not assumed.
 
 ## Phase 3 – GUI (planned)
