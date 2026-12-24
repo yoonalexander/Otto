@@ -1,14 +1,14 @@
 # Roadmap
 
-Statuses: planned → implemented → verified → reviewed. Only Phase 0 is authorized.
+Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **P1-1** only.
 
-## Phase 0 – Foundation: **Implemented, awaiting final review**
-- P0-1 Environment inspection, stack evaluation, docs – implemented.
-- P0-R1 Review corrections (decisions, cancellation design, hotkey strategy, cleanup table, GUI gate, license, consistency) – implemented.
-- Exit: technical lead approval. Nothing beyond Phase 0 is authorized.
+## Phase 0 – Foundation: **Reviewed (approved and closed at `40cb37f`)**
+- P0-1 Environment inspection, stack evaluation, docs – reviewed.
+- P0-R1 Review corrections (decisions, cancellation design, hotkey strategy, cleanup table, GUI gate, license, consistency) – reviewed.
+- P0-R2 Final safety contracts (shutdown ownership, condvar semantics, request/ack split, test isolation) – reviewed.
 
-## Phase 1 – Native input engine (planned)
-- **P1-1 Project skeleton.** Cargo crate, module stubs, release profile (`opt-level="s"`, LTO, `strip`, `panic="unwind"`), `.gitignore`, `windows-integration` feature, check script. *AC:* `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` pass with one trivial test; no engine logic; no GUI deps.
+## Phase 1 – Native input engine (in progress)
+- **P1-1 Project skeleton (Implemented, verified, awaiting review).** Cargo crate, module stubs, release profile (`opt-level="s"`, LTO, `strip`, `panic="unwind"`), `.gitignore`, `windows-integration` feature, check script. *AC:* `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`, `cargo test --all-features`, `cargo build --release` pass with one smoke test; `scripts/check.ps1` passes; no engine logic; no GUI deps.
 - P1-2 Key model and validation (keys, modifiers, F/nav/numpad, hold, repeat). *AC:* unit tests incl. invalid combos.
 - P1-3 `InputSink` trait, `MockInput`, `HeldInputs` tracker with `release_all`. *AC:* tests for tracking and release, only own inputs.
 - P1-4 Win32 keyboard `SendInput` backend. *AC:* partial/failed results handled (mock-tested); manual ignored test passes.
@@ -16,8 +16,8 @@ Statuses: planned → implemented → verified → reviewed. Only Phase 0 is aut
 
 ## Phase 2 – Scheduler and cancellation (planned)
 - P2-1 `Clock`, deadline grid, interval mode, ordering, missed-tick skipping. *AC:* zero drift in simulated 24 h.
-- P2-2 `Control` state, `wait_until` (interrupt vs. wait predicates), generations, dispatch gate, request/acknowledgment split (ARCHITECTURE §4). *AC:* tests for lost wakeup, spurious wakeup, cancel-before-dispatch, no dispatch after acknowledgment, stale generation, duplicate stop, Start rejected until `Idle`.
-- P2-3 Lifecycle state machine, pause/resume, bounded shutdown (`ShutdownComplete` + `recv_timeout`, forced-exit path), panic guard. *AC:* rapid start/stop storm, shutdown, and unresponsive-engine tests.
+- P2-2 `Control` state, `wait_until` (interrupt vs. wait predicates), generations, dispatch gate, request/acknowledgment split (ARCHITECTURE §4). *AC:* tests for lost wakeup, spurious wakeup, cancel-before-dispatch, no dispatch after acknowledgment, stale generation, duplicate stop, Start rejected until `Idle`. Failed held-input cleanup yields an explicit fault state, and automation must not restart while unresolved held-input cleanup remains.
+- P2-3 Lifecycle state machine, pause/resume, bounded shutdown (`ShutdownComplete` + `recv_timeout`, forced-exit path), panic guard. *AC:* rapid start/stop storm, shutdown, and unresponsive-engine tests. A shutdown-completion message does not by itself make a later `JoinHandle::join()` bounded: the implementation must keep the documented timeout policy even if thread termination is delayed. Failed held-input cleanup must produce an explicit fault (unsafe-to-restart state).
 - P2-4 Timing/latency harness (real clock, mock input): request/acknowledgment/cleanup latencies. *AC:* measured values recorded, not assumed.
 
 ## Phase 3 – GUI (planned)

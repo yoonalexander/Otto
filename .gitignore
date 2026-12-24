@@ -1,0 +1,20 @@
+# Cargo
+/target/
+# Generated release artifacts
+/dist/
+*.exe
+*.pdb
+# Local runtime configuration (Otto stores config outside the repo; these guard test/dev runs)
+config.json
+config.json.bad-*
+portable.flag
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*~
+# OS / temp
+Thumbs.db
+Desktop.ini
+*.tmp
+*.log
