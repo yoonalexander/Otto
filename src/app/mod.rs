@@ -5,14 +5,16 @@
 //! hotkey conflicts before starting any run and recording bounded in-memory logs.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
-use crate::automation::control::{ControlError, Phase};
+use crate::automation::control::{Control, ControlError, Phase};
 use crate::automation::engine::{
     EngineEvent, EngineHandle, IntervalAction, IntervalPlan, ShutdownResult,
 };
 use crate::hotkeys::conflict::{
-    HotkeyBinding, HotkeyConflict, validate_actions_against_hotkeys, validate_hotkey_bindings,
+    ControlHotkeyRole, HotkeyBinding, HotkeyConflict, validate_actions_against_hotkeys,
+    validate_hotkey_bindings,
 };
 use crate::input::key::{Key, KeyChord};
 use crate::input::keyboard::KeyboardAction;
@@ -35,6 +37,7 @@ pub struct AppSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppError {
     HotkeyConflict(Vec<HotkeyConflict>),
+    EmergencyStopUnavailable { detail: String },
     Control(ControlError),
     NoActiveRun,
 }
@@ -44,6 +47,9 @@ impl fmt::Display for AppError {
         match self {
             AppError::HotkeyConflict(conflicts) => {
                 write!(f, "{} hotkey conflict(s) detected.", conflicts.len())
+            }
+            AppError::EmergencyStopUnavailable { detail } => {
+                write!(f, "Emergency Stop hotkey is unavailable: {detail}")
             }
             AppError::Control(err) => err.fmt(f),
             AppError::NoActiveRun => f.write_str("No automation run is currently active."),
@@ -87,6 +93,8 @@ pub struct AppController {
     plan: IntervalPlan,
     hotkeys: Vec<HotkeyBinding>,
     active_run_gen: Option<u64>,
+    emergency_stop_available: bool,
+    emergency_stop_reason: Option<String>,
 }
 
 impl AppController {
@@ -101,6 +109,8 @@ impl AppController {
             plan: default_plan(),
             hotkeys: HotkeyBinding::default_bindings(),
             active_run_gen: None,
+            emergency_stop_available: true,
+            emergency_stop_reason: None,
         }
     }
 
@@ -112,12 +122,53 @@ impl AppController {
         self.hotkeys = hotkeys;
     }
 
+    /// Updates whether the global Emergency Stop hotkey is registered and usable.
+    pub fn set_emergency_stop_available(&mut self, available: bool, reason: Option<String>) {
+        self.emergency_stop_available = available;
+        self.emergency_stop_reason = reason.clone();
+        if available {
+            self.log
+                .info("Global hotkeys active (Start/Pause: F8, Emergency Stop: F9).");
+        } else {
+            let detail = reason.unwrap_or_else(|| "registration failed".to_string());
+            self.log.error(format!(
+                "Emergency Stop hotkey unavailable ({detail}); Start is blocked."
+            ));
+        }
+    }
+
+    pub fn log_info(&mut self, message: impl Into<String>) {
+        self.log.info(message);
+    }
+
+    /// Clones the shared engine [`Control`] handle so the hotkey forwarder can call
+    /// non-blocking `request_cancel` directly without waiting for the UI thread.
+    pub fn control(&self) -> Option<Arc<Control>> {
+        self.engine.as_ref().map(|e| Arc::clone(e.control()))
+    }
+
+    pub fn active_run_gen(&self) -> Option<u64> {
+        self.active_run_gen
+    }
+
     pub fn log_text(&self) -> String {
         self.log.format_lines()
     }
 
-    /// Validates hotkey bindings and cross-action conflicts before starting the engine.
+    /// Validates Emergency Stop availability, hotkey bindings, and cross-action conflicts
+    /// before starting the engine.
     pub fn start(&mut self) -> Result<u64, AppError> {
+        if !self.emergency_stop_available {
+            let detail = self
+                .emergency_stop_reason
+                .clone()
+                .unwrap_or_else(|| "Emergency Stop hotkey is not registered".to_string());
+            self.log.error(format!(
+                "Start blocked: Emergency Stop unavailable ({detail})."
+            ));
+            return Err(AppError::EmergencyStopUnavailable { detail });
+        }
+
         let mut conflicts = validate_hotkey_bindings(&self.hotkeys);
         let kb_actions: Vec<KeyboardAction> = self.plan.actions.iter().map(|a| a.action).collect();
         conflicts.extend(validate_actions_against_hotkeys(&kb_actions, &self.hotkeys));
@@ -195,6 +246,55 @@ impl AppController {
         if let Some(engine) = self.engine.as_ref() {
             engine.recover();
             self.log.info("Recovery requested.");
+        }
+    }
+
+    /// Handles a global control hotkey press.
+    ///
+    /// - `EmergencyStop` is **always** honored immediately and never suppressed.
+    /// - `Toggle` transitions `Idle -> Running -> Paused -> Running` and is ignored during
+    ///   `Stopping` or `Faulted`.
+    pub fn handle_hotkey_event(&mut self, role: ControlHotkeyRole) {
+        let binding_label = self
+            .hotkeys
+            .iter()
+            .find(|b| b.role == role)
+            .map(|b| b.to_string())
+            .unwrap_or_else(|| role.label().to_string());
+
+        match role {
+            ControlHotkeyRole::EmergencyStop => {
+                self.log
+                    .warn(format!("Emergency Stop hotkey ({binding_label}) pressed."));
+                self.stop();
+            }
+            ControlHotkeyRole::Toggle => {
+                let phase = self.snapshot().phase;
+                match phase {
+                    Phase::Idle => {
+                        self.log.info(format!(
+                            "Toggle hotkey ({binding_label}) pressed: starting."
+                        ));
+                        let _ = self.start();
+                    }
+                    Phase::Running => {
+                        self.log
+                            .info(format!("Toggle hotkey ({binding_label}) pressed: pausing."));
+                        let _ = self.pause();
+                    }
+                    Phase::Paused => {
+                        self.log.info(format!(
+                            "Toggle hotkey ({binding_label}) pressed: resuming."
+                        ));
+                        let _ = self.resume();
+                    }
+                    Phase::Stopping | Phase::Faulted => {
+                        self.log.warn(format!(
+                            "Toggle hotkey ({binding_label}) ignored while {phase:?}."
+                        ));
+                    }
+                }
+            }
         }
     }
 
@@ -365,6 +465,65 @@ mod tests {
         assert!(matches!(err, AppError::HotkeyConflict(_)));
         assert_eq!(ctrl.snapshot().phase, Phase::Idle);
         assert!(ctrl.log_text().contains("Emergency Stop"));
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn start_refused_when_emergency_stop_unavailable() {
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        ctrl.set_emergency_stop_available(
+            false,
+            Some("Emergency Stop hotkey (F9) is already used by another program.".to_string()),
+        );
+        let err = ctrl.start().unwrap_err();
+        assert!(matches!(err, AppError::EmergencyStopUnavailable { .. }));
+        assert_eq!(ctrl.snapshot().phase, Phase::Idle);
+        assert!(ctrl.log_text().contains("Emergency Stop unavailable"));
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn toggle_hotkey_transitions_and_ignores_stopping_or_faulted() {
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+
+        ctrl.handle_hotkey_event(ControlHotkeyRole::Toggle);
+        assert_eq!(ctrl.snapshot().phase, Phase::Running);
+
+        ctrl.handle_hotkey_event(ControlHotkeyRole::Toggle);
+        assert_eq!(ctrl.snapshot().phase, Phase::Paused);
+
+        ctrl.handle_hotkey_event(ControlHotkeyRole::Toggle);
+        assert_eq!(ctrl.snapshot().phase, Phase::Running);
+
+        // Simulate Faulted phase; Toggle must be ignored.
+        if let Some(control) = ctrl.control() {
+            control.set_phase(Phase::Faulted);
+        }
+        ctrl.handle_hotkey_event(ControlHotkeyRole::Toggle);
+        assert_eq!(ctrl.snapshot().phase, Phase::Faulted);
+
+        if let Some(control) = ctrl.control() {
+            control.set_phase(Phase::Stopping);
+        }
+        ctrl.handle_hotkey_event(ControlHotkeyRole::Toggle);
+        assert_eq!(ctrl.snapshot().phase, Phase::Stopping);
+
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn emergency_stop_hotkey_cancels_even_when_paused() {
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        let run_gen = ctrl.start().unwrap();
+        ctrl.pause().unwrap();
+        assert_eq!(ctrl.snapshot().phase, Phase::Paused);
+
+        ctrl.handle_hotkey_event(ControlHotkeyRole::EmergencyStop);
+        wait_phase(&mut ctrl, Phase::Idle);
+        assert!(ctrl.control().unwrap().snapshot().cancelled_gen >= run_gen);
         assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
     }
 }

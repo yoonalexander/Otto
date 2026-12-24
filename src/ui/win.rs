@@ -5,6 +5,8 @@
 //! zero `SetTimer` polling and zero continuous repaint. All `unsafe` Win32 calls live in
 //! this module with `// SAFETY:` comments.
 
+use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -14,22 +16,29 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CB_ADDSTRING, CB_SETCURSEL, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
     DefWindowProcW, DestroyWindow, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY,
     GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HMENU, IDC_ARROW, IDI_APPLICATION, LB_ADDSTRING,
-    LoadCursorW, LoadIconW, MSG, PostQuitMessage, RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW,
-    SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
-    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WS_BORDER,
-    WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
-    WS_VSCROLL,
+    LoadCursorW, LoadIconW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW,
+    ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WNDCLASSEXW,
+    WS_BORDER, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::PCWSTR;
 
 use crate::app::AppController;
 use crate::automation::control::Phase;
+use crate::hotkeys::backend::{HotkeyEvent, hotkey_id, role_from_id};
+use crate::hotkeys::conflict::{ControlHotkeyRole, HotkeyBinding};
+use crate::hotkeys::win::HotkeyThreadHandle;
 use crate::input::win::WinKeyboardSink;
 use crate::scheduler::clock::MonotonicClock;
 use crate::tray::{MENU_EXIT_OTTO, MENU_OPEN_OTTO, TrayIcon, WM_TRAY_ICON, show_tray_menu};
 
 use super::model::{SAMPLE_MODES, SAMPLE_PROFILES};
+
+/// Posted by the hotkey forwarder thread when a registered global hotkey fires.
+/// Distinct from `crate::tray::WM_TRAY_ICON` (`WM_APP + 1`).
+const WM_HOTKEY_EVENT: u32 = WM_APP + 2;
 
 const ID_PROFILE_COMBO: usize = 1001;
 const ID_MODE_COMBO: usize = 1002;
@@ -54,6 +63,7 @@ struct AppWindowState {
     log_visible: bool,
     allow_exit: bool,
     tray: Option<TrayIcon>,
+    hotkey_thread: Option<HotkeyThreadHandle>,
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -181,6 +191,9 @@ unsafe extern "system" fn wnd_proc(
                     }
                     MENU_EXIT_OTTO => {
                         st.allow_exit = true;
+                        if let Some(hotkeys) = st.hotkey_thread.take() {
+                            hotkeys.shutdown();
+                        }
                         let _ = st.controller.shutdown(SHUTDOWN_TIMEOUT);
                         if let Some(mut tray) = st.tray.take() {
                             tray.remove();
@@ -190,6 +203,15 @@ unsafe extern "system" fn wnd_proc(
                     }
                     _ => {}
                 }
+            }
+            LRESULT(0)
+        }
+        WM_HOTKEY_EVENT => {
+            if let Some(st) = window_state_mut(hwnd)
+                && let Some(role) = role_from_id(wparam.0 as i32)
+            {
+                st.controller.handle_hotkey_event(role);
+                sync_ui(st);
             }
             LRESULT(0)
         }
@@ -227,6 +249,9 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_DESTROY => {
             if let Some(st) = window_state_mut(hwnd) {
+                if let Some(hotkeys) = st.hotkey_thread.take() {
+                    hotkeys.shutdown();
+                }
                 let _ = st.controller.shutdown(SHUTDOWN_TIMEOUT);
                 if let Some(mut tray) = st.tray.take() {
                     tray.remove();
@@ -516,6 +541,48 @@ pub fn run_app() -> Result<(), String> {
     );
 
     let tray = TrayIcon::add(hwnd, 1, icon, "Otto").ok();
+
+    let (hotkey_tx, hotkey_rx) = mpsc::channel();
+    let hotkey_thread =
+        match HotkeyThreadHandle::spawn(HotkeyBinding::default_bindings(), hotkey_tx) {
+            Ok(handle) => {
+                controller.set_emergency_stop_available(true, None);
+                let hwnd_raw = hwnd.0 as isize;
+                let control_opt = controller.control();
+                let _ = thread::Builder::new()
+                    .name("otto-hotkey-forward".to_string())
+                    .spawn(move || {
+                        while let Ok(HotkeyEvent::Pressed(role)) = hotkey_rx.recv() {
+                            // Cancel immediately on the forwarder thread before waking the UI thread.
+                            if role == ControlHotkeyRole::EmergencyStop
+                                && let Some(ref control) = control_opt
+                            {
+                                let cur_gen = control.snapshot().run_gen;
+                                if cur_gen > 0 {
+                                    control.request_cancel(cur_gen);
+                                }
+                            }
+                            let target = HWND(hwnd_raw as *mut _);
+                            // SAFETY: Posts a custom notification message to the main window; safe
+                            // if the window is already being destroyed (Win32 returns an error).
+                            let _ = unsafe {
+                                PostMessageW(
+                                    Some(target),
+                                    WM_HOTKEY_EVENT,
+                                    WPARAM(hotkey_id(role) as usize),
+                                    LPARAM(0),
+                                )
+                            };
+                        }
+                    });
+                Some(handle)
+            }
+            Err(err) => {
+                controller.set_emergency_stop_available(false, Some(err.to_string()));
+                None
+            }
+        };
+
     let mut state = Box::new(AppWindowState {
         controller,
         status_hwnd,
@@ -524,6 +591,7 @@ pub fn run_app() -> Result<(), String> {
         log_visible: true,
         allow_exit: false,
         tray,
+        hotkey_thread,
     });
     sync_ui(&mut state);
 
