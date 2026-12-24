@@ -420,13 +420,11 @@ fn run_generation(
                 return handle_cancel(control, sink, held, event_tx, run_gen);
             }
             WaitOutcome::Paused => {
-                if let Some(exit) = handle_pause(control, sink, held, cmd_rx, event_tx, run_gen) {
-                    return Some(exit);
+                match handle_pause(control, sink, held, cmd_rx, event_tx, run_gen) {
+                    PauseOutcome::Shutdown(exit) => return Some(exit),
+                    PauseOutcome::Ended => return None,
+                    PauseOutcome::Resumed => continue,
                 }
-                if control.snapshot().phase != Phase::Running {
-                    return None;
-                }
-                continue;
             }
             WaitOutcome::Deadline => {}
         }
@@ -468,14 +466,11 @@ fn run_generation(
                     return handle_cancel(control, sink, held, event_tx, run_gen);
                 }
                 Err(DispatchRefused::Paused) => {
-                    if let Some(exit) = handle_pause(control, sink, held, cmd_rx, event_tx, run_gen)
-                    {
-                        return Some(exit);
+                    match handle_pause(control, sink, held, cmd_rx, event_tx, run_gen) {
+                        PauseOutcome::Shutdown(exit) => return Some(exit),
+                        PauseOutcome::Ended => return None,
+                        PauseOutcome::Resumed => break,
                     }
-                    if control.snapshot().phase != Phase::Running {
-                        return None;
-                    }
-                    break;
                 }
                 Err(DispatchRefused::NotRunning { .. }) => {
                     return handle_cancel(control, sink, held, event_tx, run_gen);
@@ -493,15 +488,11 @@ fn run_generation(
                         return handle_cancel(control, sink, held, event_tx, run_gen);
                     }
                     WaitOutcome::Paused => {
-                        if let Some(exit) =
-                            handle_pause(control, sink, held, cmd_rx, event_tx, run_gen)
-                        {
-                            return Some(exit);
+                        match handle_pause(control, sink, held, cmd_rx, event_tx, run_gen) {
+                            PauseOutcome::Shutdown(exit) => return Some(exit),
+                            PauseOutcome::Ended => return None,
+                            PauseOutcome::Resumed => break,
                         }
-                        if control.snapshot().phase != Phase::Running {
-                            return None;
-                        }
-                        break;
                     }
                     WaitOutcome::Deadline => {}
                 }
@@ -525,6 +516,12 @@ fn run_generation(
     }
 }
 
+enum PauseOutcome {
+    Resumed,
+    Ended,
+    Shutdown(ShutdownNotice),
+}
+
 fn handle_pause(
     control: &Control,
     sink: &mut dyn InputSink,
@@ -532,13 +529,13 @@ fn handle_pause(
     cmd_rx: &Receiver<EngineCommand>,
     event_tx: &Sender<EngineEvent>,
     run_gen: u64,
-) -> Option<ShutdownNotice> {
+) -> PauseOutcome {
     if let Err(err) = held.release_all(sink) {
         transition_phase(control, Phase::Faulted);
         let _ = event_tx.send(EngineEvent::Faulted {
             detail: format!("Failed to release held inputs on pause: {err}"),
         });
-        return None;
+        return PauseOutcome::Ended;
     }
 
     let _ = event_tx.send(EngineEvent::Paused { run_gen });
@@ -546,14 +543,15 @@ fn handle_pause(
     loop {
         let snap = control.snapshot();
         if snap.shutdown {
-            return Some(finish_shutdown(control, sink, held, event_tx));
+            return PauseOutcome::Shutdown(finish_shutdown(control, sink, held, event_tx));
         }
         if snap.cancelled_gen >= run_gen || snap.run_gen != run_gen {
-            return handle_cancel(control, sink, held, event_tx, run_gen);
+            let _ = handle_cancel(control, sink, held, event_tx, run_gen);
+            return PauseOutcome::Ended;
         }
         if !snap.paused && snap.phase == Phase::Running {
             let _ = event_tx.send(EngineEvent::Resumed { run_gen });
-            return None;
+            return PauseOutcome::Resumed;
         }
 
         match cmd_rx.recv() {
@@ -561,10 +559,11 @@ fn handle_pause(
                 // Loop re-checks authoritative Control state.
             }
             Ok(EngineCommand::Stop { .. }) => {
-                return handle_cancel(control, sink, held, event_tx, run_gen);
+                let _ = handle_cancel(control, sink, held, event_tx, run_gen);
+                return PauseOutcome::Ended;
             }
             Ok(EngineCommand::Shutdown) | Err(_) => {
-                return Some(finish_shutdown(control, sink, held, event_tx));
+                return PauseOutcome::Shutdown(finish_shutdown(control, sink, held, event_tx));
             }
             Ok(
                 EngineCommand::Pause { .. } | EngineCommand::Start { .. } | EngineCommand::Recover,
