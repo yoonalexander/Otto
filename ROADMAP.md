@@ -1,6 +1,6 @@
 # Roadmap
 
-Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **none** (Phase 1 and Phase 2 reviewed and complete; awaiting user direction for Phase 3 / P3-0 GUI performance gate).
+Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **P4-2** (P4-1 reviewed; Phase 1 and Phase 2 complete; P3-0 deferred until after core P4/P5/P6 packages).
 
 ## Phase 0 – Foundation: **Reviewed (approved and closed at `40cb37f`)**
 - P0-1 Environment inspection, stack evaluation, docs – reviewed.
@@ -24,8 +24,8 @@ Statuses: planned → implemented → verified → reviewed. Currently authorize
 - **P3-0 GUI performance gate spike** (before any real GUI work). *AC:* all criteria in ARCHITECTURE §8 measured and recorded; go/no-go decision documented.
 - P3-1 Main window and action list. P3-2 Action editing and validation messages. P3-3 Key capture. P3-4 Controls, log panel, themes. *AC:* basic action configured and started in ≈15 s; idle CPU/RAM within gate.
 
-## Phase 4 – Display (planned)
-P4-1 Monitor enumeration + DPI manifest. P4-2 Coordinate conversion (pure, property-tested). P4-3 Position picker. P4-4 Topology change handling. *AC:* tests + manual multi-monitor/DPI matrix.
+## Phase 4 – Display (in progress)
+- **P4-1 `DisplayProvider` trait, monitor model, and Win32 monitor enumeration (Reviewed).** Pure `display::model` (`#![forbid(unsafe_code)]`, zero Win32: `MonitorId`, `MonitorRect`, `MonitorInfo`, `DisplayError`, `DisplayProvider`, `MockDisplayProvider`, deterministic `sort_monitors`) and `display::win::WinDisplayProvider` (`EnumDisplayMonitors`, `GetMonitorInfoW`, `GetDpiForMonitor` with 96 DPI fallback). *AC:* unit tests for `contains`, sorting, and mock provider; read-only live query gated behind `windows-integration` + `#[ignore]`. DPI manifest deferred to P7/P4 polish.
 
 ## Phase 5 – Hotkeys and tray (planned)
 P5-1 Hotkey thread and registration errors. P5-2 Conflict validation and runtime guard (ARCHITECTURE §6). P5-3 Emergency stop integration (UI reports complete only after engine `Idle`); request/acknowledgment/cleanup latencies measured with real hotkeys (builds on P2-4). P5-4 Tray and graceful exit. P5-5 Sleep/lock handling.

@@ -39,3 +39,17 @@ fn real_mouse_query_cursor_and_bounds() {
         .expect("GetCursorPos should succeed in an interactive desktop session");
     eprintln!("virtual desktop bounds: {bounds:?}, cursor pos: {pos:?}");
 }
+
+#[test]
+#[ignore = "Queries live Win32 monitor topology; run explicitly in an interactive desktop session."]
+fn real_display_enumerate_monitors() {
+    use otto::display::DisplayProvider;
+    eprintln!(
+        "WARNING: About to enumerate live Win32 displays via EnumDisplayMonitors \
+         (read-only query; no synthetic input is sent)."
+    );
+    let monitors = otto::display::win::WinDisplayProvider::new()
+        .monitors()
+        .expect("EnumDisplayMonitors should return at least one monitor");
+    eprintln!("enumerated {} monitor(s): {monitors:#?}", monitors.len());
+}
