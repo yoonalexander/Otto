@@ -44,6 +44,12 @@ tests/           deterministic tests; tests/windows_integration (feature-gated)
 - Return counts map faithfully to the `sink` contract: `sent == len` → `Ok(())`, `sent == 0` → `DispatchError::Failed` (including `GetLastError`), `0 < sent < len` → `DispatchError::Partial { accepted: sent, .. }`. Impossible `sent > len` values do not panic and return `DispatchError::Partial { accepted: sent, .. }` so `HeldInputs` fails closed.
 - A private `RawSendInput` seam allows deterministic unit testing of empty, full, zero, partial, and invalid `> len` responses without sending real input. Real-input integration testing lives in `tests/windows_integration.rs` behind both `#[cfg(feature = "windows-integration")]` and `#[ignore]`.
 - **Layout / physical-key limitations:** OEM punctuation keys are mapped to US-layout `VK_OEM_*` codes with `wScan = 0`; the produced character depends on the active Windows keyboard layout. Scan-code injection, physical key positions, and UIPI/secure-desktop restrictions remain out of scope for virtual-key `SendInput`.
+
+### Mouse model and Win32 mouse backend (P1-5)
+- `input::mouse` (`#![forbid(unsafe_code)]`, zero Win32) defines `MouseButton` (`Left`, `Right`, `Middle`), `MousePosition` (`Current`, `Fixed { x, y }` supporting negative virtual-desktop coordinates), `MouseAction` (reusing `MAX_HOLD` and carrying `restore_cursor`), `MouseEvent` (`ButtonDown`, `ButtonUp`, `MoveTo`), `MouseSink` (reusing `sink::DispatchError` with no internal retries), and `HeldMouseButtons` (conservative duplicate/unmatched rejection, fail-closed on invalid `Partial` counts, best-effort reverse-order `release_all`).
+- `input::win::mouse_math` (`#![forbid(unsafe_code)]`) converts virtual-desktop `(x, y)` and `VirtualDesktopBounds` to Win32 `[0..=65535]` coordinates for `MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` using overflow-safe `i64` arithmetic, clamping out-of-range coordinates and rejecting `width <= 0 || height <= 0`.
+- **Cursor-restore policy:** `should_restore_cursor(expected_target, current_pos, tolerance_px)` returns `true` only while the cursor remains within `tolerance_px` of `expected_target` per axis, avoiding overriding recent physical user pointer movement.
+- `input::win::mouse::WinMouseSink` implements `MouseSink` via Win32 `SendInput` (`MOUSEINPUT`) with all `unsafe` confined to `src/input/win/mouse.rs` and `// SAFETY:` comments on every block. Virtual-desktop bounds are queried lazily only when a batch contains `MoveTo`, so current-position clicks never depend on screen metrics.
 ## 2. Decisions
 | Topic | Decision |
 |---|---|
@@ -208,7 +214,7 @@ Result: pass → continue with egui. Marginal fail → try tuning (repaint polic
 ### Active
 | Crate | Version | License | Features | Justification |
 |---|---|---|---|---|
-| `windows` | `0.62.2` | `MIT OR Apache-2.0` | `Win32_Foundation`, `Win32_UI_Input_KeyboardAndMouse` | Minimal Win32 bindings for P1-4 keyboard `SendInput` and `GetLastError`. No async, network, or GUI features enabled. |
+| `windows` | `0.62.2` | `MIT OR Apache-2.0` | `Win32_Foundation`, `Win32_UI_Input_KeyboardAndMouse`, `Win32_UI_WindowsAndMessaging` | Minimal Win32 bindings for P1-4 keyboard `SendInput` / `GetLastError` and P1-5 mouse `SendInput` / `GetSystemMetrics` / `GetCursorPos`. No async, network, or GUI features enabled. |
 
 ### Provisional (not yet added)
 `eframe`, `serde`, `serde_json`, `tray-icon`, build-time `winresource`. Date/time library for Scheduled mode decided in P6-2. `cargo audit` required; `cargo-deny` is not installed and not required.

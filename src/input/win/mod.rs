@@ -4,6 +4,8 @@
 //! Translation from logical keys to Win32 virtual-key codes lives in [`translate`]
 //! (`#![forbid(unsafe_code)]`).
 
+pub mod mouse;
+pub mod mouse_math;
 pub mod translate;
 
 use windows::Win32::Foundation::GetLastError;

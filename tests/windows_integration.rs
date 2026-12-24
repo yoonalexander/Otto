@@ -25,3 +25,17 @@ fn real_send_input_f24_tap() {
     sink.dispatch(&events)
         .expect("Win32 SendInput should accept F24 down/up in an unrestricted session");
 }
+
+#[test]
+#[ignore = "Queries live Win32 cursor and virtual-desktop bounds; run explicitly in an interactive desktop session."]
+fn real_mouse_query_cursor_and_bounds() {
+    eprintln!(
+        "WARNING: About to query live Win32 cursor position and virtual-desktop bounds \
+         (no synthetic mouse clicks are sent by this test)."
+    );
+    let bounds = otto::input::win::mouse::query_virtual_desktop_bounds()
+        .expect("GetSystemMetrics should return positive virtual-desktop dimensions");
+    let pos = otto::input::win::mouse::query_cursor_pos()
+        .expect("GetCursorPos should succeed in an interactive desktop session");
+    eprintln!("virtual desktop bounds: {bounds:?}, cursor pos: {pos:?}");
+}
