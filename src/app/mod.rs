@@ -16,7 +16,7 @@ use crate::hotkeys::conflict::{
     ControlHotkeyRole, HotkeyBinding, HotkeyConflict, validate_actions_against_hotkeys,
     validate_hotkey_bindings,
 };
-use crate::input::key::{Key, KeyChord};
+use crate::input::key::{Key, KeyChord, Modifier};
 use crate::input::keyboard::KeyboardAction;
 use crate::input::sink::InputSink;
 use crate::logging::{ActivityLog, LogEntry};
@@ -33,11 +33,121 @@ pub struct AppSnapshot {
     pub log: Vec<LogEntry>,
 }
 
+/// User-editable action entry owned by [`AppController`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EditableAction {
+    pub enabled: bool,
+    pub chord: KeyChord,
+    pub interval: Duration,
+    pub hold: Duration,
+}
+
+impl EditableAction {
+    /// Converts this entry into a validated [`IntervalAction`].
+    pub fn to_interval_action(&self) -> Result<IntervalAction, String> {
+        if self.interval.is_zero() {
+            return Err("Interval must be greater than zero seconds.".to_string());
+        }
+        let kb = KeyboardAction::with_hold(self.chord, self.hold).map_err(|e| e.to_string())?;
+        Ok(IntervalAction {
+            action: kb,
+            interval: self.interval,
+        })
+    }
+
+    /// Formats the action row with an explicit `[ON]`/`[OFF]` indicator (never color alone).
+    pub fn format_row(&self, index: usize) -> String {
+        let flag = if self.enabled { "[ON]" } else { "[OFF]" };
+        if self.hold.is_zero() {
+            format!(
+                "{flag} {}. {} (every {:?})",
+                index + 1,
+                self.chord,
+                self.interval
+            )
+        } else {
+            format!(
+                "{flag} {}. {} (every {:?}, hold {:?})",
+                index + 1,
+                self.chord,
+                self.interval,
+                self.hold
+            )
+        }
+    }
+}
+
+/// Parses and validates inline action-editor fields into an [`EditableAction`].
+pub fn parse_action_fields(
+    key_label: &str,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    win: bool,
+    interval_secs: &str,
+    hold_secs: &str,
+) -> Result<EditableAction, String> {
+    let trimmed_key = key_label.trim();
+    if trimmed_key.is_empty() {
+        return Err("Select a key.".to_string());
+    }
+    let key = Key::ALL
+        .iter()
+        .copied()
+        .find(|k| k.label().eq_ignore_ascii_case(trimmed_key))
+        .ok_or_else(|| format!("Unknown key '{trimmed_key}'."))?;
+
+    let mut mods = Vec::new();
+    if ctrl {
+        mods.push(Modifier::LeftCtrl);
+    }
+    if shift {
+        mods.push(Modifier::LeftShift);
+    }
+    if alt {
+        mods.push(Modifier::LeftAlt);
+    }
+    if win {
+        mods.push(Modifier::LeftWin);
+    }
+    let chord = KeyChord::new(&mods, key).map_err(|e| e.to_string())?;
+
+    let interval_f64: f64 = interval_secs
+        .trim()
+        .parse()
+        .map_err(|_| "Interval must be a valid number of seconds.".to_string())?;
+    if !interval_f64.is_finite() || interval_f64 <= 0.0 {
+        return Err("Interval must be a finite number greater than 0 seconds.".to_string());
+    }
+    let interval = Duration::try_from_secs_f64(interval_f64)
+        .map_err(|_| "Interval is too large to represent.".to_string())?;
+    if interval.is_zero() {
+        return Err("Interval must be greater than 0 seconds.".to_string());
+    }
+
+    let hold_f64: f64 = hold_secs
+        .trim()
+        .parse()
+        .map_err(|_| "Hold time must be a valid number of seconds.".to_string())?;
+    let kb = KeyboardAction::with_hold_secs_f64(chord, hold_f64).map_err(|e| e.to_string())?;
+
+    Ok(EditableAction {
+        enabled: true,
+        chord,
+        interval,
+        hold: kb.hold(),
+    })
+}
+
 /// Errors returned by [`AppController`] operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppError {
     HotkeyConflict(Vec<HotkeyConflict>),
     EmergencyStopUnavailable { detail: String },
+    EditWhileRunning { phase: Phase },
+    InvalidActionIndex { index: usize },
+    NoEnabledActions,
+    Validation(String),
     Control(ControlError),
     NoActiveRun,
 }
@@ -51,6 +161,19 @@ impl fmt::Display for AppError {
             AppError::EmergencyStopUnavailable { detail } => {
                 write!(f, "Emergency Stop hotkey is unavailable: {detail}")
             }
+            AppError::EditWhileRunning { phase } => {
+                write!(
+                    f,
+                    "Cannot edit actions while engine is {phase:?}. Stop automation first."
+                )
+            }
+            AppError::InvalidActionIndex { index } => {
+                write!(f, "Action {} does not exist.", index + 1)
+            }
+            AppError::NoEnabledActions => {
+                f.write_str("Enable at least one action before starting.")
+            }
+            AppError::Validation(msg) => f.write_str(msg),
             AppError::Control(err) => err.fmt(f),
             AppError::NoActiveRun => f.write_str("No automation run is currently active."),
         }
@@ -86,10 +209,29 @@ pub fn default_plan() -> IntervalPlan {
     IntervalPlan::new(actions).expect("default plan intervals are strictly positive")
 }
 
-/// Owns the engine handle, action plan, hotkey bindings, and bounded activity log.
+/// Builds the default editable actions matching [`default_plan`].
+pub fn default_actions() -> Vec<EditableAction> {
+    vec![
+        EditableAction {
+            enabled: true,
+            chord: KeyChord::key(Key::Space),
+            interval: Duration::from_secs(10),
+            hold: Duration::ZERO,
+        },
+        EditableAction {
+            enabled: true,
+            chord: KeyChord::key(Key::Enter),
+            interval: Duration::from_secs(30),
+            hold: Duration::ZERO,
+        },
+    ]
+}
+
+/// Owns the engine handle, editable action list, hotkey bindings, and bounded activity log.
 pub struct AppController {
     engine: Option<EngineHandle>,
     log: ActivityLog,
+    actions: Vec<EditableAction>,
     plan: IntervalPlan,
     hotkeys: Vec<HotkeyBinding>,
     active_run_gen: Option<u64>,
@@ -106,6 +248,7 @@ impl AppController {
         Self {
             engine: Some(EngineHandle::spawn(sink, clock)),
             log,
+            actions: default_actions(),
             plan: default_plan(),
             hotkeys: HotkeyBinding::default_bindings(),
             active_run_gen: None,
@@ -115,7 +258,101 @@ impl AppController {
     }
 
     pub fn set_plan(&mut self, plan: IntervalPlan) {
+        self.actions = plan
+            .actions
+            .iter()
+            .map(|item| EditableAction {
+                enabled: true,
+                chord: item.action.chord(),
+                interval: item.interval,
+                hold: item.action.hold(),
+            })
+            .collect();
         self.plan = plan;
+    }
+
+    pub fn actions(&self) -> &[EditableAction] {
+        &self.actions
+    }
+
+    fn ensure_idle(&self) -> Result<(), AppError> {
+        let phase = self
+            .engine
+            .as_ref()
+            .map_or(Phase::Idle, |e| e.state().phase);
+        if phase != Phase::Idle {
+            return Err(AppError::EditWhileRunning { phase });
+        }
+        Ok(())
+    }
+
+    pub fn add_action(&mut self, action: EditableAction) -> Result<usize, AppError> {
+        self.ensure_idle()?;
+        let _ = action.to_interval_action().map_err(AppError::Validation)?;
+        self.actions.push(action);
+        let idx = self.actions.len() - 1;
+        self.log.info(format!("Added action {}.", action.chord));
+        Ok(idx)
+    }
+
+    pub fn remove_action(&mut self, index: usize) -> Result<(), AppError> {
+        self.ensure_idle()?;
+        if index >= self.actions.len() {
+            return Err(AppError::InvalidActionIndex { index });
+        }
+        let removed = self.actions.remove(index);
+        self.log
+            .info(format!("Removed action {} ({}).", index + 1, removed.chord));
+        Ok(())
+    }
+
+    pub fn toggle_action_enabled(&mut self, index: usize) -> Result<bool, AppError> {
+        self.ensure_idle()?;
+        let Some(item) = self.actions.get_mut(index) else {
+            return Err(AppError::InvalidActionIndex { index });
+        };
+        item.enabled = !item.enabled;
+        let now_enabled = item.enabled;
+        let label = if now_enabled { "enabled" } else { "disabled" };
+        self.log.info(format!("Action {} {label}.", index + 1));
+        Ok(now_enabled)
+    }
+
+    pub fn update_action(&mut self, index: usize, action: EditableAction) -> Result<(), AppError> {
+        self.ensure_idle()?;
+        if index >= self.actions.len() {
+            return Err(AppError::InvalidActionIndex { index });
+        }
+        let _ = action.to_interval_action().map_err(AppError::Validation)?;
+        let prev_enabled = self.actions[index].enabled;
+        self.actions[index] = EditableAction {
+            enabled: prev_enabled,
+            ..action
+        };
+        self.log
+            .info(format!("Updated action {} ({}).", index + 1, action.chord));
+        Ok(())
+    }
+
+    fn rebuild_plan(&mut self) -> Result<IntervalPlan, AppError> {
+        let mut enabled_items = Vec::new();
+        for item in &self.actions {
+            if !item.enabled {
+                continue;
+            }
+            enabled_items.push(item.to_interval_action().map_err(AppError::Validation)?);
+        }
+        if enabled_items.is_empty() {
+            return Err(AppError::NoEnabledActions);
+        }
+        let plan =
+            IntervalPlan::new(enabled_items).map_err(|e| AppError::Validation(e.to_string()))?;
+        self.plan = plan.clone();
+        Ok(plan)
+    }
+
+    pub fn log_error(&mut self, message: impl Into<String>) {
+        self.log.error(message);
     }
 
     pub fn set_hotkeys(&mut self, hotkeys: Vec<HotkeyBinding>) {
@@ -169,8 +406,16 @@ impl AppController {
             return Err(AppError::EmergencyStopUnavailable { detail });
         }
 
+        let plan = match self.rebuild_plan() {
+            Ok(p) => p,
+            Err(err) => {
+                self.log.error(err.to_string());
+                return Err(err);
+            }
+        };
+
         let mut conflicts = validate_hotkey_bindings(&self.hotkeys);
-        let kb_actions: Vec<KeyboardAction> = self.plan.actions.iter().map(|a| a.action).collect();
+        let kb_actions: Vec<KeyboardAction> = plan.actions.iter().map(|a| a.action).collect();
         conflicts.extend(validate_actions_against_hotkeys(&kb_actions, &self.hotkeys));
         if !conflicts.is_empty() {
             for c in &conflicts {
@@ -182,7 +427,7 @@ impl AppController {
         let Some(engine) = self.engine.as_ref() else {
             return Err(AppError::NoActiveRun);
         };
-        match engine.start(self.plan.clone()) {
+        match engine.start(plan) {
             Ok(run_gen) => {
                 self.active_run_gen = Some(run_gen);
                 self.log.info(format!("Start requested (run #{run_gen})."));
@@ -372,11 +617,10 @@ impl AppController {
             .as_ref()
             .map_or(Phase::Idle, |e| e.state().phase);
         let actions = self
-            .plan
             .actions
             .iter()
             .enumerate()
-            .map(|(i, item)| format!("{}. {} (every {:?})", i + 1, item.action, item.interval))
+            .map(|(i, item)| item.format_row(i))
             .collect();
         AppSnapshot {
             phase,
@@ -524,6 +768,83 @@ mod tests {
         ctrl.handle_hotkey_event(ControlHotkeyRole::EmergencyStop);
         wait_phase(&mut ctrl, Phase::Idle);
         assert!(ctrl.control().unwrap().snapshot().cancelled_gen >= run_gen);
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn parse_action_fields_validates_keys_intervals_and_holds() {
+        let ok = parse_action_fields("space", true, true, false, false, "2.5", "0.25").unwrap();
+        assert!(ok.enabled);
+        assert_eq!(ok.interval, Duration::from_millis(2500));
+        assert_eq!(ok.hold, Duration::from_millis(250));
+        assert_eq!(ok.chord.to_string(), "Ctrl+Shift+Space");
+
+        assert!(parse_action_fields("NoSuchKey", false, false, false, false, "1", "0").is_err());
+        assert!(parse_action_fields("A", false, false, false, false, "0", "0").is_err());
+        assert!(parse_action_fields("A", false, false, false, false, "-1", "0").is_err());
+        assert!(parse_action_fields("A", false, false, false, false, "NaN", "0").is_err());
+        assert!(parse_action_fields("A", false, false, false, false, "inf", "0").is_err());
+        assert!(parse_action_fields("A", false, false, false, false, "1", "4000").is_err());
+    }
+
+    #[test]
+    fn action_crud_and_enabled_only_plan_rebuild() {
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        assert_eq!(ctrl.actions().len(), 2);
+
+        let idx = ctrl
+            .add_action(EditableAction {
+                enabled: true,
+                chord: KeyChord::key(Key::A),
+                interval: Duration::from_secs(5),
+                hold: Duration::from_millis(100),
+            })
+            .unwrap();
+        assert_eq!(idx, 2);
+        assert!(ctrl.snapshot().actions[2].contains("[ON]"));
+
+        assert!(!ctrl.toggle_action_enabled(0).unwrap());
+        assert!(ctrl.snapshot().actions[0].contains("[OFF]"));
+
+        ctrl.update_action(
+            1,
+            EditableAction {
+                enabled: true,
+                chord: KeyChord::key(Key::B),
+                interval: Duration::from_secs(7),
+                hold: Duration::ZERO,
+            },
+        )
+        .unwrap();
+        assert!(ctrl.snapshot().actions[1].contains("B"));
+
+        ctrl.remove_action(2).unwrap();
+        assert_eq!(ctrl.actions().len(), 2);
+
+        // Disable remaining enabled action -> start() must refuse.
+        assert!(!ctrl.toggle_action_enabled(1).unwrap());
+        assert_eq!(ctrl.start().unwrap_err(), AppError::NoEnabledActions);
+
+        // Re-enable -> edits blocked while Running and Paused.
+        assert!(ctrl.toggle_action_enabled(1).unwrap());
+        ctrl.start().unwrap();
+        assert!(matches!(
+            ctrl.remove_action(0).unwrap_err(),
+            AppError::EditWhileRunning {
+                phase: Phase::Running
+            }
+        ));
+        ctrl.pause().unwrap();
+        assert!(matches!(
+            ctrl.toggle_action_enabled(0).unwrap_err(),
+            AppError::EditWhileRunning {
+                phase: Phase::Paused
+            }
+        ));
+
+        ctrl.stop();
+        wait_phase(&mut ctrl, Phase::Idle);
         assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
     }
 }

@@ -1,6 +1,6 @@
 # Roadmap
 
-Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **none** (P5-3 reviewed; awaiting next package direction).
+Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **none** (P3-2 reviewed; awaiting next package direction).
 
 ## Phase 0 – Foundation: **Reviewed (approved and closed at `40cb37f`)**
 - P0-1 Environment inspection, stack evaluation, docs – reviewed.
@@ -22,7 +22,8 @@ Statuses: planned → implemented → verified → reviewed. Currently authorize
 
 ## Phase 3 – GUI (in progress)
 - **P3-0 GUI performance gate spike (Reviewed — GO: Native Win32).** Native Win32 spike (`windows = "0.62.2"` only; zero external GUI crates): `ui::model`, `ui::win`, and `tray` (`Shell_NotifyIconW` RAII icon). *AC measured:* exe size **124.5 KiB** (< 10 MB), cold start **177 ms** (< 1 s), idle RAM **13.38 MB** (< 30 MB), idle CPU **0%** (≤ 0.5%), `WM_CLOSE` keeps process alive in tray. 60 s soak & mixed-DPI interactive drag tracked in `docs/TESTING.md` / Phase 7. *Review note:* Replace `static mut SPIKE_STATE` with `GWLP_USERDATA` / `SetWindowLongPtrW` in P3-1.
-- **P3-1 Main window foundation (Reviewed).** `logging` (`#![forbid(unsafe_code)]`: bounded FIFO `ActivityLog` ring buffer), `app` (`#![forbid(unsafe_code)]`: `AppSnapshot` with text+indicator status, `AppController` validating hotkey conflicts before `engine.start`), and `ui::win` promoted to `GWLP_USERDATA` (`SetWindowLongPtrW`/`GetWindowLongPtrW`, zero `static mut`, `WinKeyboardSink`, idle startup, bounded `shutdown(2s)` on `Exit Otto`). *AC:* unit tests for ring buffer, lifecycle, and hotkey-conflict rejection pass; headless safe. P3-2/P3-3/P3-4 remain planned.
+- **P3-1 Main window foundation (Reviewed).** `logging` (`#![forbid(unsafe_code)]`: bounded FIFO `ActivityLog` ring buffer), `app` (`#![forbid(unsafe_code)]`: `AppSnapshot` with text+indicator status, `AppController` validating hotkey conflicts before `engine.start`), and `ui::win` promoted to `GWLP_USERDATA` (`SetWindowLongPtrW`/`GetWindowLongPtrW`, zero `static mut`, `WinKeyboardSink`, idle startup, bounded `shutdown(2s)` on `Exit Otto`). *AC:* unit tests for ring buffer, lifecycle, and hotkey-conflict rejection pass; headless safe.
+- **P3-2 In-app action editing and validation messages (Reviewed).** `app` (`EditableAction`, `parse_action_fields`, Idle-only CRUD `add_action`/`update_action`/`remove_action`/`toggle_action_enabled`, enabled-only `rebuild_plan` refusing zero enabled actions, `[ON]`/`[OFF]` row indicators) and `ui::win` (inline key dropdown from `Key::ALL`, modifier checkboxes, interval/hold inputs, `Add`/`Update`/`Remove`/`On/Off` buttons, list-row selection load, validation errors in status bar + log). *AC:* unit tests for field validation, CRUD, enabled-only plan rebuild, empty/disabled start rejection, and edit-while-running rejection pass. P3-3/P3-4 remain planned.
 
 ## Phase 4 – Display (in progress)
 - **P4-1 `DisplayProvider` trait, monitor model, and Win32 monitor enumeration (Reviewed).** Pure `display::model` (`#![forbid(unsafe_code)]`, zero Win32: `MonitorId`, `MonitorRect`, `MonitorInfo`, `DisplayError`, `DisplayProvider`, `MockDisplayProvider`, deterministic `sort_monitors`) and `display::win::WinDisplayProvider` (`EnumDisplayMonitors`, `GetMonitorInfoW`, `GetDpiForMonitor` with 96 DPI fallback). *AC:* unit tests for `contains`, sorting, and mock provider; read-only live query gated behind `windows-integration` + `#[ignore]`. DPI manifest deferred to P7/P4 polish.

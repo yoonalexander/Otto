@@ -13,23 +13,25 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, DEFAULT_GUI_FONT, GetStockObject, HBRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CB_ADDSTRING, CB_SETCURSEL, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
-    DefWindowProcW, DestroyWindow, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY,
-    GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HMENU, IDC_ARROW, IDI_APPLICATION, LB_ADDSTRING,
-    LoadCursorW, LoadIconW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW,
-    ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND,
-    WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WNDCLASSEXW,
-    WS_BORDER, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL,
+    CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, GetMessageW,
+    GetWindowLongPtrW, GetWindowTextW, HMENU, IDC_ARROW, IDI_APPLICATION, LB_ADDSTRING,
+    LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE, LoadCursorW, LoadIconW, MSG,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK,
+    WM_LBUTTONUP, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::PCWSTR;
 
-use crate::app::AppController;
+use crate::app::{AppController, EditableAction, parse_action_fields};
 use crate::automation::control::Phase;
 use crate::hotkeys::backend::{HotkeyEvent, hotkey_id, role_from_id};
 use crate::hotkeys::conflict::{ControlHotkeyRole, HotkeyBinding};
 use crate::hotkeys::win::HotkeyThreadHandle;
+use crate::input::key::{Key, Modifier};
 use crate::input::win::WinKeyboardSink;
 use crate::scheduler::clock::MonotonicClock;
 use crate::tray::{MENU_EXIT_OTTO, MENU_OPEN_OTTO, TrayIcon, WM_TRAY_ICON, show_tray_menu};
@@ -49,19 +51,41 @@ const ID_BTN_STOP: usize = 1006;
 const ID_BTN_TOGGLE_LOG: usize = 1007;
 const ID_STATUS_LABEL: usize = 1008;
 const ID_LOG_EDIT: usize = 1009;
+const ID_KEY_COMBO: usize = 1010;
+const ID_CHK_CTRL: usize = 1011;
+const ID_CHK_SHIFT: usize = 1012;
+const ID_CHK_ALT: usize = 1013;
+const ID_CHK_WIN: usize = 1014;
+const ID_EDIT_INTERVAL: usize = 1015;
+const ID_EDIT_HOLD: usize = 1016;
+const ID_BTN_ADD: usize = 1017;
+const ID_BTN_UPDATE: usize = 1018;
+const ID_BTN_REMOVE: usize = 1019;
+const ID_BTN_TOGGLE_ACTION: usize = 1020;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
+const BST_CHECKED: usize = 1;
+const BST_UNCHECKED: usize = 0;
 const SIZE_MINIMIZED: usize = 1;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct AppWindowState {
     controller: AppController,
+    list_hwnd: HWND,
+    key_combo: HWND,
+    chk_ctrl: HWND,
+    chk_shift: HWND,
+    chk_alt: HWND,
+    chk_win: HWND,
+    interval_edit: HWND,
+    hold_edit: HWND,
     status_hwnd: HWND,
     log_hwnd: HWND,
     toggle_log_hwnd: HWND,
     log_visible: bool,
     allow_exit: bool,
+    last_actions: Vec<String>,
     tray: Option<TrayIcon>,
     hotkey_thread: Option<HotkeyThreadHandle>,
 }
@@ -82,8 +106,144 @@ fn set_font(hwnd: HWND, font: isize) {
     };
 }
 
+fn get_edit_text(hwnd: HWND) -> String {
+    let mut buf = [0u16; 128];
+    // SAFETY: `hwnd` is a valid EDIT control and `buf` is a writable UTF-16 slice.
+    let len = unsafe { GetWindowTextW(hwnd, &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..len.min(buf.len())])
+}
+
+fn is_checked(hwnd: HWND) -> bool {
+    // SAFETY: `hwnd` is a valid checkbox BUTTON control.
+    unsafe { SendMessageW(hwnd, BM_GETCHECK, Some(WPARAM(0)), Some(LPARAM(0))) }.0 as usize
+        == BST_CHECKED
+}
+
+fn set_checked(hwnd: HWND, checked: bool) {
+    let state = if checked { BST_CHECKED } else { BST_UNCHECKED };
+    // SAFETY: `hwnd` is a valid checkbox BUTTON control.
+    let _ = unsafe { SendMessageW(hwnd, BM_SETCHECK, Some(WPARAM(state)), Some(LPARAM(0))) };
+}
+
+fn selected_list_index(hwnd: HWND) -> Option<usize> {
+    // SAFETY: `hwnd` is a valid LISTBOX control.
+    let idx = unsafe { SendMessageW(hwnd, LB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) }.0;
+    if idx >= 0 { Some(idx as usize) } else { None }
+}
+
+fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
+    // SAFETY: `st.key_combo` is a valid COMBOBOX populated from `Key::ALL`.
+    let sel =
+        unsafe { SendMessageW(st.key_combo, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) }.0;
+    let key_label = if sel >= 0 && (sel as usize) < Key::ALL.len() {
+        Key::ALL[sel as usize].label()
+    } else {
+        ""
+    };
+    parse_action_fields(
+        key_label,
+        is_checked(st.chk_ctrl),
+        is_checked(st.chk_shift),
+        is_checked(st.chk_alt),
+        is_checked(st.chk_win),
+        &get_edit_text(st.interval_edit),
+        &get_edit_text(st.hold_edit),
+    )
+}
+
+fn load_action_into_editor(st: &AppWindowState, index: usize) {
+    let Some(item) = st.controller.actions().get(index) else {
+        return;
+    };
+    if let Some(primary) = item.chord.primary_key()
+        && let Some(pos) = Key::ALL.iter().position(|&k| k == primary)
+    {
+        // SAFETY: `st.key_combo` is a valid COMBOBOX populated from `Key::ALL`.
+        let _ = unsafe {
+            SendMessageW(
+                st.key_combo,
+                CB_SETCURSEL,
+                Some(WPARAM(pos)),
+                Some(LPARAM(0)),
+            )
+        };
+    }
+    let mods = item.chord.modifiers();
+    set_checked(
+        st.chk_ctrl,
+        mods.contains(Modifier::LeftCtrl) || mods.contains(Modifier::RightCtrl),
+    );
+    set_checked(
+        st.chk_shift,
+        mods.contains(Modifier::LeftShift) || mods.contains(Modifier::RightShift),
+    );
+    set_checked(
+        st.chk_alt,
+        mods.contains(Modifier::LeftAlt) || mods.contains(Modifier::RightAlt),
+    );
+    set_checked(
+        st.chk_win,
+        mods.contains(Modifier::LeftWin) || mods.contains(Modifier::RightWin),
+    );
+    let interval_s = wide(&format!("{}", item.interval.as_secs_f64()));
+    let hold_s = wide(&format!("{}", item.hold.as_secs_f64()));
+    // SAFETY: `interval_edit` and `hold_edit` are valid EDIT controls.
+    let _ = unsafe { SetWindowTextW(st.interval_edit, PCWSTR(interval_s.as_ptr())) };
+    // SAFETY: `hold_edit` is a valid EDIT control.
+    let _ = unsafe { SetWindowTextW(st.hold_edit, PCWSTR(hold_s.as_ptr())) };
+}
+
+fn show_error(st: &mut AppWindowState, msg: String) {
+    st.controller.log_error(msg.clone());
+    let status = wide(&format!("Status: [ERROR] {msg}"));
+    // SAFETY: `st.status_hwnd` is a valid STATIC control and `status` is NUL-terminated.
+    let _ = unsafe { SetWindowTextW(st.status_hwnd, PCWSTR(status.as_ptr())) };
+    let log_text = wide(&st.controller.log_text());
+    // SAFETY: `st.log_hwnd` is a valid EDIT control and `log_text` is NUL-terminated.
+    let _ = unsafe { SetWindowTextW(st.log_hwnd, PCWSTR(log_text.as_ptr())) };
+}
+
 fn sync_ui(state: &mut AppWindowState) {
     let snap = state.controller.snapshot();
+    if state.last_actions != snap.actions {
+        let prev_sel = selected_list_index(state.list_hwnd);
+        // SAFETY: `state.list_hwnd` is a valid LISTBOX control.
+        let _ = unsafe {
+            SendMessageW(
+                state.list_hwnd,
+                LB_RESETCONTENT,
+                Some(WPARAM(0)),
+                Some(LPARAM(0)),
+            )
+        };
+        for row in &snap.actions {
+            let s = wide(row);
+            // SAFETY: `state.list_hwnd` is a valid LISTBOX and `s` is NUL-terminated UTF-16.
+            let _ = unsafe {
+                SendMessageW(
+                    state.list_hwnd,
+                    LB_ADDSTRING,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(s.as_ptr() as isize)),
+                )
+            };
+        }
+        if let Some(sel) = prev_sel
+            && sel < snap.actions.len()
+        {
+            // SAFETY: Restores previous valid selection index.
+            let _ = unsafe {
+                SendMessageW(
+                    state.list_hwnd,
+                    LB_SETCURSEL,
+                    Some(WPARAM(sel)),
+                    Some(LPARAM(0)),
+                )
+            };
+        }
+        state.last_actions = snap.actions;
+    }
+
     let status = wide(&snap.status_text);
     // SAFETY: `state.status_hwnd` is a valid STATIC control and `status` is NUL-terminated.
     let _ = unsafe { SetWindowTextW(state.status_hwnd, PCWSTR(status.as_ptr())) };
@@ -149,16 +309,66 @@ unsafe extern "system" fn wnd_proc(
     match msg {
         WM_COMMAND => {
             let cmd = wparam.0 & 0xFFFF;
+            let notify = ((wparam.0 >> 16) & 0xFFFF) as u32;
             if let Some(st) = window_state_mut(hwnd) {
                 match cmd {
+                    ID_ACTION_LIST if notify == LBN_SELCHANGE => {
+                        if let Some(idx) = selected_list_index(st.list_hwnd) {
+                            load_action_into_editor(st, idx);
+                        }
+                    }
+                    ID_BTN_ADD => match parse_editor(st) {
+                        Ok(action) => match st.controller.add_action(action) {
+                            Ok(_) => sync_ui(st),
+                            Err(err) => show_error(st, err.to_string()),
+                        },
+                        Err(msg) => show_error(st, msg),
+                    },
+                    ID_BTN_UPDATE => {
+                        let Some(idx) = selected_list_index(st.list_hwnd) else {
+                            show_error(st, "Select an action to update.".to_string());
+                            return LRESULT(0);
+                        };
+                        match parse_editor(st) {
+                            Ok(action) => match st.controller.update_action(idx, action) {
+                                Ok(()) => sync_ui(st),
+                                Err(err) => show_error(st, err.to_string()),
+                            },
+                            Err(msg) => show_error(st, msg),
+                        }
+                    }
+                    ID_BTN_REMOVE => {
+                        let Some(idx) = selected_list_index(st.list_hwnd) else {
+                            show_error(st, "Select an action to remove.".to_string());
+                            return LRESULT(0);
+                        };
+                        match st.controller.remove_action(idx) {
+                            Ok(()) => sync_ui(st),
+                            Err(err) => show_error(st, err.to_string()),
+                        }
+                    }
+                    ID_BTN_TOGGLE_ACTION => {
+                        let Some(idx) = selected_list_index(st.list_hwnd) else {
+                            show_error(st, "Select an action to enable/disable.".to_string());
+                            return LRESULT(0);
+                        };
+                        match st.controller.toggle_action_enabled(idx) {
+                            Ok(_) => sync_ui(st),
+                            Err(err) => show_error(st, err.to_string()),
+                        }
+                    }
                     ID_BTN_START => {
                         let phase = st.controller.snapshot().phase;
-                        if phase == Phase::Paused {
-                            let _ = st.controller.resume();
+                        let res = if phase == Phase::Paused {
+                            st.controller.resume()
                         } else {
-                            let _ = st.controller.start();
+                            st.controller.start().map(|_| ())
+                        };
+                        if let Err(err) = res {
+                            show_error(st, err.to_string());
+                        } else {
+                            sync_ui(st);
                         }
-                        sync_ui(st);
                     }
                     ID_BTN_PAUSE => {
                         let _ = st.controller.pause();
@@ -310,7 +520,7 @@ pub fn run_app() -> Result<(), String> {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             660,
-            520,
+            600,
             None,
             None,
             Some(hinstance),
@@ -413,12 +623,12 @@ pub fn run_app() -> Result<(), String> {
     // Row 2: Actions list box
     create_child(
         "STATIC",
-        "Actions:",
+        "Actions (select row to edit while Idle):",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         16,
         52,
-        260,
+        300,
         20,
         hwnd,
         0,
@@ -431,36 +641,247 @@ pub fn run_app() -> Result<(), String> {
         WINDOW_STYLE(LBS_NOTIFY) | WS_BORDER | WS_VSCROLL | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         16,
-        76,
+        74,
         612,
-        196,
+        160,
         hwnd,
         ID_ACTION_LIST,
         hinstance,
         font,
     );
-    for row in &initial_snap.actions {
-        let s = wide(row);
-        // SAFETY: `list_hwnd` is a valid LISTBOX and `s` is NUL-terminated UTF-16.
+
+    // Row 3: Inline action editor (key + modifiers)
+    create_child(
+        "STATIC",
+        "Key:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        16,
+        248,
+        32,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let key_combo = create_child(
+        "COMBOBOX",
+        "",
+        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
+        WINDOW_EX_STYLE(0),
+        52,
+        244,
+        140,
+        220,
+        hwnd,
+        ID_KEY_COMBO,
+        hinstance,
+        font,
+    );
+    for key in Key::ALL {
+        let s = wide(key.label());
+        // SAFETY: `key_combo` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
         let _ = unsafe {
             SendMessageW(
-                list_hwnd,
-                LB_ADDSTRING,
+                key_combo,
+                CB_ADDSTRING,
                 Some(WPARAM(0)),
                 Some(LPARAM(s.as_ptr() as isize)),
             )
         };
     }
+    let default_key_idx = Key::ALL.iter().position(|&k| k == Key::Space).unwrap_or(0);
+    // SAFETY: Selects `Space` by default.
+    let _ = unsafe {
+        SendMessageW(
+            key_combo,
+            CB_SETCURSEL,
+            Some(WPARAM(default_key_idx)),
+            Some(LPARAM(0)),
+        )
+    };
 
-    // Row 3: Buttons + accessible status label
+    let chk_ctrl = create_child(
+        "BUTTON",
+        "Ctrl",
+        WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        208,
+        246,
+        52,
+        22,
+        hwnd,
+        ID_CHK_CTRL,
+        hinstance,
+        font,
+    );
+    let chk_shift = create_child(
+        "BUTTON",
+        "Shift",
+        WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        264,
+        246,
+        56,
+        22,
+        hwnd,
+        ID_CHK_SHIFT,
+        hinstance,
+        font,
+    );
+    let chk_alt = create_child(
+        "BUTTON",
+        "Alt",
+        WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        324,
+        246,
+        48,
+        22,
+        hwnd,
+        ID_CHK_ALT,
+        hinstance,
+        font,
+    );
+    let chk_win = create_child(
+        "BUTTON",
+        "Win",
+        WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        376,
+        246,
+        50,
+        22,
+        hwnd,
+        ID_CHK_WIN,
+        hinstance,
+        font,
+    );
+
+    // Row 4: Interval / Hold + CRUD buttons
+    create_child(
+        "STATIC",
+        "Interval (s):",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        16,
+        282,
+        74,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let interval_edit = create_child(
+        "EDIT",
+        "10",
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        92,
+        278,
+        64,
+        24,
+        hwnd,
+        ID_EDIT_INTERVAL,
+        hinstance,
+        font,
+    );
+    create_child(
+        "STATIC",
+        "Hold (s):",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        168,
+        282,
+        54,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let hold_edit = create_child(
+        "EDIT",
+        "0",
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        224,
+        278,
+        60,
+        24,
+        hwnd,
+        ID_EDIT_HOLD,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "Add",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        298,
+        276,
+        72,
+        26,
+        hwnd,
+        ID_BTN_ADD,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "Update",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        378,
+        276,
+        76,
+        26,
+        hwnd,
+        ID_BTN_UPDATE,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "Remove",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        462,
+        276,
+        78,
+        26,
+        hwnd,
+        ID_BTN_REMOVE,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "On/Off",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        548,
+        276,
+        80,
+        26,
+        hwnd,
+        ID_BTN_TOGGLE_ACTION,
+        hinstance,
+        font,
+    );
+
+    // Row 5: Run controls + accessible status label
     create_child(
         "BUTTON",
         "Start",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         16,
-        282,
-        78,
+        320,
+        72,
         28,
         hwnd,
         ID_BTN_START,
@@ -472,9 +893,9 @@ pub fn run_app() -> Result<(), String> {
         "Pause",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        102,
-        282,
-        78,
+        96,
+        320,
+        72,
         28,
         hwnd,
         ID_BTN_PAUSE,
@@ -486,9 +907,9 @@ pub fn run_app() -> Result<(), String> {
         "Stop",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        188,
-        282,
-        78,
+        176,
+        320,
+        72,
         28,
         hwnd,
         ID_BTN_STOP,
@@ -500,9 +921,9 @@ pub fn run_app() -> Result<(), String> {
         "Hide Log",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        274,
-        282,
-        86,
+        256,
+        320,
+        82,
         28,
         hwnd,
         ID_BTN_TOGGLE_LOG,
@@ -514,26 +935,26 @@ pub fn run_app() -> Result<(), String> {
         &initial_snap.status_text,
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        374,
-        288,
-        254,
-        22,
+        348,
+        326,
+        280,
+        24,
         hwnd,
         ID_STATUS_LABEL,
         hinstance,
         font,
     );
 
-    // Row 4: Activity log
+    // Row 6: Activity log
     let log_hwnd = create_child(
         "EDIT",
         "",
         WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32) | WS_BORDER | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
         16,
-        322,
+        360,
         612,
-        142,
+        186,
         hwnd,
         ID_LOG_EDIT,
         hinstance,
@@ -585,11 +1006,20 @@ pub fn run_app() -> Result<(), String> {
 
     let mut state = Box::new(AppWindowState {
         controller,
+        list_hwnd,
+        key_combo,
+        chk_ctrl,
+        chk_shift,
+        chk_alt,
+        chk_win,
+        interval_edit,
+        hold_edit,
         status_hwnd,
         log_hwnd,
         toggle_log_hwnd,
         log_visible: true,
         allow_exit: false,
+        last_actions: Vec::new(),
         tray,
         hotkey_thread,
     });
