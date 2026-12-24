@@ -1,6 +1,6 @@
 # Roadmap
 
-Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **none** (P1-3 reviewed; awaiting user authorization for P1-4).
+Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **none** (P1-4 reviewed; awaiting user authorization for P1-5).
 
 ## Phase 0 – Foundation: **Reviewed (approved and closed at `40cb37f`)**
 - P0-1 Environment inspection, stack evaluation, docs – reviewed.
@@ -11,7 +11,7 @@ Statuses: planned → implemented → verified → reviewed. Currently authorize
 - **P1-1 Project skeleton (Reviewed).** Cargo crate, module stubs, release profile (`opt-level="s"`, LTO, `strip`, `panic="unwind"`), `.gitignore`, `windows-integration` feature, check script. *AC:* `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`, `cargo test --all-features`, `cargo build --release` pass with one smoke test; `scripts/check.ps1` passes; no engine logic; no GUI deps.
 - **P1-2 Keyboard model and validation (Reviewed).** Pure `input::key` (keys, left/right modifiers, `KeyChord`) and `input::keyboard` (`KeyboardAction` = chord + hold, `MAX_HOLD`), typed `KeyValidationError`, labels. Repeat counts/intervals/delays are scheduler concerns and are not part of the action. *AC:* unit tests for key categories, chords, duplicate/conflicting modifiers, hold bounds/overflow, labels; no dependencies, no Win32, no real input.
 - **P1-3 Input abstraction and held-input tracking (Reviewed).** Typed `KeyboardInput`/`InputEvent`, deterministic chord expansion (`press_events`/`release_events`), `InputSink` + `DispatchError` (preserving partial accepted count), `HeldInputs` (conservative ownership, fail-closed on invalid sink responses, best-effort reverse-order `release_all` with `CleanupReport`/`CleanupError`), and scripted `MockInput`. *AC:* unit tests for expansion, partial dispatch, duplicate/unmatched rejection, invalid sink counts, cleanup failure/retry, and mock isolation; no Win32, no dependencies, no real input. *Review note:* `MockOutcome::AcceptFirst(0)` on a non-empty batch returns `Partial { accepted: 0 }` (handled fail-closed by `HeldInputs`); non-blocking cleanup candidate if touched later.
-- P1-4 Win32 keyboard `SendInput` backend. *AC:* partial/failed results handled (mock-tested); manual ignored test passes.
+- **P1-4 Win32 keyboard `SendInput` backend (Reviewed).** `input::win::translate` (pure, `#![forbid(unsafe_code)]`, exhaustive mapping of all 115 `KeyboardInput` identities preserving left/right modifiers, numpad vs top-row, and extended-key flags) and `input::win::WinKeyboardSink` (implements `InputSink` over Win32 `SendInput`, zero internal retries, testable `RawSendInput` seam, fail-closed on invalid `sent > len`). *AC:* partial/failed/invalid results handled (mock-tested); real-input integration test gated behind `windows-integration` + `#[ignore]` (`tests/windows_integration.rs`). *Review note:* Manual ignored real-input test not run yet; `cargo audit` pending online/release gate.
 - P1-5 Mouse model/validation and Win32 mouse backend, current-position clicks, restore cursor. *AC:* real-input tests exist only behind `windows-integration` + `#[ignore]`; `cargo test` and `cargo test --all-features` send no real input.
 
 ## Phase 2 – Scheduler and cancellation (planned)

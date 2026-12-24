@@ -37,6 +37,13 @@ tests/           deterministic tests; tests/windows_integration (feature-gated)
 - **Fail-closed on invalid sink responses:** if a sink reports `Partial { accepted, .. }` with `accepted == 0` or `accepted >= batch.len()`, `HeldInputs` does not panic or slice out of bounds; it conservatively retains targeted key-ups and records targeted key-downs as potentially held, returning `HeldInputError::InvalidSinkResponse`.
 - **Cleanup (`release_all`):** releases only tracked inputs in reverse acquisition order, one `KeyUp` per tracked input, continuing best-effort on individual failures. Only confirmed releases are removed; unresolved entries stay tracked and return `Err(CleanupError)` so cleanup can never falsely report success. Calling `release_all` again attempts the remaining entries. No `Drop`-based dispatch yet (P2-3).
 - **Physical input limitation:** tracking synthetic key-downs does not grant exclusive ownership of physical keys; physical and synthetic input may interact. `MockInput` verifies the contract in memory and does not verify Windows behavior.
+
+### Win32 keyboard `SendInput` backend (P1-4)
+- `input::win::translate` (`#![forbid(unsafe_code)]`) exhaustively maps all 115 `KeyboardInput` identities (107 `Key` + 8 `Modifier`) with no wildcard arms to Win32 `VIRTUAL_KEY` codes and `KEYEVENTF_EXTENDEDKEY` flags, preserving left/right modifiers (`VK_L*`/`VK_R*`, with `RightShift` non-extended) and numpad vs top-row distinctions (`NumpadEnter` = `VK_RETURN` + extended, `Enter` = `VK_RETURN` non-extended, `NumpadDivide` = `VK_DIVIDE` + extended).
+- `input::win::WinKeyboardSink` implements `InputSink` using Win32 `SendInput` with all `unsafe` confined to `src/input/win/mod.rs` (each block carrying a `// SAFETY:` comment). Zero internal retries.
+- Return counts map faithfully to the `sink` contract: `sent == len` → `Ok(())`, `sent == 0` → `DispatchError::Failed` (including `GetLastError`), `0 < sent < len` → `DispatchError::Partial { accepted: sent, .. }`. Impossible `sent > len` values do not panic and return `DispatchError::Partial { accepted: sent, .. }` so `HeldInputs` fails closed.
+- A private `RawSendInput` seam allows deterministic unit testing of empty, full, zero, partial, and invalid `> len` responses without sending real input. Real-input integration testing lives in `tests/windows_integration.rs` behind both `#[cfg(feature = "windows-integration")]` and `#[ignore]`.
+- **Layout / physical-key limitations:** OEM punctuation keys are mapped to US-layout `VK_OEM_*` codes with `wScan = 0`; the produced character depends on the active Windows keyboard layout. Scan-code injection, physical key positions, and UIPI/secure-desktop restrictions remain out of scope for virtual-key `SendInput`.
 ## 2. Decisions
 | Topic | Decision |
 |---|---|
@@ -198,4 +205,10 @@ Result: pass → continue with egui. Marginal fail → try tuning (repaint polic
 | Config dir unwritable | Section 2 behavior | P6 |
 
 ## 10. Dependencies
-Provisional set (each to be justified here when added): `windows` (feature-gated), `eframe`, `serde`, `serde_json`, `tray-icon`, build-time `winresource`. Date/time library for Scheduled mode decided in P6-2. `cargo audit` required; `cargo-deny` is not installed and not required.
+### Active
+| Crate | Version | License | Features | Justification |
+|---|---|---|---|---|
+| `windows` | `0.62.2` | `MIT OR Apache-2.0` | `Win32_Foundation`, `Win32_UI_Input_KeyboardAndMouse` | Minimal Win32 bindings for P1-4 keyboard `SendInput` and `GetLastError`. No async, network, or GUI features enabled. |
+
+### Provisional (not yet added)
+`eframe`, `serde`, `serde_json`, `tray-icon`, build-time `winresource`. Date/time library for Scheduled mode decided in P6-2. `cargo audit` required; `cargo-deny` is not installed and not required.
