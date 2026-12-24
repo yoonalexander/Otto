@@ -1,6 +1,6 @@
 # Roadmap
 
-Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **none** (P3-2 reviewed; awaiting next package direction).
+Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **none** (P6-3 reviewed; awaiting next package direction).
 
 ## Phase 0 – Foundation: **Reviewed (approved and closed at `40cb37f`)**
 - P0-1 Environment inspection, stack evaluation, docs – reviewed.
@@ -35,7 +35,8 @@ Statuses: planned → implemented → verified → reviewed. Currently authorize
 - **P5-3 Live global hotkey emergency-stop integration (Reviewed).** `AppController` enforces `emergency_stop_available` before `start()` and handles `ControlHotkeyRole::EmergencyStop` (always honored) and `Toggle` (`Idle→Running→Paused→Running`, ignored in `Stopping`/`Faulted`). `ui::win` spawns `HotkeyThreadHandle` (`F8`/`F9`) with a forwarder thread that invokes non-blocking `control.request_cancel` directly for `EmergencyStop` before posting `WM_HOTKEY_EVENT` (`WM_APP + 2`) to the UI thread; registration failure disables `Start` with the exact error logged. *AC:* unit tests for unavailable e-stop blocking, `Toggle` transitions/ignores, and `EmergencyStop` from `Paused` pass. Real-hotkey latency measurement remains pending interactive desktop run.
 
 ## Phase 6 – Advanced automation (in progress)
-- **P6-1 Sequence mode (Reviewed).** `scheduler::sequence` (`#![forbid(unsafe_code)]`, zero Win32/deps): `SequenceRepeat` (`Once`, `Count(n >= 1)`, `Infinite`), `SequenceStep` (`delay_before`, `hold <= MAX_HOLD`), `SequencePlan`, `SequenceError`, and deterministic zero-sleep `SequenceRunner` (saturating cycle counter, `reset`, `completed_cycles`, `is_finished`). *AC:* unit tests for `Once`, `Count(3)`, `Infinite`, validation errors, `reset`, and `FakeClock` step deadlines pass. P6-2/P6-3/P6-4/P6-5 remain planned.
+- **P6-1 Sequence mode (Reviewed).** `scheduler::sequence` (`#![forbid(unsafe_code)]`, zero Win32/deps): `SequenceRepeat` (`Once`, `Count(n >= 1)`, `Infinite`), `SequenceStep` (`delay_before`, `hold <= MAX_HOLD`), `SequencePlan`, `SequenceError`, and deterministic zero-sleep `SequenceRunner` (saturating cycle counter, `reset`, `completed_cycles`, `is_finished`). *AC:* unit tests for `Once`, `Count(3)`, `Infinite`, validation errors, `reset`, and `FakeClock` step deadlines pass.
+- **P6-3 Profile CRUD and schema-versioned store (Reviewed).** `profiles` (`#![forbid(unsafe_code)]`, zero Win32/new deps): `CURRENT_SCHEMA_VERSION = 1`, `ProfileId`, `Profile` (reusing `EditableAction`, zero runtime state), `ProfileError`, and `ProfileStore` (`default_store`, `create_profile`, `rename_profile`, `delete_profile`, `select_profile`, `validate`). *AC:* unit tests for default store, full lifecycle (incl. active deletion fallback), empty/duplicate/unknown/last-profile rejection, unsupported schema version, and invalid actions pass. P6-2/P6-4/P6-5 remain planned.
 
 ## Phase 7 – Release (planned)
 Security review; ≥ 8 h soak; integration matrix; benchmarks; `cargo audit`; UI polish; icon/metadata/manifest; portable `Otto.exe`; reproducible build and release docs.
