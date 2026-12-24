@@ -3,9 +3,14 @@
 //! Pure types and [`DisplayProvider`] live in [`model`] (`#![forbid(unsafe_code)]`).
 //! Live Win32 enumeration lives in [`win`].
 
+pub mod coords;
 pub mod model;
 pub mod win;
 
+pub use coords::{
+    CoordinateError, MonitorTarget, logical_to_physical, physical_to_logical, revalidate_targets,
+    target_to_virtual, virtual_to_target,
+};
 pub use model::{
     DEFAULT_DPI, DisplayError, DisplayProvider, MockDisplayProvider, MonitorId, MonitorInfo,
     MonitorRect, sort_monitors,

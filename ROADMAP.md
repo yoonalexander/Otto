@@ -1,6 +1,6 @@
 # Roadmap
 
-Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **P4-2** (P4-1 reviewed; Phase 1 and Phase 2 complete; P3-0 deferred until after core P4/P5/P6 packages).
+Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **P5-2** (P4-1 and P4-2 reviewed; P3-0 deferred until after core P4/P5/P6 packages).
 
 ## Phase 0 – Foundation: **Reviewed (approved and closed at `40cb37f`)**
 - P0-1 Environment inspection, stack evaluation, docs – reviewed.
@@ -26,6 +26,7 @@ Statuses: planned → implemented → verified → reviewed. Currently authorize
 
 ## Phase 4 – Display (in progress)
 - **P4-1 `DisplayProvider` trait, monitor model, and Win32 monitor enumeration (Reviewed).** Pure `display::model` (`#![forbid(unsafe_code)]`, zero Win32: `MonitorId`, `MonitorRect`, `MonitorInfo`, `DisplayError`, `DisplayProvider`, `MockDisplayProvider`, deterministic `sort_monitors`) and `display::win::WinDisplayProvider` (`EnumDisplayMonitors`, `GetMonitorInfoW`, `GetDpiForMonitor` with 96 DPI fallback). *AC:* unit tests for `contains`, sorting, and mock provider; read-only live query gated behind `windows-integration` + `#[ignore]`. DPI manifest deferred to P7/P4 polish.
+- **P4-2 Pure coordinate conversion and topology revalidation (Reviewed).** `display::coords` (`#![forbid(unsafe_code)]`, zero Win32/deps): `MonitorTarget`, `CoordinateError`, `virtual_to_target`, `target_to_virtual` (strict `MonitorId` lookup, never redirects), `revalidate_targets`, and `logical_to_physical` / `physical_to_logical` (96 DPI base, zero fallback). *AC:* round-trip, missing-monitor, shrunk-monitor, gap, revalidation, and mixed-DPI unit tests pass. P4-3 picker and P4-4 notifications remain planned.
 
 ## Phase 5 – Hotkeys and tray (planned)
 P5-1 Hotkey thread and registration errors. P5-2 Conflict validation and runtime guard (ARCHITECTURE §6). P5-3 Emergency stop integration (UI reports complete only after engine `Idle`); request/acknowledgment/cleanup latencies measured with real hotkeys (builds on P2-4). P5-4 Tray and graceful exit. P5-5 Sleep/lock handling.
