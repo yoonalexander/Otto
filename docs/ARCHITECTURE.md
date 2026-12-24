@@ -50,49 +50,82 @@ tests/           deterministic tests; tests/windows_integration (feature-gated)
 
 Communication: one shared `Control` object (below) plus std `mpsc` for commands/events; snapshot behind a short `Mutex`. No async runtime. Lifecycle: `Idle → Running ⇄ Paused → Stopping → Idle`, plus `Faulted`.
 
-## 4. Emergency cancellation design
+## 4. Cancellation, acknowledgment and shutdown design
 
-An atomic flag alone does not provide these guarantees; the design combines three pieces.
+An atomic flag alone does not provide these guarantees. The authoritative state is mutex-protected.
 
 **Control object** (shared via `Arc`):
-- `generation: AtomicU64` – current run id. Odd/even not used; "no active run" is `cancelled_gen >= run_gen`.
-- `state: Mutex<ControlState { run_gen, cancelled_gen, paused, shutdown }>` with a `Condvar`.
-- Atomics mirror `cancelled_gen` for lock-free fast checks, but **the Mutex-protected state is the source of truth**.
+- `state: Mutex<ControlState { run_gen, cancelled_gen, paused, shutdown, acked_gen, phase }>` plus a `Condvar`. This is the single source of truth. There is no separate atomic generation field.
+- Optional `cancel_hint: AtomicBool`, a *hint only*, set by `request_cancel` so tight non-waiting code paths can skip work early. Correctness never depends on it: a stale `false` is harmless because the dispatch gate (below) always re-checks the mutex state, and a stale `true` only causes an early, safe re-check. It may be omitted if not needed.
 
-**Requesting cancel** (`cancel(run_gen)`, callable from any thread, including the hotkey thread; never blocks on input or the UI):
-1. Lock `state`, set `cancelled_gen = max(cancelled_gen, run_gen)` (idempotent), update the atomic mirror, `notify_all`, unlock. Lock hold time is O(1); no I/O, no allocation of consequence, no calls out while locked → no deadlock with the engine or UI.
+**Interruption vs. waiting predicate.** `Condvar::wait_timeout_while` keeps waiting while its closure returns `true`, so the closure is the *keep-waiting* predicate, the negation of the *interrupt* predicate. Illustrative pseudocode (not an implementation authorization):
 
-**Lost wakeups prevented:** every wait is `Condvar::wait_timeout_while` on the same mutex that guards the cancel predicate. The predicate (`cancelled_gen >= my_run_gen || shutdown`) is re-checked under the lock before sleeping and after every wake (spurious wakes included). Cancel mutates state *under that lock* before notifying, so a cancel can never fall between the check and the sleep.
+```rust
+fn should_interrupt(s: &ControlState, run_gen: u64) -> bool {
+    s.shutdown || s.paused || s.cancelled_gen >= run_gen || s.run_gen != run_gen
+}
 
-**Uninterruptible waits prevented:** all delays (intervals, sequence delays, repeat delays, key/button hold durations) go through one `Control::wait_until(deadline, gen)` function. No `thread::sleep` in the engine (enforced by review/grep check in P2). Waits are bounded by the earliest of deadline and a cancel/pause/shutdown notification. The only non-interruptible operations are individual `SendInput` calls (microseconds–milliseconds).
+enum WaitOutcome { Deadline, Paused, Cancelled, Shutdown, Superseded }
 
-**Cancellation between validation and dispatch:** the dispatch gate. Immediately before each `SendInput`, the engine acquires the dispatch lock, re-checks `cancelled_gen < action.gen` and not paused, and dispatches **while holding the dispatch lock**; `cancel()` takes the same lock for its acknowledgment step (below). Therefore every dispatch either happens-before acknowledgment or is refused; no dispatch can begin after acknowledgment. A key-down batch whose matching key-up is still pending is registered in `HeldInputs` before release of the gate so cleanup always sees it.
+fn wait_until(ctl: &Control, deadline: Instant, run_gen: u64) -> WaitOutcome {
+    let mut s = ctl.state.lock();
+    loop {
+        if let Some(o) = classify(&s, run_gen) { return o; }   // checked under the lock BEFORE sleeping
+        let now = clock.now();                                  // monotonic
+        if now >= deadline { return WaitOutcome::Deadline; }
+        let remaining = deadline - now;                         // recomputed on every pass
+        // keep waiting while NOT interrupted; returns on notify, timeout or spurious wake
+        let (g, _timeout) = ctl.cv.wait_timeout_while(s, remaining, |st| !should_interrupt(st, run_gen));
+        s = g;                                                  // loop: re-classify, recompute remaining
+    }
+}
+```
 
-**Acknowledgment boundary:** `cancel_and_ack(run_gen)` = (a) request as above, then (b) acquire and release the dispatch lock. When (b) returns, any dispatch in flight has finished and any later dispatch will observe the cancellation and refuse. **Acknowledged** means: no new automation input can begin; cleanup (releasing `HeldInputs`) is exempt and runs next. The engine then performs cleanup and transitions to `Idle`.
+- **Remaining time** is recomputed from the monotonic clock after every wake, so spurious wakeups and early notifications never extend or shorten the deadline.
+- **Spurious wakeups** are handled because the loop re-evaluates `classify` and the deadline; `wait_timeout_while` also re-tests its predicate internally.
+- **Outcomes** are distinguished in a fixed priority order: `Shutdown` > `Cancelled` > `Superseded` (run_gen changed) > `Paused` > `Deadline`. Pause returns control to the engine so it can release held inputs per policy and wait for resume; resume bumps nothing about cancellation.
+- **Lost wakeups** are impossible because every state change (cancel, pause, resume, shutdown, new run) happens while holding the same mutex and is followed by `notify_all`, and the waiter checks `classify` under that mutex before it sleeps.
+- **Lifecycle notifications:** every transition that changes `ControlState` calls `notify_all`; the engine thread is the only one that changes `phase`.
+- No `thread::sleep` in the engine; all delays (intervals, sequence delays, hold durations) use `wait_until`. Only an individual `SendInput` call is non-interruptible.
 
-Three latencies are measured separately (P2-3, P5-2):
+**Three distinct operations (the UI and hotkey thread never wait for dispatch):**
+
+1. `request_cancel(run_gen)` – callable from any thread, **non-blocking**, bypasses the ordinary command queue. Locks `state`, sets `cancelled_gen = max(cancelled_gen, run_gen)` (idempotent), `notify_all`, unlocks. O(1), no I/O, nothing called while locked. This is the only thing the hotkey thread and UI Stop do synchronously. It returns immediately; its completion is the *request*.
+2. **Engine acknowledgment.** The engine observes the cancellation (its wait returns `Cancelled`, or the next dispatch gate refuses). The **dispatch gate** is a `Mutex<()>` taken only by the engine thread around each `SendInput`, plus the state check: *lock state; if cancelled/paused/superseded/shutdown → refuse; else dispatch*. Because `cancelled_gen` is mutated under the same state mutex that the gate holds across the check-and-dispatch decision, a dispatch either committed before the request was recorded or is refused. When the engine has finished or refused any in-flight dispatch it sets `acked_gen = run_gen` (under the state mutex) and publishes `Acknowledged`. **Acknowledgment guarantee:** after `Acknowledged(run_gen)` is published, no automation dispatch begins for that generation (or any older one). Cleanup dispatch (releasing `HeldInputs`) is exempt.
+3. **Cleanup and final state.** The engine releases all held inputs (it alone owns `HeldInputs` and the `InputSink`), then publishes `phase = Idle` (or `Faulted`) via a snapshot/event.
+
+Between the request and `Acknowledged` the maximum delay is one in-flight `SendInput`; this is why the request path never waits on it.
+
+**UI reporting:** the UI shows "Stopping…" after the request and only shows "Stopped" after it receives the engine's final `Idle` state (cleanup complete). It never reports cancellation complete on request alone, and it may show "Acknowledged, releasing inputs…" in between.
+
+**New runs:** Start is rejected or queued until `phase == Idle`; a new run allocates `run_gen + 1` only then, so no run overlaps the previous run's cleanup. Start/Pause events carry the generation they target and cannot restart a canceled generation.
+
+**Stale actions:** queued items carry their generation; the gate refuses any item whose generation is not the current, non-canceled run, and the engine drops them.
+
+**Duplicate stops:** `request_cancel` is idempotent (`max`). Phase changes happen only in the engine through one transition function with a legal-transition table; stop in `Idle`/`Stopping` is a logged no-op.
+
+**Latencies (measured separately in P2-4 and P5-3):**
 | Latency | From → to | Target |
 |---|---|---|
-| Request latency | trigger (hotkey message / UI click) → `cancelled_gen` set | < 10 ms |
-| Acknowledgment latency | trigger → dispatch gate closed (worst case waits for one in-flight `SendInput`) | < 100 ms (project target) |
-| Cleanup latency | acknowledgment → all tracked inputs released and `Idle` | reported, target < 100 ms additional |
+| Request | trigger (hotkey message / UI click) → `cancelled_gen` recorded | < 10 ms |
+| Acknowledgment | trigger → `Acknowledged` published (worst case waits for one `SendInput`) | < 100 ms (project target) |
+| Cleanup | acknowledgment → held inputs released and `Idle` published | reported separately; target < 100 ms additional |
 
-**Stale actions:** every queued action/timer carries the generation it was created under; the dispatch gate compares it against the current run. A new Start allocates `run_gen + 1` only after the previous run reached `Idle`; leftover work from older generations is dropped, never executed. Command messages carry their intended generation.
-
-**Duplicate/rapid stop:** `cancel` is idempotent (monotonic `max`). State transitions are performed only by the engine thread through a single transition function with a legal-transition table; a stop in `Idle`/`Stopping` is a logged no-op. Start while `Stopping` is queued/rejected until `Idle`.
-
-**Shutdown deadlocks:** shutdown = `cancel_and_ack` + `shutdown=true` + notify, then join the engine thread **with a timeout** (e.g. 2 s). Lock ordering is fixed: `dispatch lock` → `state mutex` is never reversed; no lock is held while sending on channels, joining, or calling into the UI. If the join times out, Otto exits anyway after a final best-effort release performed on the calling thread (documented as best-effort).
-
-**Priority of emergency stop:** the hotkey thread calls `cancel_and_ack` directly, not via the engine's command queue, so it is never queued behind other commands. The UI's Stop uses the same path.
+**Bounded shutdown (exclusive engine ownership preserved).** Rust's `JoinHandle::join` has no timeout, so shutdown does not join with a timeout. Instead:
+1. The caller (UI exit path, never the hotkey thread) runs `request_cancel` and sets `shutdown = true` with `notify_all`.
+2. The engine, on seeing `shutdown`, refuses new dispatch, releases held inputs itself, then sends a completion message (`ShutdownComplete`) on a channel and exits its loop.
+3. The caller waits with `Receiver::recv_timeout` (e.g. 2 s) for `ShutdownComplete`. Only after receipt does it `join()` the already-finishing thread (which will not block meaningfully). The UI event loop stays responsive: exit is a two-step "Stopping…" state, not a blocking call on the UI thread beyond that bounded timeout; the hotkey thread never waits.
+4. **If the timeout elapses** (engine unresponsive, e.g. stuck in a blocking OS call): Otto reports "Otto could not confirm that all inputs were released" and exits the process (or stays open if the user chooses). **No other thread dispatches cleanup input**; engine-thread ownership of input dispatch and held-input tracking is never shared. Cleanup is then **not guaranteed**, exactly as for forced termination. The distinction is recorded in the log/exit message: *clean shutdown* (`ShutdownComplete` received) versus *forced exit* (timeout).
 
 ## 5. Input cleanup guarantees (best effort)
 `HeldInputs` records every key/button Otto pressed and not yet released. Cleanup releases only those.
 
 | Event | Cleanup | Guarantee |
 |---|---|---|
-| Normal shutdown | cancel_and_ack, release all, join engine | Expected to release; verified by tests with mock (real input manual) |
+| Normal shutdown | `request_cancel` + `shutdown`; engine releases all and sends `ShutdownComplete` (§4) | Expected to release; verified by tests with mock (real input manual) |
 | Explicit cancel / e-stop | release all after acknowledgment | Expected to release |
 | Recoverable dispatch error (partial/failed `SendInput`) | release what was recorded, mark action failed, log, pause or stop per setting | Best effort: the release itself may fail; reported to user |
+| Engine unresponsive at shutdown (timeout) | none; no other thread dispatches cleanup | **No guarantee**; reported as forced exit |
 | Worker panic with unwinding | Drop guard on engine thread releases held inputs, state → `Faulted`, UI notified | Best effort; not guaranteed if the panic occurs inside the guard or while the thread is aborted |
 | Forced process termination (Task Manager, `TerminateProcess`) | none possible | **No guarantee.** A key may remain logically down until the user presses/releases it. Mitigation: documentation, short hold durations. |
 | OS crash/power loss | none | Input state resets with the OS; not applicable |
@@ -110,14 +143,14 @@ Cleanup guards must not be described as a guarantee beyond the cases marked "exp
    - For control hotkeys with modifiers (e.g. Ctrl+Shift+F9) a conflict exists if the action's key equals the hotkey key and the set of possibly-held modifiers can be a superset of the hotkey's modifiers.
    - A bare-key control hotkey (F8/F9) conflicts with any action sending that key regardless of modifiers.
 3. **Message:** e.g. "Action 3 presses F9, which is Otto's Emergency Stop. Change the action key or the Emergency Stop shortcut." Start is blocked until resolved.
-4. **Runtime guard:** the engine refuses (and logs) any dispatch whose key chord matches a registered control hotkey even if validation was bypassed (e.g. imported JSON). Hotkey events received while the engine is mid-dispatch of a keyboard action are logged with a "possibly synthetic" warning; the **emergency stop is always honored**, never suppressed.
+4. **Runtime guard:** the engine refuses (and logs) any dispatch whose key chord matches a registered control hotkey even if validation was bypassed (e.g. imported JSON). Hotkey events received while the engine is mid-dispatch of a keyboard action are logged with a "possibly synthetic" warning; the **emergency stop is always honored**: a hotkey event that might be synthetic is only logged with a warning and never causes the emergency stop to be ignored, delayed or filtered. Runtime conflict checks **fail safe**: if the engine cannot determine whether a chord is safe, it refuses the dispatch (and logs why) rather than sending it. Start/Pause events are applied only according to lifecycle state and carry a target generation; they can never restart or resume a canceled generation (a new run requires `Idle`, §4). The hotkey thread calls the non-blocking `request_cancel` directly, bypassing the command queue.
 5. **E-stop preserved while running:** the emergency stop registration is held for the lifetime of the app (not only while running); changing it to a conflicting binding is rejected; if registration is lost/failed, Start is blocked and the UI says so. A secondary UI Stop and tray Stop always remain available.
 6. Start/Pause hotkeys received during `Stopping` are ignored; duplicates are coalesced.
 
 **Residual limitations (documented):** physical modifiers held by the user can change an effective chord at runtime in ways that cannot be predicted statically; the runtime guard only checks Otto-known state. Applications may suppress or consume keys. If unconditional detection of the physical keyboard becomes necessary, a low-level hook would require separate approval.
 
 ## 7. Scheduler, display, interval rules
-Unchanged from REQUIREMENTS.md section 3 (deadline grid, skip missed ticks, `(deadline, index)` ordering, monotonic clock, `Clock` trait with fake clock in tests). Display: per-monitor-v2 DPI via manifest; internal physical virtual-desktop coordinates; stored as monitor id + relative offset; validated against topology on each run and on `WM_DISPLAYCHANGE`; never redirected to another monitor. Timer resolution: `timeBeginPeriod(1)` only while running, to be measured (P2-3).
+Unchanged from REQUIREMENTS.md section 3 (deadline grid, skip missed ticks, `(deadline, index)` ordering, monotonic clock, `Clock` trait with fake clock in tests). Display: per-monitor-v2 DPI via manifest; internal physical virtual-desktop coordinates; stored as monitor id + relative offset; validated against topology on each run and on `WM_DISPLAYCHANGE`; never redirected to another monitor. Timer resolution: `timeBeginPeriod(1)` only while running, to be measured (P2-4).
 
 ## 8. GUI performance gate (P3-0, before substantial GUI work)
 A throwaway spike: eframe `glow` backend, a window with a profile combo, a list of ~10 action rows, a start button and a collapsible log; tray-icon integrated. Measured on Windows 11 release build (`opt-level="s"`, LTO, `codegen-units=1`, `strip`), 3 runs each, machine specs recorded:

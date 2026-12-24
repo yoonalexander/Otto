@@ -12,12 +12,12 @@ Statuses: planned → implemented → verified → reviewed. Only Phase 0 is aut
 - P1-2 Key model and validation (keys, modifiers, F/nav/numpad, hold, repeat). *AC:* unit tests incl. invalid combos.
 - P1-3 `InputSink` trait, `MockInput`, `HeldInputs` tracker with `release_all`. *AC:* tests for tracking and release, only own inputs.
 - P1-4 Win32 keyboard `SendInput` backend. *AC:* partial/failed results handled (mock-tested); manual ignored test passes.
-- P1-5 Mouse model/validation and Win32 mouse backend, current-position clicks, restore cursor. *AC:* same pattern.
+- P1-5 Mouse model/validation and Win32 mouse backend, current-position clicks, restore cursor. *AC:* real-input tests exist only behind `windows-integration` + `#[ignore]`; `cargo test` and `cargo test --all-features` send no real input.
 
 ## Phase 2 – Scheduler and cancellation (planned)
 - P2-1 `Clock`, deadline grid, interval mode, ordering, missed-tick skipping. *AC:* zero drift in simulated 24 h.
-- P2-2 `Control` object, `wait_until`, generations, dispatch gate (ARCHITECTURE §4). *AC:* tests for lost wakeup, cancel-before-dispatch, stale generation, duplicate stop.
-- P2-3 Lifecycle state machine, pause/resume, shutdown-with-timeout, panic guard. *AC:* rapid start/stop storm and shutdown tests.
+- P2-2 `Control` state, `wait_until` (interrupt vs. wait predicates), generations, dispatch gate, request/acknowledgment split (ARCHITECTURE §4). *AC:* tests for lost wakeup, spurious wakeup, cancel-before-dispatch, no dispatch after acknowledgment, stale generation, duplicate stop, Start rejected until `Idle`.
+- P2-3 Lifecycle state machine, pause/resume, bounded shutdown (`ShutdownComplete` + `recv_timeout`, forced-exit path), panic guard. *AC:* rapid start/stop storm, shutdown, and unresponsive-engine tests.
 - P2-4 Timing/latency harness (real clock, mock input): request/acknowledgment/cleanup latencies. *AC:* measured values recorded, not assumed.
 
 ## Phase 3 – GUI (planned)
@@ -28,7 +28,7 @@ Statuses: planned → implemented → verified → reviewed. Only Phase 0 is aut
 P4-1 Monitor enumeration + DPI manifest. P4-2 Coordinate conversion (pure, property-tested). P4-3 Position picker. P4-4 Topology change handling. *AC:* tests + manual multi-monitor/DPI matrix.
 
 ## Phase 5 – Hotkeys and tray (planned)
-P5-1 Hotkey thread and registration errors. P5-2 Conflict validation and runtime guard (ARCHITECTURE §6). P5-3 Emergency stop integration with measured latencies. P5-4 Tray and graceful exit. P5-5 Sleep/lock handling.
+P5-1 Hotkey thread and registration errors. P5-2 Conflict validation and runtime guard (ARCHITECTURE §6). P5-3 Emergency stop integration (UI reports complete only after engine `Idle`); request/acknowledgment/cleanup latencies measured with real hotkeys (builds on P2-4). P5-4 Tray and graceful exit. P5-5 Sleep/lock handling.
 
 ## Phase 6 – Advanced automation (planned)
 P6-1 Sequence mode. P6-2 Scheduled mode (date-time library decision, DST/clock tests). P6-3 Profiles CRUD. P6-4 Storage: `%LOCALAPPDATA%\Otto`, `portable.flag`, unwritable directory behavior, atomic writes, migration, corruption recovery. P6-5 Import/export.

@@ -16,7 +16,8 @@
 - No global keyboard/mouse hooks without separate written approval.
 - Keep `panic = "unwind"` in release profiles unless a documented decision changes it.
 - Logs must never contain typed text/sensitive data beyond key names configured by the user.
+- Input dispatch and held-input tracking are owned exclusively by the engine thread; no other thread dispatches input, including during shutdown.
 - Config location rules (`%LOCALAPPDATA%\Otto`, explicit `portable.flag`) must not be altered silently.
 
 ## Testing safety
-- Default `cargo test` must NEVER send real input. Real-input tests are `#[ignore]` and/or behind the `windows-integration` feature, run explicitly (see docs/TESTING.md).
+- Any test that generates real keyboard or mouse input must: require the `windows-integration` feature, be `#[ignore]`, require explicit invocation, print a clear warning before running, and use a controlled test environment. Neither `cargo test` nor `cargo test --all-features` may ever generate real input. Mock-based tests must stay safe to run automatically.
