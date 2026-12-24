@@ -1,0 +1,917 @@
+#![forbid(unsafe_code)]
+//! Resilient config storage: mode resolution (`%LOCALAPPDATA%\Otto` vs `portable.flag`),
+//! dependency-free strict JSON codec, atomic writes, and corruption recovery.
+
+use std::fmt;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::app::EditableAction;
+use crate::input::key::{Key, KeyChord, Modifier};
+
+use super::{CURRENT_SCHEMA_VERSION, Profile, ProfileError, ProfileId, ProfileStore};
+
+const CONFIG_FILE_NAME: &str = "config.json";
+const TEMP_FILE_NAME: &str = "config.json.tmp";
+const BACKUP_FILE_NAME: &str = "config.json.bak";
+
+/// Configuration storage mode decided solely by `portable.flag` next to `Otto.exe`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageMode {
+    Default,
+    Portable,
+}
+
+impl StorageMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            StorageMode::Default => "default",
+            StorageMode::Portable => "portable",
+        }
+    }
+}
+
+/// Resolved config directory and file path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageLocation {
+    pub mode: StorageMode,
+    pub dir: PathBuf,
+    pub config_path: PathBuf,
+}
+
+/// Errors produced by storage path resolution, parsing, or saving.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StorageError {
+    MissingLocalAppData,
+    NotWritable {
+        dir: PathBuf,
+        mode: StorageMode,
+        detail: String,
+    },
+    Corrupt {
+        detail: String,
+    },
+    UnsupportedSchemaVersion {
+        found: u32,
+        supported: u32,
+    },
+    InvalidStore(ProfileError),
+}
+
+impl fmt::Display for StorageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StorageError::MissingLocalAppData => {
+                f.write_str("Could not determine %LOCALAPPDATA% for Otto configuration.")
+            }
+            StorageError::NotWritable { dir, mode, detail } => {
+                if *mode == StorageMode::Portable {
+                    write!(
+                        f,
+                        "Configuration folder '{}' ({} mode) is not writable ({detail}). \
+                         Move Otto to a writable folder or remove portable.flag.",
+                        dir.display(),
+                        mode.label()
+                    )
+                } else {
+                    write!(
+                        f,
+                        "Configuration folder '{}' ({} mode) is not writable ({detail}).",
+                        dir.display(),
+                        mode.label()
+                    )
+                }
+            }
+            StorageError::Corrupt { detail } => {
+                write!(f, "Configuration file is corrupt or invalid: {detail}")
+            }
+            StorageError::UnsupportedSchemaVersion { found, supported } => write!(
+                f,
+                "Configuration schema version {found} is newer than supported version {supported}."
+            ),
+            StorageError::InvalidStore(err) => err.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for StorageError {}
+
+/// Outcome of [`load_store`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadOutcome {
+    Loaded {
+        store: ProfileStore,
+    },
+    DefaultLoaded {
+        store: ProfileStore,
+        warning: Option<String>,
+    },
+    ReadOnlyUnsupportedVersion {
+        found: u32,
+        supported: u32,
+        warning: String,
+    },
+    RecoveredFromCorruption {
+        store: ProfileStore,
+        backup_path: Option<PathBuf>,
+        warning: String,
+    },
+}
+
+/// Resolves config directory strictly per `docs/ARCHITECTURE.md` §2:
+/// - `Portable` **only** when `exe_dir/portable.flag` exists.
+/// - Otherwise `Default` at `<local_app_data>/Otto`.
+pub fn resolve_storage_location(
+    exe_dir: &Path,
+    local_app_data: Option<&Path>,
+) -> Result<StorageLocation, StorageError> {
+    if exe_dir.join("portable.flag").exists() {
+        let dir = exe_dir.to_path_buf();
+        let config_path = dir.join(CONFIG_FILE_NAME);
+        return Ok(StorageLocation {
+            mode: StorageMode::Portable,
+            dir,
+            config_path,
+        });
+    }
+    let Some(base) = local_app_data else {
+        return Err(StorageError::MissingLocalAppData);
+    };
+    let dir = base.join("Otto");
+    let config_path = dir.join(CONFIG_FILE_NAME);
+    Ok(StorageLocation {
+        mode: StorageMode::Default,
+        dir,
+        config_path,
+    })
+}
+
+/// Saves `store` atomically into `location.config_path` via a temp file in the same dir.
+pub fn save_atomic(location: &StorageLocation, store: &ProfileStore) -> Result<(), StorageError> {
+    store.validate().map_err(|err| match err {
+        ProfileError::UnsupportedSchemaVersion { found, supported } => {
+            StorageError::UnsupportedSchemaVersion { found, supported }
+        }
+        other => StorageError::InvalidStore(other),
+    })?;
+
+    fs::create_dir_all(&location.dir).map_err(|e| StorageError::NotWritable {
+        dir: location.dir.clone(),
+        mode: location.mode,
+        detail: e.to_string(),
+    })?;
+
+    let json = serialize_store(store);
+    let tmp_path = location.dir.join(TEMP_FILE_NAME);
+    let bak_path = location.dir.join(BACKUP_FILE_NAME);
+
+    {
+        let mut file = File::create(&tmp_path).map_err(|e| StorageError::NotWritable {
+            dir: location.dir.clone(),
+            mode: location.mode,
+            detail: e.to_string(),
+        })?;
+        file.write_all(json.as_bytes())
+            .map_err(|e| StorageError::NotWritable {
+                dir: location.dir.clone(),
+                mode: location.mode,
+                detail: e.to_string(),
+            })?;
+        file.sync_all().map_err(|e| StorageError::NotWritable {
+            dir: location.dir.clone(),
+            mode: location.mode,
+            detail: e.to_string(),
+        })?;
+    }
+
+    // Windows `fs::rename` fails if the destination already exists. Move existing config
+    // to a short-lived backup so we never lose the old file if replacing fails.
+    let had_existing = location.config_path.exists();
+    if had_existing {
+        let _ = fs::remove_file(&bak_path);
+        fs::rename(&location.config_path, &bak_path).map_err(|e| {
+            let _ = fs::remove_file(&tmp_path);
+            StorageError::NotWritable {
+                dir: location.dir.clone(),
+                mode: location.mode,
+                detail: e.to_string(),
+            }
+        })?;
+    }
+
+    if let Err(e) = fs::rename(&tmp_path, &location.config_path) {
+        if had_existing {
+            let _ = fs::rename(&bak_path, &location.config_path);
+        }
+        let _ = fs::remove_file(&tmp_path);
+        return Err(StorageError::NotWritable {
+            dir: location.dir.clone(),
+            mode: location.mode,
+            detail: e.to_string(),
+        });
+    }
+
+    if had_existing {
+        let _ = fs::remove_file(&bak_path);
+    }
+    Ok(())
+}
+
+/// Loads `location.config_path` with resilient handling for missing, corrupt, and newer
+/// schema-version files.
+pub fn load_store(location: &StorageLocation) -> LoadOutcome {
+    if !location.config_path.exists() {
+        return LoadOutcome::DefaultLoaded {
+            store: ProfileStore::default_store(),
+            warning: None,
+        };
+    }
+
+    let content = match fs::read_to_string(&location.config_path) {
+        Ok(text) => text,
+        Err(err) => {
+            let backup_path = backup_corrupt_file(&location.config_path);
+            return LoadOutcome::RecoveredFromCorruption {
+                store: ProfileStore::default_store(),
+                backup_path,
+                warning: format!(
+                    "Could not read '{}' ({err}); defaults loaded.",
+                    location.config_path.display()
+                ),
+            };
+        }
+    };
+
+    match parse_store(&content) {
+        Ok(store) => LoadOutcome::Loaded { store },
+        Err(StorageError::UnsupportedSchemaVersion { found, supported }) => {
+            LoadOutcome::ReadOnlyUnsupportedVersion {
+                found,
+                supported,
+                warning: format!(
+                    "Configuration '{}' uses newer schema version {found} (supported: {supported}); \
+                     opened read-only and will not be overwritten.",
+                    location.config_path.display()
+                ),
+            }
+        }
+        Err(err) => {
+            let backup_path = backup_corrupt_file(&location.config_path);
+            LoadOutcome::RecoveredFromCorruption {
+                store: ProfileStore::default_store(),
+                backup_path,
+                warning: format!(
+                    "Configuration '{}' was corrupt ({err}); renamed backup saved and defaults loaded.",
+                    location.config_path.display()
+                ),
+            }
+        }
+    }
+}
+
+fn backup_corrupt_file(path: &Path) -> Option<PathBuf> {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let backup = path.with_file_name(format!("{CONFIG_FILE_NAME}.bad-{secs}"));
+    if fs::rename(path, &backup).is_ok() {
+        Some(backup)
+    } else {
+        None
+    }
+}
+
+fn modifier_token(m: Modifier) -> &'static str {
+    match m {
+        Modifier::LeftCtrl => "LeftCtrl",
+        Modifier::RightCtrl => "RightCtrl",
+        Modifier::LeftShift => "LeftShift",
+        Modifier::RightShift => "RightShift",
+        Modifier::LeftAlt => "LeftAlt",
+        Modifier::RightAlt => "RightAlt",
+        Modifier::LeftWin => "LeftWin",
+        Modifier::RightWin => "RightWin",
+    }
+}
+
+fn parse_modifier_token(token: &str) -> Result<Modifier, StorageError> {
+    match token {
+        "LeftCtrl" => Ok(Modifier::LeftCtrl),
+        "RightCtrl" => Ok(Modifier::RightCtrl),
+        "LeftShift" => Ok(Modifier::LeftShift),
+        "RightShift" => Ok(Modifier::RightShift),
+        "LeftAlt" => Ok(Modifier::LeftAlt),
+        "RightAlt" => Ok(Modifier::RightAlt),
+        "LeftWin" => Ok(Modifier::LeftWin),
+        "RightWin" => Ok(Modifier::RightWin),
+        other => Err(StorageError::Corrupt {
+            detail: format!("unknown modifier '{other}'"),
+        }),
+    }
+}
+
+fn write_json_string(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Serializes a [`ProfileStore`] to readable JSON without external crates.
+pub fn serialize_store(store: &ProfileStore) -> String {
+    let mut out = String::new();
+    out.push_str("{\n");
+    out.push_str(&format!(
+        "  \"schema_version\": {},\n",
+        store.schema_version
+    ));
+    out.push_str("  \"active_profile_id\": ");
+    write_json_string(&mut out, &store.active_profile_id.0);
+    out.push_str(",\n  \"profiles\": [\n");
+
+    for (pi, profile) in store.profiles.iter().enumerate() {
+        out.push_str("    {\n      \"id\": ");
+        write_json_string(&mut out, &profile.id.0);
+        out.push_str(",\n      \"name\": ");
+        write_json_string(&mut out, &profile.name);
+        out.push_str(",\n      \"actions\": [\n");
+
+        for (ai, action) in profile.actions.iter().enumerate() {
+            let interval_ms = action.interval.as_millis() as u64;
+            let hold_ms = action.hold.as_millis() as u64;
+            out.push_str("        {\n");
+            out.push_str(&format!("          \"enabled\": {},\n", action.enabled));
+
+            if let Some(standalone) = action.chord.standalone_modifier() {
+                out.push_str("          \"key\": null,\n          \"modifiers\": [");
+                write_json_string(&mut out, modifier_token(standalone));
+                out.push_str("],\n");
+            } else {
+                let key_label = action.chord.primary_key().map(|k| k.label()).unwrap_or("");
+                out.push_str("          \"key\": ");
+                write_json_string(&mut out, key_label);
+                out.push_str(",\n          \"modifiers\": [");
+                for (mi, m) in action.chord.modifiers().iter().enumerate() {
+                    if mi > 0 {
+                        out.push_str(", ");
+                    }
+                    write_json_string(&mut out, modifier_token(m));
+                }
+                out.push_str("],\n");
+            }
+
+            out.push_str(&format!("          \"interval_ms\": {interval_ms},\n"));
+            out.push_str(&format!("          \"hold_ms\": {hold_ms}\n"));
+            out.push_str("        }");
+            if ai + 1 < profile.actions.len() {
+                out.push(',');
+            }
+            out.push('\n');
+        }
+
+        out.push_str("      ]\n    }");
+        if pi + 1 < store.profiles.len() {
+            out.push(',');
+        }
+        out.push('\n');
+    }
+
+    out.push_str("  ]\n}\n");
+    out
+}
+
+/// Strictly parses a JSON string into a validated [`ProfileStore`].
+pub fn parse_store(input: &str) -> Result<ProfileStore, StorageError> {
+    let mut parser = JsonParser::new(input);
+    let root = parser.parse_value()?;
+    parser.skip_ws();
+    if !parser.is_eof() {
+        return Err(StorageError::Corrupt {
+            detail: "unexpected trailing content after JSON root".to_string(),
+        });
+    }
+
+    let obj = root.as_object()?;
+    let schema_version_u64 = get_u64(obj, "schema_version")?;
+    let schema_version = u32::try_from(schema_version_u64).map_err(|_| StorageError::Corrupt {
+        detail: "schema_version out of u32 range".to_string(),
+    })?;
+    if schema_version > CURRENT_SCHEMA_VERSION {
+        return Err(StorageError::UnsupportedSchemaVersion {
+            found: schema_version,
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+
+    let active_id = ProfileId(get_string(obj, "active_profile_id")?);
+    let profiles_arr = get_array(obj, "profiles")?;
+    let mut profiles = Vec::with_capacity(profiles_arr.len());
+
+    for item in profiles_arr {
+        let p_obj = item.as_object()?;
+        let id = ProfileId(get_string(p_obj, "id")?);
+        let name = get_string(p_obj, "name")?;
+        let actions_arr = get_array(p_obj, "actions")?;
+        let mut actions = Vec::with_capacity(actions_arr.len());
+
+        for a_val in actions_arr {
+            let a_obj = a_val.as_object()?;
+            let enabled = get_bool(a_obj, "enabled")?;
+            let interval_ms = get_u64(a_obj, "interval_ms")?;
+            let hold_ms = get_u64(a_obj, "hold_ms")?;
+
+            let mods_arr = get_array(a_obj, "modifiers")?;
+            let mut mods = Vec::with_capacity(mods_arr.len());
+            for m_val in mods_arr {
+                let token = m_val.as_str()?;
+                mods.push(parse_modifier_token(token)?);
+            }
+
+            let key_val = get_field(a_obj, "key")?;
+            let chord = match key_val {
+                JsonValue::Null => {
+                    if mods.len() != 1 {
+                        return Err(StorageError::Corrupt {
+                            detail: "standalone modifier action must specify exactly one modifier"
+                                .to_string(),
+                        });
+                    }
+                    KeyChord::modifier(mods[0])
+                }
+                JsonValue::String(label) => {
+                    let key = Key::ALL
+                        .iter()
+                        .copied()
+                        .find(|k| k.label() == label)
+                        .ok_or_else(|| StorageError::Corrupt {
+                            detail: format!("unknown key '{label}'"),
+                        })?;
+                    KeyChord::new(&mods, key).map_err(|e| StorageError::Corrupt {
+                        detail: e.to_string(),
+                    })?
+                }
+                _ => {
+                    return Err(StorageError::Corrupt {
+                        detail: "'key' must be a string or null".to_string(),
+                    });
+                }
+            };
+
+            actions.push(EditableAction {
+                enabled,
+                chord,
+                interval: Duration::from_millis(interval_ms),
+                hold: Duration::from_millis(hold_ms),
+            });
+        }
+
+        profiles.push(Profile { id, name, actions });
+    }
+
+    ProfileStore::from_parts(schema_version, active_id, profiles)
+        .map_err(StorageError::InvalidStore)
+}
+
+#[derive(Debug, Clone)]
+enum JsonValue {
+    Null,
+    Bool(bool),
+    Number(u64),
+    String(String),
+    Array(Vec<JsonValue>),
+    Object(Vec<(String, JsonValue)>),
+}
+
+impl JsonValue {
+    fn as_object(&self) -> Result<&[(String, JsonValue)], StorageError> {
+        match self {
+            JsonValue::Object(entries) => Ok(entries),
+            _ => Err(StorageError::Corrupt {
+                detail: "expected JSON object".to_string(),
+            }),
+        }
+    }
+
+    fn as_str(&self) -> Result<&str, StorageError> {
+        match self {
+            JsonValue::String(s) => Ok(s),
+            _ => Err(StorageError::Corrupt {
+                detail: "expected JSON string".to_string(),
+            }),
+        }
+    }
+}
+
+fn get_field<'a>(obj: &'a [(String, JsonValue)], key: &str) -> Result<&'a JsonValue, StorageError> {
+    obj.iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v)
+        .ok_or_else(|| StorageError::Corrupt {
+            detail: format!("missing required field '{key}'"),
+        })
+}
+
+fn get_string(obj: &[(String, JsonValue)], key: &str) -> Result<String, StorageError> {
+    Ok(get_field(obj, key)?.as_str()?.to_string())
+}
+
+fn get_bool(obj: &[(String, JsonValue)], key: &str) -> Result<bool, StorageError> {
+    match get_field(obj, key)? {
+        JsonValue::Bool(b) => Ok(*b),
+        _ => Err(StorageError::Corrupt {
+            detail: format!("field '{key}' must be a boolean"),
+        }),
+    }
+}
+
+fn get_u64(obj: &[(String, JsonValue)], key: &str) -> Result<u64, StorageError> {
+    match get_field(obj, key)? {
+        JsonValue::Number(n) => Ok(*n),
+        _ => Err(StorageError::Corrupt {
+            detail: format!("field '{key}' must be a non-negative integer"),
+        }),
+    }
+}
+
+fn get_array<'a>(
+    obj: &'a [(String, JsonValue)],
+    key: &str,
+) -> Result<&'a [JsonValue], StorageError> {
+    match get_field(obj, key)? {
+        JsonValue::Array(items) => Ok(items),
+        _ => Err(StorageError::Corrupt {
+            detail: format!("field '{key}' must be an array"),
+        }),
+    }
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            bytes: input.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn is_eof(&self) -> bool {
+        self.pos >= self.bytes.len()
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn next(&mut self) -> Option<u8> {
+        let b = self.peek()?;
+        self.pos += 1;
+        Some(b)
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\n' | b'\r' | b'\t')) {
+            self.pos += 1;
+        }
+    }
+
+    fn expect_byte(&mut self, expected: u8) -> Result<(), StorageError> {
+        match self.next() {
+            Some(b) if b == expected => Ok(()),
+            _ => Err(StorageError::Corrupt {
+                detail: format!("expected '{}' at offset {}", expected as char, self.pos),
+            }),
+        }
+    }
+
+    fn parse_value(&mut self) -> Result<JsonValue, StorageError> {
+        self.skip_ws();
+        match self.peek() {
+            Some(b'{') => self.parse_object(),
+            Some(b'[') => self.parse_array(),
+            Some(b'"') => Ok(JsonValue::String(self.parse_string()?)),
+            Some(b't') => {
+                self.expect_literal(b"true")?;
+                Ok(JsonValue::Bool(true))
+            }
+            Some(b'f') => {
+                self.expect_literal(b"false")?;
+                Ok(JsonValue::Bool(false))
+            }
+            Some(b'n') => {
+                self.expect_literal(b"null")?;
+                Ok(JsonValue::Null)
+            }
+            Some(b'0'..=b'9') => Ok(JsonValue::Number(self.parse_u64()?)),
+            _ => Err(StorageError::Corrupt {
+                detail: format!("unexpected token at offset {}", self.pos),
+            }),
+        }
+    }
+
+    fn expect_literal(&mut self, lit: &[u8]) -> Result<(), StorageError> {
+        for &b in lit {
+            self.expect_byte(b)?;
+        }
+        Ok(())
+    }
+
+    fn parse_object(&mut self) -> Result<JsonValue, StorageError> {
+        self.expect_byte(b'{')?;
+        self.skip_ws();
+        let mut entries = Vec::new();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(JsonValue::Object(entries));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            self.skip_ws();
+            self.expect_byte(b':')?;
+            let val = self.parse_value()?;
+            entries.push((key, val));
+            self.skip_ws();
+            match self.next() {
+                Some(b',') => continue,
+                Some(b'}') => return Ok(JsonValue::Object(entries)),
+                _ => {
+                    return Err(StorageError::Corrupt {
+                        detail: format!("expected ',' or '}}' at offset {}", self.pos),
+                    });
+                }
+            }
+        }
+    }
+
+    fn parse_array(&mut self) -> Result<JsonValue, StorageError> {
+        self.expect_byte(b'[')?;
+        self.skip_ws();
+        let mut items = Vec::new();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(JsonValue::Array(items));
+        }
+        loop {
+            items.push(self.parse_value()?);
+            self.skip_ws();
+            match self.next() {
+                Some(b',') => continue,
+                Some(b']') => return Ok(JsonValue::Array(items)),
+                _ => {
+                    return Err(StorageError::Corrupt {
+                        detail: format!("expected ',' or ']' at offset {}", self.pos),
+                    });
+                }
+            }
+        }
+    }
+
+    fn parse_string(&mut self) -> Result<String, StorageError> {
+        self.expect_byte(b'"')?;
+        let mut out = String::new();
+        while let Some(b) = self.next() {
+            match b {
+                b'"' => return Ok(out),
+                b'\\' => match self.next() {
+                    Some(b'"') => out.push('"'),
+                    Some(b'\\') => out.push('\\'),
+                    Some(b'/') => out.push('/'),
+                    Some(b'b') => out.push('\x08'),
+                    Some(b'f') => out.push('\x0C'),
+                    Some(b'n') => out.push('\n'),
+                    Some(b'r') => out.push('\r'),
+                    Some(b't') => out.push('\t'),
+                    Some(b'u') => {
+                        let mut code = 0u32;
+                        for _ in 0..4 {
+                            let h = self.next().ok_or_else(|| StorageError::Corrupt {
+                                detail: "truncated \\u escape".to_string(),
+                            })?;
+                            let digit =
+                                (h as char)
+                                    .to_digit(16)
+                                    .ok_or_else(|| StorageError::Corrupt {
+                                        detail: "invalid hex digit in \\u escape".to_string(),
+                                    })?;
+                            code = (code << 4) | digit;
+                        }
+                        let ch = char::from_u32(code).ok_or_else(|| StorageError::Corrupt {
+                            detail: "invalid Unicode scalar in \\u escape".to_string(),
+                        })?;
+                        out.push(ch);
+                    }
+                    _ => {
+                        return Err(StorageError::Corrupt {
+                            detail: "invalid escape sequence".to_string(),
+                        });
+                    }
+                },
+                other if other < 0x80 => out.push(other as char),
+                first => {
+                    // Decode UTF-8 multi-byte character directly from source slice.
+                    let start = self.pos - 1;
+                    let width = match first {
+                        0xC0..=0xDF => 2,
+                        0xE0..=0xEF => 3,
+                        0xF0..=0xF7 => 4,
+                        _ => {
+                            return Err(StorageError::Corrupt {
+                                detail: "invalid UTF-8 byte in JSON string".to_string(),
+                            });
+                        }
+                    };
+                    let end = start + width;
+                    let slice =
+                        self.bytes
+                            .get(start..end)
+                            .ok_or_else(|| StorageError::Corrupt {
+                                detail: "truncated UTF-8 sequence".to_string(),
+                            })?;
+                    let s = std::str::from_utf8(slice).map_err(|_| StorageError::Corrupt {
+                        detail: "invalid UTF-8 sequence".to_string(),
+                    })?;
+                    out.push_str(s);
+                    self.pos = end;
+                }
+            }
+        }
+        Err(StorageError::Corrupt {
+            detail: "unterminated JSON string".to_string(),
+        })
+    }
+
+    fn parse_u64(&mut self) -> Result<u64, StorageError> {
+        let start = self.pos;
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.pos += 1;
+        }
+        let s = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| {
+            StorageError::Corrupt {
+                detail: "invalid number encoding".to_string(),
+            }
+        })?;
+        s.parse::<u64>().map_err(|_| StorageError::Corrupt {
+            detail: format!("invalid unsigned integer '{s}'"),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("otto_p64_{tag}_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn portable_flag_controls_storage_mode() {
+        let exe_dir = unique_temp_dir("mode_exe");
+        let local_app = unique_temp_dir("mode_local");
+
+        let default_loc = resolve_storage_location(&exe_dir, Some(&local_app)).unwrap();
+        assert_eq!(default_loc.mode, StorageMode::Default);
+        assert_eq!(
+            default_loc.config_path,
+            local_app.join("Otto").join("config.json")
+        );
+
+        assert_eq!(
+            resolve_storage_location(&exe_dir, None).unwrap_err(),
+            StorageError::MissingLocalAppData
+        );
+
+        fs::write(exe_dir.join("portable.flag"), b"").unwrap();
+        let portable_loc = resolve_storage_location(&exe_dir, Some(&local_app)).unwrap();
+        assert_eq!(portable_loc.mode, StorageMode::Portable);
+        assert_eq!(portable_loc.config_path, exe_dir.join("config.json"));
+
+        let _ = fs::remove_dir_all(&exe_dir);
+        let _ = fs::remove_dir_all(&local_app);
+    }
+
+    #[test]
+    fn json_round_trip_preserves_escapes_modifiers_and_holds() {
+        let mut store = ProfileStore::default_store();
+        let id = store
+            .create_profile(
+                "Game \"A\" \\ B",
+                vec![
+                    EditableAction {
+                        enabled: false,
+                        chord: KeyChord::new(&[Modifier::RightCtrl, Modifier::LeftShift], Key::S)
+                            .unwrap(),
+                        interval: Duration::from_millis(2500),
+                        hold: Duration::from_millis(125),
+                    },
+                    EditableAction {
+                        enabled: true,
+                        chord: KeyChord::modifier(Modifier::LeftAlt),
+                        interval: Duration::from_millis(500),
+                        hold: Duration::from_millis(50),
+                    },
+                ],
+            )
+            .unwrap();
+        store.select_profile(&id).unwrap();
+
+        let json = serialize_store(&store);
+        let parsed = parse_store(&json).unwrap();
+        assert_eq!(parsed, store);
+    }
+
+    #[test]
+    fn save_atomic_replaces_cleanly_without_leftover_temp() {
+        let dir = unique_temp_dir("atomic");
+        let loc = StorageLocation {
+            mode: StorageMode::Portable,
+            dir: dir.clone(),
+            config_path: dir.join(CONFIG_FILE_NAME),
+        };
+
+        let mut store = ProfileStore::default_store();
+        save_atomic(&loc, &store).unwrap();
+        assert!(loc.config_path.exists());
+        assert!(!dir.join(TEMP_FILE_NAME).exists());
+
+        store.create_profile("Second", vec![]).unwrap();
+        save_atomic(&loc, &store).unwrap();
+        assert!(!dir.join(TEMP_FILE_NAME).exists());
+
+        match load_store(&loc) {
+            LoadOutcome::Loaded { store: loaded } => assert_eq!(loaded, store),
+            other => panic!("expected Loaded, got {other:?}"),
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_missing_and_newer_schema_load_behaviors() {
+        let dir = unique_temp_dir("load");
+        let loc = StorageLocation {
+            mode: StorageMode::Portable,
+            dir: dir.clone(),
+            config_path: dir.join(CONFIG_FILE_NAME),
+        };
+
+        // Missing -> DefaultLoaded
+        assert!(matches!(
+            load_store(&loc),
+            LoadOutcome::DefaultLoaded { warning: None, .. }
+        ));
+
+        // Newer schema -> ReadOnlyUnsupportedVersion, file untouched
+        let future_json =
+            r#"{"schema_version": 99, "active_profile_id": "default", "profiles": []}"#;
+        fs::write(&loc.config_path, future_json).unwrap();
+        assert!(matches!(
+            load_store(&loc),
+            LoadOutcome::ReadOnlyUnsupportedVersion { found: 99, .. }
+        ));
+        assert!(loc.config_path.exists());
+        assert_eq!(fs::read_to_string(&loc.config_path).unwrap(), future_json);
+
+        // Corrupt JSON -> renamed to config.json.bad-* + defaults loaded
+        fs::write(&loc.config_path, "{broken json").unwrap();
+        match load_store(&loc) {
+            LoadOutcome::RecoveredFromCorruption {
+                backup_path,
+                warning,
+                ..
+            } => {
+                assert!(!warning.is_empty());
+                let bp = backup_path.expect("expected corrupt backup file");
+                assert!(bp.exists());
+                assert!(!loc.config_path.exists());
+            }
+            other => panic!("expected RecoveredFromCorruption, got {other:?}"),
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

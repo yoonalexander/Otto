@@ -1,6 +1,6 @@
 # Roadmap
 
-Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **none** (P6-3 reviewed; awaiting next package direction).
+Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **none** (P6-4 reviewed; awaiting next package direction).
 
 ## Phase 0 – Foundation: **Reviewed (approved and closed at `40cb37f`)**
 - P0-1 Environment inspection, stack evaluation, docs – reviewed.
@@ -36,7 +36,8 @@ Statuses: planned → implemented → verified → reviewed. Currently authorize
 
 ## Phase 6 – Advanced automation (in progress)
 - **P6-1 Sequence mode (Reviewed).** `scheduler::sequence` (`#![forbid(unsafe_code)]`, zero Win32/deps): `SequenceRepeat` (`Once`, `Count(n >= 1)`, `Infinite`), `SequenceStep` (`delay_before`, `hold <= MAX_HOLD`), `SequencePlan`, `SequenceError`, and deterministic zero-sleep `SequenceRunner` (saturating cycle counter, `reset`, `completed_cycles`, `is_finished`). *AC:* unit tests for `Once`, `Count(3)`, `Infinite`, validation errors, `reset`, and `FakeClock` step deadlines pass.
-- **P6-3 Profile CRUD and schema-versioned store (Reviewed).** `profiles` (`#![forbid(unsafe_code)]`, zero Win32/new deps): `CURRENT_SCHEMA_VERSION = 1`, `ProfileId`, `Profile` (reusing `EditableAction`, zero runtime state), `ProfileError`, and `ProfileStore` (`default_store`, `create_profile`, `rename_profile`, `delete_profile`, `select_profile`, `validate`). *AC:* unit tests for default store, full lifecycle (incl. active deletion fallback), empty/duplicate/unknown/last-profile rejection, unsupported schema version, and invalid actions pass. P6-2/P6-4/P6-5 remain planned.
+- **P6-3 Profile CRUD and schema-versioned store (Reviewed).** `profiles` (`#![forbid(unsafe_code)]`, zero Win32/new deps): `CURRENT_SCHEMA_VERSION = 1`, `ProfileId`, `Profile` (reusing `EditableAction`, zero runtime state), `ProfileError`, and `ProfileStore` (`default_store`, `create_profile`, `rename_profile`, `delete_profile`, `select_profile`, `validate`). *AC:* unit tests for default store, full lifecycle (incl. active deletion fallback), empty/duplicate/unknown/last-profile rejection, unsupported schema version, and invalid actions pass.
+- **P6-4 Resilient config storage (Reviewed).** `profiles::storage` (`#![forbid(unsafe_code)]`, zero Win32/new deps): `StorageMode`/`StorageLocation`/`resolve_storage_location` (`portable.flag` only, never inferred from permissions), dependency-free strict JSON codec (`serialize_store`/`parse_store`), atomic `save_atomic` (`config.json.tmp` + `sync_all` + safe `.bak` swap), and resilient `load_store` (missing → default, newer schema → read-only untouched, corrupt → `.bad-<unix_secs>` backup + default + warning). *AC:* temp-dir unit tests for mode resolution, escaped JSON round-trip, atomic replace, missing, newer schema, and corruption recovery pass. P6-2/P6-5 remain planned.
 
 ## Phase 7 – Release (planned)
 Security review; ≥ 8 h soak; integration matrix; benchmarks; `cargo audit`; UI polish; icon/metadata/manifest; portable `Otto.exe`; reproducible build and release docs.

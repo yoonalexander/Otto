@@ -5,9 +5,16 @@
 //! never runtime ownership, held-input state, or cancellation state. Disk persistence
 //! and `portable.flag` resolution belong to P6-4.
 
+pub mod storage;
+
 use std::fmt;
 
 use crate::app::{EditableAction, default_actions};
+
+pub use storage::{
+    LoadOutcome, StorageError, StorageLocation, StorageMode, load_store, parse_store,
+    resolve_storage_location, save_atomic, serialize_store,
+};
 
 /// Current profile store schema version.
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
@@ -88,6 +95,28 @@ impl ProfileStore {
             }],
             next_id_seq: 2,
         }
+    }
+
+    /// Constructs and validates a store from persisted parts (computing `next_id_seq`
+    /// past any existing `profile-<n>` IDs so future creations never collide).
+    pub fn from_parts(
+        schema_version: u32,
+        active_profile_id: ProfileId,
+        profiles: Vec<Profile>,
+    ) -> Result<Self, ProfileError> {
+        let max_seq = profiles
+            .iter()
+            .filter_map(|p| p.id.0.strip_prefix("profile-")?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(1);
+        let store = Self {
+            schema_version,
+            active_profile_id,
+            profiles,
+            next_id_seq: max_seq.saturating_add(1),
+        };
+        store.validate()?;
+        Ok(store)
     }
 
     /// Returns the currently active profile.
