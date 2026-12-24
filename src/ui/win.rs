@@ -1,10 +1,11 @@
-//! P3-0 native Win32 GUI performance gate spike (`windows` crate only).
+//! Native Win32 main window (`windows` crate only).
 //!
-//! Purely message-driven (`GetMessageW` / `TranslateMessage` / `DispatchMessageW`):
-//! zero timers, zero continuous repaint, zero real keyboard/mouse input injection.
-//! All `unsafe` Win32 calls live in this module with `// SAFETY:` comments.
+//! Uses `GWLP_USERDATA` (`SetWindowLongPtrW` / `GetWindowLongPtrW`) — zero `static mut`.
+//! Strictly message-driven (`GetMessageW` / `TranslateMessage` / `DispatchMessageW`):
+//! zero `SetTimer` polling and zero continuous repaint. All `unsafe` Win32 calls live in
+//! this module with `// SAFETY:` comments.
 
-use std::ptr::null_mut;
+use std::time::Duration;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, DEFAULT_GUI_FONT, GetStockObject, HBRUSH};
@@ -12,18 +13,23 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CB_ADDSTRING, CB_SETCURSEL, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
     DefWindowProcW, DestroyWindow, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY,
-    GetMessageW, GetWindowTextLengthW, HMENU, IDC_ARROW, IDI_APPLICATION, LB_ADDSTRING,
+    GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HMENU, IDC_ARROW, IDI_APPLICATION, LB_ADDSTRING,
     LoadCursorW, LoadIconW, MSG, PostQuitMessage, RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW,
-    SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow, TranslateMessage,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK,
-    WM_LBUTTONUP, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WS_BORDER,
+    WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WS_VSCROLL,
 };
 use windows::core::PCWSTR;
 
+use crate::app::AppController;
+use crate::automation::control::Phase;
+use crate::input::win::WinKeyboardSink;
+use crate::scheduler::clock::MonotonicClock;
 use crate::tray::{MENU_EXIT_OTTO, MENU_OPEN_OTTO, TrayIcon, WM_TRAY_ICON, show_tray_menu};
 
-use super::model::{SAMPLE_ACTIONS, SAMPLE_MODES, SAMPLE_PROFILES, SpikeStatus};
+use super::model::{SAMPLE_MODES, SAMPLE_PROFILES};
 
 const ID_PROFILE_COMBO: usize = 1001;
 const ID_MODE_COMBO: usize = 1002;
@@ -38,10 +44,10 @@ const ID_LOG_EDIT: usize = 1009;
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
 const SIZE_MINIMIZED: usize = 1;
-const EM_SETSEL: u32 = 0x00B1;
-const EM_REPLACESEL: u32 = 0x00C2;
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
-struct SpikeState {
+struct AppWindowState {
+    controller: AppController,
     status_hwnd: HWND,
     log_hwnd: HWND,
     toggle_log_hwnd: HWND,
@@ -49,8 +55,6 @@ struct SpikeState {
     allow_exit: bool,
     tray: Option<TrayIcon>,
 }
-
-static mut SPIKE_STATE: *mut SpikeState = null_mut();
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -68,35 +72,23 @@ fn set_font(hwnd: HWND, font: isize) {
     };
 }
 
-fn append_log(edit: HWND, line: &str) {
-    // SAFETY: `edit` is a valid multiline EDIT control created by this window.
-    let len = unsafe { GetWindowTextLengthW(edit) } as usize;
-    let text = wide(&format!("{line}\r\n"));
-    // SAFETY: Moves selection to end of text before appending.
-    let _ = unsafe {
-        SendMessageW(
-            edit,
-            EM_SETSEL,
-            Some(WPARAM(len)),
-            Some(LPARAM(len as isize)),
-        )
-    };
-    // SAFETY: `text` is a NUL-terminated UTF-16 buffer alive for the duration of the call.
-    let _ = unsafe {
-        SendMessageW(
-            edit,
-            EM_REPLACESEL,
-            Some(WPARAM(0)),
-            Some(LPARAM(text.as_ptr() as isize)),
-        )
-    };
+fn sync_ui(state: &mut AppWindowState) {
+    let snap = state.controller.snapshot();
+    let status = wide(&snap.status_text);
+    // SAFETY: `state.status_hwnd` is a valid STATIC control and `status` is NUL-terminated.
+    let _ = unsafe { SetWindowTextW(state.status_hwnd, PCWSTR(status.as_ptr())) };
+
+    let log_text = wide(&state.controller.log_text());
+    // SAFETY: `state.log_hwnd` is a valid EDIT control and `log_text` is NUL-terminated.
+    let _ = unsafe { SetWindowTextW(state.log_hwnd, PCWSTR(log_text.as_ptr())) };
 }
 
-fn set_status(hwnd: HWND, log_hwnd: HWND, status: SpikeStatus) {
-    let label = wide(status.label());
-    // SAFETY: `hwnd` is a valid STATIC control and `label` is NUL-terminated UTF-16.
-    let _ = unsafe { SetWindowTextW(hwnd, PCWSTR(label.as_ptr())) };
-    append_log(log_hwnd, status.log_entry());
+fn window_state_mut<'a>(hwnd: HWND) -> Option<&'a mut AppWindowState> {
+    // SAFETY: Reads the pointer previously stored via `SetWindowLongPtrW(GWLP_USERDATA)`.
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut AppWindowState;
+    // SAFETY: The pointer stays valid for the lifetime of the message loop until cleared
+    // after `GetMessageW` exits.
+    unsafe { ptr.as_mut() }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -147,14 +139,25 @@ unsafe extern "system" fn wnd_proc(
     match msg {
         WM_COMMAND => {
             let cmd = wparam.0 & 0xFFFF;
-            // SAFETY: `SPIKE_STATE` is initialized once on the UI thread before the message
-            // loop and cleared after the window is destroyed.
-            let state = unsafe { SPIKE_STATE.as_mut() };
-            if let Some(st) = state {
+            if let Some(st) = window_state_mut(hwnd) {
                 match cmd {
-                    ID_BTN_START => set_status(st.status_hwnd, st.log_hwnd, SpikeStatus::Running),
-                    ID_BTN_PAUSE => set_status(st.status_hwnd, st.log_hwnd, SpikeStatus::Paused),
-                    ID_BTN_STOP => set_status(st.status_hwnd, st.log_hwnd, SpikeStatus::Idle),
+                    ID_BTN_START => {
+                        let phase = st.controller.snapshot().phase;
+                        if phase == Phase::Paused {
+                            let _ = st.controller.resume();
+                        } else {
+                            let _ = st.controller.start();
+                        }
+                        sync_ui(st);
+                    }
+                    ID_BTN_PAUSE => {
+                        let _ = st.controller.pause();
+                        sync_ui(st);
+                    }
+                    ID_BTN_STOP => {
+                        st.controller.stop();
+                        sync_ui(st);
+                    }
                     ID_BTN_TOGGLE_LOG => {
                         st.log_visible = !st.log_visible;
                         let cmd_show = if st.log_visible { SW_SHOW } else { SW_HIDE };
@@ -171,12 +174,14 @@ unsafe extern "system" fn wnd_proc(
                         };
                     }
                     MENU_OPEN_OTTO => {
+                        sync_ui(st);
                         // SAFETY: Restores and focuses the main window on explicit tray request.
                         let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };
                         let _ = unsafe { SetForegroundWindow(hwnd) };
                     }
                     MENU_EXIT_OTTO => {
                         st.allow_exit = true;
+                        let _ = st.controller.shutdown(SHUTDOWN_TIMEOUT);
                         if let Some(mut tray) = st.tray.take() {
                             tray.remove();
                         }
@@ -200,6 +205,9 @@ unsafe extern "system" fn wnd_proc(
             if mouse_msg == WM_RBUTTONUP {
                 show_tray_menu(hwnd);
             } else if mouse_msg == WM_LBUTTONUP || mouse_msg == WM_LBUTTONDBLCLK {
+                if let Some(st) = window_state_mut(hwnd) {
+                    sync_ui(st);
+                }
                 // SAFETY: Clicking the tray icon restores and focuses the main window.
                 let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };
                 let _ = unsafe { SetForegroundWindow(hwnd) };
@@ -207,8 +215,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_CLOSE => {
-            // SAFETY: Reads `SPIKE_STATE` on the UI thread to decide hide-to-tray vs exit.
-            let allow_exit = unsafe { SPIKE_STATE.as_ref() }.is_some_and(|st| st.allow_exit);
+            let allow_exit = window_state_mut(hwnd).is_some_and(|st| st.allow_exit);
             if allow_exit {
                 // SAFETY: Destroys our own window on explicit exit.
                 let _ = unsafe { DestroyWindow(hwnd) };
@@ -219,11 +226,11 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
-            // SAFETY: Ensures tray icon is removed before the message loop exits.
-            if let Some(st) = unsafe { SPIKE_STATE.as_mut() }
-                && let Some(mut tray) = st.tray.take()
-            {
-                tray.remove();
+            if let Some(st) = window_state_mut(hwnd) {
+                let _ = st.controller.shutdown(SHUTDOWN_TIMEOUT);
+                if let Some(mut tray) = st.tray.take() {
+                    tray.remove();
+                }
             }
             // SAFETY: Terminates the thread's `GetMessageW` loop cleanly.
             unsafe { PostQuitMessage(0) };
@@ -234,8 +241,9 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
-/// Runs the P3-0 native Win32 spike window and message loop until the user exits.
-pub fn run_spike() -> Result<(), String> {
+/// Runs the native Win32 Otto main window and message loop until the user exits.
+/// Starts strictly idle (never auto-starts automation).
+pub fn run_app() -> Result<(), String> {
     // SAFETY: Queries the current module instance handle for window class registration.
     let hmodule = unsafe { GetModuleHandleW(None) }.map_err(|e| e.to_string())?;
     let hinstance = HINSTANCE(hmodule.0);
@@ -247,7 +255,7 @@ pub fn run_spike() -> Result<(), String> {
     // SAFETY: Retrieves the default system GUI font stock object.
     let font = unsafe { GetStockObject(DEFAULT_GUI_FONT) }.0 as isize;
 
-    let class_name = wide("OttoSpikeWindow");
+    let class_name = wide("OttoMainWindow");
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         style: CS_HREDRAW | CS_VREDRAW,
@@ -265,7 +273,7 @@ pub fn run_spike() -> Result<(), String> {
         return Err("RegisterClassExW failed".to_string());
     }
 
-    let title = wide("Otto (P3-0 Native Win32 Spike)");
+    let title = wide("Otto");
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     // SAFETY: Creates the top-level main window on the UI thread.
     let hwnd = unsafe {
@@ -285,6 +293,10 @@ pub fn run_spike() -> Result<(), String> {
         )
     }
     .map_err(|e| e.to_string())?;
+
+    let mut controller =
+        AppController::new_with_sink(Box::new(WinKeyboardSink::new()), Box::new(MonotonicClock));
+    let initial_snap = controller.snapshot();
 
     // Row 1: Profile + Mode combo boxes
     create_child(
@@ -373,10 +385,10 @@ pub fn run_spike() -> Result<(), String> {
     // SAFETY: Selects the first mode item.
     let _ = unsafe { SendMessageW(mode_cb, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) };
 
-    // Row 2: Sample actions list box
+    // Row 2: Actions list box
     create_child(
         "STATIC",
-        "Actions (sample — P3-0 spike):",
+        "Actions:",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         16,
@@ -402,7 +414,7 @@ pub fn run_spike() -> Result<(), String> {
         hinstance,
         font,
     );
-    for row in SAMPLE_ACTIONS {
+    for row in &initial_snap.actions {
         let s = wide(row);
         // SAFETY: `list_hwnd` is a valid LISTBOX and `s` is NUL-terminated UTF-16.
         let _ = unsafe {
@@ -415,7 +427,7 @@ pub fn run_spike() -> Result<(), String> {
         };
     }
 
-    // Row 3: Buttons + status label
+    // Row 3: Buttons + accessible status label
     create_child(
         "BUTTON",
         "Start",
@@ -474,7 +486,7 @@ pub fn run_spike() -> Result<(), String> {
     );
     let status_hwnd = create_child(
         "STATIC",
-        SpikeStatus::Idle.label(),
+        &initial_snap.status_text,
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         374,
@@ -502,13 +514,10 @@ pub fn run_spike() -> Result<(), String> {
         hinstance,
         font,
     );
-    append_log(
-        log_hwnd,
-        "Otto P3-0 native Win32 spike ready (no real input wired).",
-    );
 
-    let tray = TrayIcon::add(hwnd, 1, icon, "Otto (P3-0 spike)").ok();
-    let mut state = Box::new(SpikeState {
+    let tray = TrayIcon::add(hwnd, 1, icon, "Otto").ok();
+    let mut state = Box::new(AppWindowState {
+        controller,
         status_hwnd,
         log_hwnd,
         toggle_log_hwnd,
@@ -516,9 +525,16 @@ pub fn run_spike() -> Result<(), String> {
         allow_exit: false,
         tray,
     });
-    // SAFETY: `state` lives on this stack frame for the entire message loop below.
+    sync_ui(&mut state);
+
+    // SAFETY: Stores pointer to `state` (which outlives the entire message loop below) in
+    // `hwnd`'s `GWLP_USERDATA` slot.
     unsafe {
-        SPIKE_STATE = &mut *state;
+        SetWindowLongPtrW(
+            hwnd,
+            GWLP_USERDATA,
+            (&mut *state as *mut AppWindowState) as isize,
+        );
     }
 
     // SAFETY: Shows and paints the initial main window.
@@ -536,9 +552,9 @@ pub fn run_spike() -> Result<(), String> {
         unsafe { DispatchMessageW(&msg) };
     }
 
-    // SAFETY: Clears global pointer before `state` drops at end of function.
+    // SAFETY: Clears `GWLP_USERDATA` before `state` drops at end of function.
     unsafe {
-        SPIKE_STATE = null_mut();
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
     }
     Ok(())
 }
