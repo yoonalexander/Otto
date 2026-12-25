@@ -18,16 +18,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, GetMessageW,
     GetWindowLongPtrW, GetWindowTextW, HMENU, IDC_ARROW, IDI_APPLICATION, LB_ADDSTRING,
     LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE, LoadCursorW, LoadIconW, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WS_BORDER,
-    WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
-    WS_VSCROLL,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+    WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_WTSSESSION_CHANGE, WNDCLASSEXW,
+    WS_BORDER, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::PCWSTR;
 
-use crate::app::{AppController, EditableAction, parse_action_fields};
+use crate::app::{AppController, EditableAction, SystemPowerEvent, parse_action_fields};
 use crate::automation::control::Phase;
 use crate::display::win::WinDisplayProvider;
 use crate::hotkeys::backend::{HotkeyEvent, hotkey_id, role_from_id};
@@ -432,6 +433,40 @@ unsafe extern "system" fn wnd_proc(
                 st.controller
                     .handle_display_change(&WinDisplayProvider::new(), &[]);
                 sync_ui(st);
+            }
+            LRESULT(0)
+        }
+        WM_POWERBROADCAST => {
+            if let Some(st) = window_state_mut(hwnd) {
+                match wparam.0 as u32 {
+                    PBT_APMSUSPEND => {
+                        st.controller.handle_system_event(SystemPowerEvent::Suspend);
+                        sync_ui(st);
+                    }
+                    PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => {
+                        st.controller.handle_system_event(SystemPowerEvent::Resume);
+                        sync_ui(st);
+                    }
+                    _ => {}
+                }
+            }
+            LRESULT(1)
+        }
+        WM_WTSSESSION_CHANGE => {
+            if let Some(st) = window_state_mut(hwnd) {
+                match wparam.0 as u32 {
+                    WTS_SESSION_LOCK => {
+                        st.controller
+                            .handle_system_event(SystemPowerEvent::SessionLock);
+                        sync_ui(st);
+                    }
+                    WTS_SESSION_UNLOCK => {
+                        st.controller
+                            .handle_system_event(SystemPowerEvent::SessionUnlock);
+                        sync_ui(st);
+                    }
+                    _ => {}
+                }
             }
             LRESULT(0)
         }

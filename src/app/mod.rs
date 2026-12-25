@@ -27,6 +27,15 @@ use crate::profiles::{
 };
 use crate::scheduler::clock::Clock;
 
+/// System power or session state notification delivered by Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SystemPowerEvent {
+    Suspend,
+    Resume,
+    SessionLock,
+    SessionUnlock,
+}
+
 /// Read-only snapshot handed to the UI layer for rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppSnapshot {
@@ -636,6 +645,42 @@ impl AppController {
         status
     }
 
+    /// Handles system sleep/resume and session lock/unlock events safely.
+    ///
+    /// - `Suspend` / `SessionLock` stop any active automation (`Running`/`Paused`) so no
+    ///   keys remain held across sleep or lock screens.
+    /// - `Resume` / `SessionUnlock` never auto-restart automation or replay missed ticks.
+    pub fn handle_system_event(&mut self, event: SystemPowerEvent) {
+        let phase = self.snapshot().phase;
+        match event {
+            SystemPowerEvent::Suspend => {
+                if phase == Phase::Running || phase == Phase::Paused {
+                    self.log
+                        .warn("System suspending; stopping automation safely.");
+                    self.stop();
+                } else {
+                    self.log.info("System suspending (already idle).");
+                }
+            }
+            SystemPowerEvent::SessionLock => {
+                if phase == Phase::Running || phase == Phase::Paused {
+                    self.log.warn("Session locked; stopping automation safely.");
+                    self.stop();
+                } else {
+                    self.log.info("Session locked (already idle).");
+                }
+            }
+            SystemPowerEvent::Resume => {
+                self.log
+                    .info("System resumed; automation remains stopped until started manually.");
+            }
+            SystemPowerEvent::SessionUnlock => {
+                self.log
+                    .info("Session unlocked; automation remains stopped until started manually.");
+            }
+        }
+    }
+
     /// Handles a global control hotkey press.
     ///
     /// - `EmergencyStop` is **always** honored immediately and never suppressed.
@@ -1108,6 +1153,41 @@ mod tests {
         let status = ctrl.handle_display_change(&failing, &[]);
         assert!(matches!(status, TopologyStatus::QueryFailed { .. }));
         wait_phase(&mut ctrl, Phase::Idle);
+
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn power_and_session_events_stop_safely_and_never_auto_restart() {
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+
+        // Suspend while Idle is a safe no-op.
+        ctrl.handle_system_event(SystemPowerEvent::Suspend);
+        assert_eq!(ctrl.snapshot().phase, Phase::Idle);
+
+        // Suspend stops active Running automation.
+        ctrl.start().unwrap();
+        assert_eq!(ctrl.snapshot().phase, Phase::Running);
+        ctrl.handle_system_event(SystemPowerEvent::Suspend);
+        wait_phase(&mut ctrl, Phase::Idle);
+        assert!(ctrl.log_text().contains("System suspending"));
+
+        // Resume never auto-restarts.
+        ctrl.handle_system_event(SystemPowerEvent::Resume);
+        assert_eq!(ctrl.snapshot().phase, Phase::Idle);
+
+        // SessionLock stops active Paused automation.
+        ctrl.start().unwrap();
+        ctrl.pause().unwrap();
+        assert_eq!(ctrl.snapshot().phase, Phase::Paused);
+        ctrl.handle_system_event(SystemPowerEvent::SessionLock);
+        wait_phase(&mut ctrl, Phase::Idle);
+        assert!(ctrl.log_text().contains("Session locked"));
+
+        // SessionUnlock never auto-restarts.
+        ctrl.handle_system_event(SystemPowerEvent::SessionUnlock);
+        assert_eq!(ctrl.snapshot().phase, Phase::Idle);
 
         assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
     }
