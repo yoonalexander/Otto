@@ -911,13 +911,12 @@ pub fn draw_owner_button(
                 } else {
                     parent_bg_rgb
                 };
-                let border = if focused { Some(pal.accent_rgb) } else { None };
                 let fg = if hovered || pressed {
                     pal.fg_rgb
                 } else {
                     pal.muted_fg_rgb
                 };
-                (fill, border, fg)
+                (fill, None, fg)
             }
             ButtonVariant::Danger => {
                 let fill = if pressed {

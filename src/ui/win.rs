@@ -11,11 +11,13 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
-    DEFAULT_GUI_FONT, DEFAULT_PITCH, DeleteObject, FF_DONTCARE, GetMonitorInfoW, GetStockObject,
+    BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap,
+    CreateCompatibleDC, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_GUI_FONT,
+    DEFAULT_PITCH, DeleteDC, DeleteObject, EndPaint, FF_DONTCARE, GetMonitorInfoW, GetStockObject,
     HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromWindow, OUT_DEFAULT_PRECIS, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE,
-    RDW_UPDATENOW, RedrawWindow, ScreenToClient, SetBkColor, SetTextColor,
+    MonitorFromWindow, OUT_DEFAULT_PRECIS, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME,
+    RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, SRCCOPY, ScreenToClient, SelectObject, SetBkColor,
+    SetTextColor,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{
@@ -27,26 +29,28 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_OWNERDRAW, CB_ADDSTRING,
-    CB_GETCURSEL, CB_SETCURSEL, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreatePopupMenu,
-    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
-    ES_AUTOHSCROLL, GWLP_USERDATA, GetClientRect, GetDlgItem, GetMessageW, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextW, HICON, HMENU, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_CROSS, IDI_APPLICATION,
-    IMAGE_ICON, IsZoomed, KillTimer, LR_DEFAULTSIZE, LWA_ALPHA, LoadCursorW, LoadIconW, LoadImageW,
-    MB_ICONINFORMATION, MB_OK, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, MessageBoxW, MoveWindow,
-    NCCALCSIZE_PARAMS, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW,
-    SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_TOPALIGN, TrackPopupMenu, TranslateMessage,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_DRAWITEM,
-    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_NCCALCSIZE, WM_NCHITTEST, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SETFONT, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN,
-    WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOPMOST,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME,
-    WS_VISIBLE, WS_VSCROLL, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    AppendMenuW, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_OWNERDRAW, BeginDeferWindowPos,
+    CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
+    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyIcon, DestroyMenu,
+    DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, EndDeferWindowPos, GWLP_USERDATA,
+    GetClientRect, GetDlgItem, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HDWP,
+    HICON, HMENU, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT,
+    HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_CROSS, IDI_APPLICATION, IMAGE_ICON, IsZoomed,
+    KillTimer, LR_DEFAULTSIZE, LWA_ALPHA, LoadCursorW, LoadIconW, LoadImageW, MB_ICONINFORMATION,
+    MB_OK, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, MessageBoxW, NCCALCSIZE_PARAMS,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER, SendMessageW, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+    TPM_LEFTALIGN, TPM_TOPALIGN, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DRAWITEM, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_NCCALCSIZE, WM_NCHITTEST,
+    WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_SYSKEYDOWN,
+    WM_TIMER, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED,
+    WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL, WTS_SESSION_LOCK,
+    WTS_SESSION_UNLOCK,
 };
 use windows::core::PCWSTR;
 
@@ -2984,9 +2988,29 @@ fn tooltip_for_hwnd(st: &AppWindowState, btn: HWND) -> Option<&'static str> {
     }
 }
 
-fn move_edit_well(ed: HWND, x: i32, y: i32, w: i32, h: i32) {
-    // SAFETY: Insets borderless EDIT control cleanly inside its painted `5px`-radius well.
-    let _ = unsafe { MoveWindow(ed, x + 6, y + 4, (w - 12).max(16), (h - 8).max(14), false) };
+fn defer_move(hdwp: &mut HDWP, child: HWND, x: i32, y: i32, w: i32, h: i32) {
+    if hdwp.0.is_null() {
+        return;
+    }
+    // SAFETY: Appends atomic reposition/resize for `child` to active `HDWP` batch.
+    if let Ok(next) = unsafe {
+        DeferWindowPos(
+            *hdwp,
+            child,
+            None,
+            x,
+            y,
+            w,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS,
+        )
+    } {
+        *hdwp = next;
+    }
+}
+
+fn defer_edit_well(hdwp: &mut HDWP, ed: HWND, x: i32, y: i32, w: i32, h: i32) {
+    defer_move(hdwp, ed, x + 6, y + 4, (w - 12).max(16), (h - 8).max(14));
 }
 
 fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
@@ -3002,337 +3026,426 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
         st.log_visible,
     );
 
-    // SAFETY: Positions all child controls cleanly inside the flat split-pane workspace.
-    unsafe {
-        // 1. Integrated Title Bar (`0..TITLEBAR_H`)
-        let cap_y = (TITLEBAR_H - CAPTION_BTN_H) / 2;
-        let _ = MoveWindow(
-            st.btn_toggle_sidebar,
-            38,
-            cap_y,
-            CAPTION_BTN_W,
-            CAPTION_BTN_H,
-            false,
-        );
-        let _ = MoveWindow(
-            st.breadcrumb_hwnd,
-            74,
-            9,
-            (m.client_w - 74 - TITLEBAR_RIGHT_CLUSTER_W - 8).max(120),
-            18,
-            false,
-        );
-        let close_x = m.client_w - 8 - CAPTION_BTN_W;
-        let max_x = close_x - CAPTION_BTN_GAP - CAPTION_BTN_W;
-        let min_x = max_x - CAPTION_BTN_GAP - CAPTION_BTN_W;
-        let theme_x = min_x - CAPTION_BTN_GAP - CAPTION_BTN_W;
-        let _ = MoveWindow(
-            st.theme_btn_hwnd,
-            theme_x,
-            cap_y,
-            CAPTION_BTN_W,
-            CAPTION_BTN_H,
-            false,
-        );
-        let _ = MoveWindow(
-            st.btn_cap_min,
-            min_x,
-            cap_y,
-            CAPTION_BTN_W,
-            CAPTION_BTN_H,
-            false,
-        );
-        let _ = MoveWindow(
-            st.btn_cap_max,
-            max_x,
-            cap_y,
-            CAPTION_BTN_W,
-            CAPTION_BTN_H,
-            false,
-        );
-        let _ = MoveWindow(
-            st.btn_cap_close,
-            close_x,
-            cap_y,
-            CAPTION_BTN_W,
-            CAPTION_BTN_H,
-            false,
-        );
+    let show_sb_children = m.sidebar_w >= SIDEBAR_W - 24;
+    let sb_show = if show_sb_children {
+        SW_SHOWNOACTIVATE
+    } else {
+        SW_HIDE
+    };
+    for ctrl in [
+        st.btn_new_prof,
+        st.profiles_hdr_hwnd,
+        st.btn_prof_more,
+        st.profile_cb,
+        st.guards_hdr_hwnd,
+        st.btn_target_app,
+        st.guard_target_label,
+        st.btn_pixel_cond,
+        st.guard_pixel_label,
+        st.btn_hotkeys,
+        st.guard_hotkey_label,
+    ] {
+        // SAFETY: Immediately hides sidebar controls during collapse so they never smear
+        // underneath the sliding workspace sheet; restores without stealing focus.
+        let _ = unsafe { ShowWindow(ctrl, sb_show) };
+    }
 
-        // 2. Collapsible Left Sidebar
-        let show_sb_children = m.sidebar_w >= SIDEBAR_W - 24;
-        let sb_show = if show_sb_children { SW_SHOW } else { SW_HIDE };
-        for ctrl in [
+    // SAFETY: Begins atomic multi-child reposition batch (committed by `EndDeferWindowPos`).
+    let Ok(mut hdwp) = (unsafe { BeginDeferWindowPos(96) }) else {
+        return;
+    };
+
+    // 1. Integrated Title Bar (`0..TITLEBAR_H`)
+    let cap_y = (TITLEBAR_H - CAPTION_BTN_H) / 2;
+    defer_move(
+        &mut hdwp,
+        st.btn_toggle_sidebar,
+        38,
+        cap_y,
+        CAPTION_BTN_W,
+        CAPTION_BTN_H,
+    );
+    defer_move(
+        &mut hdwp,
+        st.breadcrumb_hwnd,
+        74,
+        9,
+        (m.client_w - 74 - TITLEBAR_RIGHT_CLUSTER_W - 8).max(120),
+        18,
+    );
+    let close_x = m.client_w - 8 - CAPTION_BTN_W;
+    let max_x = close_x - CAPTION_BTN_GAP - CAPTION_BTN_W;
+    let min_x = max_x - CAPTION_BTN_GAP - CAPTION_BTN_W;
+    let theme_x = min_x - CAPTION_BTN_GAP - CAPTION_BTN_W;
+    defer_move(
+        &mut hdwp,
+        st.theme_btn_hwnd,
+        theme_x,
+        cap_y,
+        CAPTION_BTN_W,
+        CAPTION_BTN_H,
+    );
+    defer_move(
+        &mut hdwp,
+        st.btn_cap_min,
+        min_x,
+        cap_y,
+        CAPTION_BTN_W,
+        CAPTION_BTN_H,
+    );
+    defer_move(
+        &mut hdwp,
+        st.btn_cap_max,
+        max_x,
+        cap_y,
+        CAPTION_BTN_W,
+        CAPTION_BTN_H,
+    );
+    defer_move(
+        &mut hdwp,
+        st.btn_cap_close,
+        close_x,
+        cap_y,
+        CAPTION_BTN_W,
+        CAPTION_BTN_H,
+    );
+
+    // 2. Collapsible Left Sidebar
+    if show_sb_children {
+        defer_move(
+            &mut hdwp,
             st.btn_new_prof,
-            st.profiles_hdr_hwnd,
-            st.btn_prof_more,
-            st.profile_cb,
-            st.guards_hdr_hwnd,
-            st.btn_target_app,
-            st.guard_target_label,
-            st.btn_pixel_cond,
-            st.guard_pixel_label,
-            st.btn_hotkeys,
-            st.guard_hotkey_label,
-        ] {
-            let _ = ShowWindow(ctrl, sb_show);
-        }
-        if show_sb_children {
-            let _ = MoveWindow(
-                st.btn_new_prof,
-                12,
-                TITLEBAR_H + 12,
-                m.sidebar_w - 24,
-                28,
-                false,
-            );
-            let _ = MoveWindow(st.profiles_hdr_hwnd, 14, TITLEBAR_H + 54, 120, 18, false);
-            let _ = MoveWindow(
-                st.btn_prof_more,
-                m.sidebar_w - 36,
-                TITLEBAR_H + 51,
-                24,
-                22,
-                false,
-            );
-            let _ = MoveWindow(
-                st.profile_cb,
-                8,
-                TITLEBAR_H + 78,
-                m.sidebar_w - 16,
-                152,
-                false,
-            );
-
-            let g_y = TITLEBAR_H + 244;
-            let _ = MoveWindow(st.guards_hdr_hwnd, 14, g_y, 140, 18, false);
-            let _ = MoveWindow(st.btn_target_app, 8, g_y + 24, m.sidebar_w - 16, 26, false);
-            let _ = MoveWindow(
-                st.guard_target_label,
-                18,
-                g_y + 50,
-                m.sidebar_w - 28,
-                28,
-                false,
-            );
-            let _ = MoveWindow(st.btn_pixel_cond, 8, g_y + 84, m.sidebar_w - 16, 26, false);
-            let _ = MoveWindow(
-                st.guard_pixel_label,
-                34,
-                g_y + 112,
-                m.sidebar_w - 44,
-                28,
-                false,
-            );
-            let _ = MoveWindow(st.btn_hotkeys, 8, g_y + 146, m.sidebar_w - 16, 26, false);
-            let _ = MoveWindow(
-                st.guard_hotkey_label,
-                18,
-                g_y + 174,
-                m.sidebar_w - 28,
-                18,
-                false,
-            );
-        }
-
-        // 3. Workspace Toolbar (`m.toolbar_y..m.panes_top`)
-        let tb_y = m.toolbar_y + 6;
-        let _ = MoveWindow(st.status_hwnd, m.ws_x + 14, tb_y + 2, 220, 22, false);
-        let right_x = m.ws_right - 14;
-        let _ = MoveWindow(st.btn_stop, right_x - 68, tb_y, 68, 26, false);
-        let _ = MoveWindow(st.btn_start, right_x - 68 - 116 - 8, tb_y, 116, 26, false);
-        let _ = MoveWindow(
-            st.mode_btn,
-            right_x - 68 - 116 - 8 - 104 - 8,
-            tb_y,
-            104,
-            26,
-            false,
-        );
-        let _ = MoveWindow(
-            st.btn_recover,
-            right_x - 68 - 116 - 8 - 104 - 8 - 76 - 8,
-            tb_y,
-            76,
-            26,
-            false,
-        );
-
-        // 4. Center Pane: Actions List (`m.ws_x..m.split_x`)
-        let act_w = (m.split_x - m.ws_x).max(200);
-        let hdr_y = m.panes_top + 6;
-        let _ = MoveWindow(st.actions_hdr_hwnd, m.ws_x + 14, hdr_y + 3, 120, 20, false);
-        let tb_r = m.split_x - 10;
-        let _ = MoveWindow(st.btn_remove, tb_r - 26, hdr_y, 26, 24, false);
-        let _ = MoveWindow(st.btn_down, tb_r - 26 * 2 - 2, hdr_y, 26, 24, false);
-        let _ = MoveWindow(st.btn_up, tb_r - 26 * 3 - 4, hdr_y, 26, 24, false);
-        let _ = MoveWindow(st.btn_dup, tb_r - 26 * 4 - 6, hdr_y, 26, 24, false);
-        let _ = MoveWindow(st.btn_redo, tb_r - 26 * 5 - 8, hdr_y, 26, 24, false);
-        let _ = MoveWindow(st.btn_undo, tb_r - 26 * 6 - 10, hdr_y, 26, 24, false);
-
-        let list_top = m.panes_top + PANE_HDR_H;
-        let list_h = (m.panes_bottom - list_top - 38).max(80);
-        let _ = MoveWindow(st.list_hwnd, m.ws_x + 4, list_top, act_w - 8, list_h, false);
-        let _ = MoveWindow(
-            st.btn_add,
-            m.ws_x + 10,
-            m.panes_bottom - 34,
-            act_w - 20,
+            12,
+            TITLEBAR_H + 12,
+            m.sidebar_w - 24,
             28,
-            false,
         );
-
-        // 5. Right Pane: Action Settings Inspector (`m.split_x + 1..m.ws_right`)
-        let ix = m.split_x + 16;
-        let iw = (m.ws_right - ix - 16).max(320);
-        let _ = MoveWindow(st.inspector_hdr_hwnd, ix, hdr_y + 3, 120, 20, false);
-        let ir = ix + iw;
-        let _ = MoveWindow(st.btn_update, ir - 64, hdr_y, 64, 24, false);
-        let _ = MoveWindow(st.btn_test_action, ir - 64 - 52 - 6, hdr_y, 52, 24, false);
-        let _ = MoveWindow(
-            st.btn_toggle_action,
-            ir - 64 - 52 - 6 - 58 - 6,
-            hdr_y,
-            58,
-            24,
-            false,
-        );
-
-        // Row 1: Type + Name
-        let y1 = m.panes_top + 42;
-        let _ = MoveWindow(st.type_label_hwnd, ix, y1, 110, 16, false);
-        let _ = MoveWindow(st.type_btn, ix, y1 + 18, 122, 26, false);
-        let _ = MoveWindow(st.name_label_hwnd, ix + 132, y1, 120, 16, false);
-        move_edit_well(
-            st.action_name_edit,
-            ix + 132,
-            y1 + 18,
-            (iw - 132).max(120),
-            26,
-        );
-
-        // Row 2: Contextual primary input (Keyboard / Mouse / Scroll / Type Text)
-        let y2 = y1 + 54;
-        // Keyboard
-        let _ = MoveWindow(st.kb_key_label, ix, y2, 60, 16, false);
-        let _ = MoveWindow(st.key_combo, ix, y2 + 18, (iw - 96).max(140), 26, false);
-        let _ = MoveWindow(st.btn_capture, ir - 88, y2 + 18, 88, 26, false);
-        let y2b = y2 + 52;
-        let _ = MoveWindow(st.ctrl_label, ix, y2b + 4, 30, 18, false);
-        let _ = MoveWindow(st.cb_ctrl, ix + 30, y2b, 50, 24, false);
-        let _ = MoveWindow(st.shift_label, ix + 88, y2b + 4, 34, 18, false);
-        let _ = MoveWindow(st.cb_shift, ix + 122, y2b, 50, 24, false);
-        let _ = MoveWindow(st.alt_label, ix + 180, y2b + 4, 24, 18, false);
-        let _ = MoveWindow(st.cb_alt, ix + 204, y2b, 50, 24, false);
-        let _ = MoveWindow(st.win_label, ix + 262, y2b + 4, 30, 18, false);
-        let _ = MoveWindow(st.cb_win, ix + 292, y2b, 50, 24, false);
-
-        // Mouse / Mouse Move
-        let _ = MoveWindow(st.mouse_btn_label, ix, y2, 46, 16, false);
-        let _ = MoveWindow(st.mouse_btn_combo, ix, y2 + 18, 84, 26, false);
-        let _ = MoveWindow(st.mouse_pos_combo, ix + 92, y2 + 18, 108, 26, false);
-        let _ = MoveWindow(st.btn_mouse_capture, ir - 156, y2 + 18, 74, 26, false);
-        let _ = MoveWindow(st.btn_pick_pos, ir - 76, y2 + 18, 76, 26, false);
-
-        let _ = MoveWindow(st.mouse_x_label, ix, y2b + 4, 16, 18, false);
-        move_edit_well(st.mouse_x_edit, ix + 18, y2b, 52, 24);
-        let _ = MoveWindow(st.mouse_y_label, ix + 76, y2b + 4, 16, 18, false);
-        move_edit_well(st.mouse_y_edit, ix + 94, y2b, 52, 24);
-        let _ = MoveWindow(st.chk_restore_cursor, ix + 154, y2b, 88, 24, false);
-        let _ = MoveWindow(st.btn_restore_help, ix + 244, y2b + 1, 22, 22, false);
-        let _ = MoveWindow(st.mouse_clicks_label, ir - 82, y2b + 4, 40, 18, false);
-        move_edit_well(st.mouse_clicks_edit, ir - 40, y2b, 40, 24);
-
-        let _ = MoveWindow(st.mouse_dx_label, ix, y2b + 4, 62, 18, false);
-        move_edit_well(st.mouse_dx_edit, ix + 64, y2b, 48, 24);
-        let _ = MoveWindow(st.mouse_dy_label, ix + 120, y2b + 4, 56, 18, false);
-        move_edit_well(st.mouse_dy_edit, ix + 178, y2b, 48, 24);
-        let _ = MoveWindow(st.mouse_px_label, ix + 230, y2b + 4, 22, 18, false);
-
-        // Scroll
-        let _ = MoveWindow(st.scroll_dir_label, ix, y2, 60, 16, false);
-        let _ = MoveWindow(st.scroll_dir_combo, ix, y2 + 18, 108, 26, false);
-        let _ = MoveWindow(st.scroll_amount_label, ix + 120, y2, 60, 16, false);
-        move_edit_well(st.scroll_amount_edit, ix + 120, y2 + 18, 72, 26);
-        let _ = MoveWindow(st.scroll_hint_label, ix + 200, y2 + 22, 120, 18, false);
-
-        // Type Text
-        let _ = MoveWindow(st.text_label, ix, y2, 60, 16, false);
-        move_edit_well(st.text_edit, ix, y2 + 18, iw, 26);
-        let _ = MoveWindow(st.text_hint_label, ix, y2b + 4, 140, 18, false);
-
-        // Row 3: When + Interval / Trigger + Hold
-        let y3 = y2b + 36;
-        let _ = MoveWindow(st.when_label_hwnd, ix, y3, 60, 16, false);
-        let _ = MoveWindow(st.when_btn, ix, y3 + 18, 108, 26, false);
-        let _ = MoveWindow(st.hold_label_hwnd, ir - 92, y3, 92, 16, false);
-        move_edit_well(st.hold_edit, ir - 92, y3 + 18, 92, 26);
-
-        let y4 = y3 + 52;
-        let _ = MoveWindow(st.interval_label, ix, y4, 80, 16, false);
-        move_edit_well(st.interval_h_edit, ix, y4 + 18, 42, 26);
-        let _ = MoveWindow(st.interval_h_unit, ix + 48, y4 + 22, 16, 18, false);
-        move_edit_well(st.interval_m_edit, ix + 68, y4 + 18, 42, 26);
-        let _ = MoveWindow(st.interval_m_unit, ix + 116, y4 + 22, 18, 18, false);
-        move_edit_well(st.interval_s_edit, ix + 138, y4 + 18, 46, 26);
-        let _ = MoveWindow(st.interval_s_unit, ix + 190, y4 + 22, 16, 18, false);
-        move_edit_well(st.interval_ms_edit, ix + 210, y4 + 18, 54, 26);
-        let _ = MoveWindow(st.interval_ms_unit, ix + 270, y4 + 22, 26, 18, false);
-
-        let _ = MoveWindow(st.trigger_target_label, ix, y4 + 22, 16, 18, false);
-        move_edit_well(st.trigger_target_edit, ix + 18, y4 + 18, 52, 26);
-        let _ = MoveWindow(st.trigger_delay_label, ix + 82, y4 + 22, 72, 18, false);
-        move_edit_well(st.trigger_delay_edit, ix + 158, y4 + 18, 72, 26);
-
-        // Row 4: Run options (Countdown, Max runs, Max dur, Immediate first) — generous non-clipping widths
-        let y5 = y4 + 56;
-        let _ = MoveWindow(st.countdown_label_hwnd, ix, y5, 82, 16, false);
-        move_edit_well(st.edit_countdown, ix, y5 + 18, 58, 24);
-        let _ = MoveWindow(st.max_runs_label_hwnd, ix + 86, y5, 68, 16, false);
-        move_edit_well(st.edit_max_runs, ix + 86, y5 + 18, 58, 24);
-        let _ = MoveWindow(st.max_dur_label_hwnd, ix + 160, y5, 78, 16, false);
-        move_edit_well(st.edit_max_dur, ix + 160, y5 + 18, 58, 24);
-        let _ = MoveWindow(st.chk_immediate_first, ix + 230, y5 + 18, 134, 24, false);
-
-        // 6. Docked Bottom Activity Panel (inset 1px inside rounded workspace sheet)
-        let _ = MoveWindow(
-            st.activity_hdr_hwnd,
-            m.ws_x + 14,
-            m.activity_top + 6,
-            100,
+        defer_move(
+            &mut hdwp,
+            st.profiles_hdr_hwnd,
+            14,
+            TITLEBAR_H + 54,
+            120,
             18,
-            false,
         );
-        let _ = MoveWindow(
-            st.toggle_log_hwnd,
-            m.ws_right - 34,
-            m.activity_top + 4,
-            26,
+        defer_move(
+            &mut hdwp,
+            st.btn_prof_more,
+            m.sidebar_w - 36,
+            TITLEBAR_H + 51,
+            24,
             22,
-            false,
         );
-        if st.log_visible {
-            let log_y = m.activity_top + ACTIVITY_HDR_H + 1;
-            let log_h = (m.statusbar_y - log_y).max(24);
-            let _ = MoveWindow(st.log_hwnd, m.ws_x + 1, log_y, m.ws_w - 2, log_h, false);
-            let _ = ShowWindow(st.log_hwnd, SW_SHOW);
-        } else {
-            let _ = ShowWindow(st.log_hwnd, SW_HIDE);
-        }
+        defer_move(
+            &mut hdwp,
+            st.profile_cb,
+            8,
+            TITLEBAR_H + 78,
+            m.sidebar_w - 16,
+            152,
+        );
 
-        // 7. Bottom Status Bar (inset comfortably inside bottom rounded corners)
-        let _ = MoveWindow(
-            st.stats_hwnd,
-            m.ws_x + 14,
-            m.statusbar_y + 5,
-            (m.ws_w - 28).max(160),
-            16,
-            false,
+        let g_y = TITLEBAR_H + 244;
+        defer_move(&mut hdwp, st.guards_hdr_hwnd, 14, g_y, 140, 18);
+        defer_move(
+            &mut hdwp,
+            st.btn_target_app,
+            8,
+            g_y + 24,
+            m.sidebar_w - 16,
+            26,
+        );
+        defer_move(
+            &mut hdwp,
+            st.guard_target_label,
+            18,
+            g_y + 50,
+            m.sidebar_w - 28,
+            28,
+        );
+        defer_move(
+            &mut hdwp,
+            st.btn_pixel_cond,
+            8,
+            g_y + 84,
+            m.sidebar_w - 16,
+            26,
+        );
+        defer_move(
+            &mut hdwp,
+            st.guard_pixel_label,
+            34,
+            g_y + 112,
+            m.sidebar_w - 44,
+            28,
+        );
+        defer_move(
+            &mut hdwp,
+            st.btn_hotkeys,
+            8,
+            g_y + 146,
+            m.sidebar_w - 16,
+            26,
+        );
+        defer_move(
+            &mut hdwp,
+            st.guard_hotkey_label,
+            18,
+            g_y + 174,
+            m.sidebar_w - 28,
+            18,
         );
     }
 
-    // SAFETY: Redraws entire window cleanly after layout update.
-    let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
+    // 3. Workspace Toolbar (`m.toolbar_y..m.panes_top`)
+    let tb_y = m.toolbar_y + 6;
+    defer_move(&mut hdwp, st.status_hwnd, m.ws_x + 14, tb_y + 2, 220, 22);
+    let right_x = m.ws_right - 14;
+    defer_move(&mut hdwp, st.btn_stop, right_x - 68, tb_y, 68, 26);
+    defer_move(
+        &mut hdwp,
+        st.btn_start,
+        right_x - 68 - 116 - 8,
+        tb_y,
+        116,
+        26,
+    );
+    defer_move(
+        &mut hdwp,
+        st.mode_btn,
+        right_x - 68 - 116 - 8 - 104 - 8,
+        tb_y,
+        104,
+        26,
+    );
+    defer_move(
+        &mut hdwp,
+        st.btn_recover,
+        right_x - 68 - 116 - 8 - 104 - 8 - 76 - 8,
+        tb_y,
+        76,
+        26,
+    );
+
+    // 4. Center Pane: Actions List (`m.ws_x..m.split_x`)
+    let act_w = (m.split_x - m.ws_x).max(200);
+    let hdr_y = m.panes_top + 6;
+    defer_move(
+        &mut hdwp,
+        st.actions_hdr_hwnd,
+        m.ws_x + 14,
+        hdr_y + 3,
+        120,
+        20,
+    );
+    let tb_r = m.split_x - 10;
+    defer_move(&mut hdwp, st.btn_remove, tb_r - 26, hdr_y, 26, 24);
+    defer_move(&mut hdwp, st.btn_down, tb_r - 26 * 2 - 2, hdr_y, 26, 24);
+    defer_move(&mut hdwp, st.btn_up, tb_r - 26 * 3 - 4, hdr_y, 26, 24);
+    defer_move(&mut hdwp, st.btn_dup, tb_r - 26 * 4 - 6, hdr_y, 26, 24);
+    defer_move(&mut hdwp, st.btn_redo, tb_r - 26 * 5 - 8, hdr_y, 26, 24);
+    defer_move(&mut hdwp, st.btn_undo, tb_r - 26 * 6 - 10, hdr_y, 26, 24);
+
+    let list_top = m.panes_top + PANE_HDR_H;
+    let list_h = (m.panes_bottom - list_top - 38).max(80);
+    defer_move(
+        &mut hdwp,
+        st.list_hwnd,
+        m.ws_x + 4,
+        list_top,
+        act_w - 8,
+        list_h,
+    );
+    defer_move(
+        &mut hdwp,
+        st.btn_add,
+        m.ws_x + 10,
+        m.panes_bottom - 34,
+        act_w - 20,
+        28,
+    );
+
+    // 5. Right Pane: Action Settings Inspector (`m.split_x + 1..m.ws_right`)
+    let ix = m.split_x + 16;
+    let iw = (m.ws_right - ix - 16).max(320);
+    defer_move(&mut hdwp, st.inspector_hdr_hwnd, ix, hdr_y + 3, 120, 20);
+    let ir = ix + iw;
+    defer_move(&mut hdwp, st.btn_update, ir - 64, hdr_y, 64, 24);
+    defer_move(
+        &mut hdwp,
+        st.btn_test_action,
+        ir - 64 - 52 - 6,
+        hdr_y,
+        52,
+        24,
+    );
+    defer_move(
+        &mut hdwp,
+        st.btn_toggle_action,
+        ir - 64 - 52 - 6 - 58 - 6,
+        hdr_y,
+        58,
+        24,
+    );
+
+    // Row 1: Type + Name
+    let y1 = m.panes_top + 42;
+    defer_move(&mut hdwp, st.type_label_hwnd, ix, y1, 110, 16);
+    defer_move(&mut hdwp, st.type_btn, ix, y1 + 18, 122, 26);
+    defer_move(&mut hdwp, st.name_label_hwnd, ix + 132, y1, 120, 16);
+    defer_edit_well(
+        &mut hdwp,
+        st.action_name_edit,
+        ix + 132,
+        y1 + 18,
+        (iw - 132).max(120),
+        26,
+    );
+
+    // Row 2: Contextual primary input (Keyboard / Mouse / Scroll / Type Text)
+    let y2 = y1 + 54;
+    defer_move(&mut hdwp, st.kb_key_label, ix, y2, 60, 16);
+    defer_move(&mut hdwp, st.key_combo, ix, y2 + 18, (iw - 96).max(140), 26);
+    defer_move(&mut hdwp, st.btn_capture, ir - 88, y2 + 18, 88, 26);
+    let y2b = y2 + 52;
+    defer_move(&mut hdwp, st.ctrl_label, ix, y2b + 4, 30, 18);
+    defer_move(&mut hdwp, st.cb_ctrl, ix + 30, y2b, 50, 24);
+    defer_move(&mut hdwp, st.shift_label, ix + 88, y2b + 4, 34, 18);
+    defer_move(&mut hdwp, st.cb_shift, ix + 122, y2b, 50, 24);
+    defer_move(&mut hdwp, st.alt_label, ix + 180, y2b + 4, 24, 18);
+    defer_move(&mut hdwp, st.cb_alt, ix + 204, y2b, 50, 24);
+    defer_move(&mut hdwp, st.win_label, ix + 262, y2b + 4, 30, 18);
+    defer_move(&mut hdwp, st.cb_win, ix + 292, y2b, 50, 24);
+
+    // Mouse / Mouse Move
+    defer_move(&mut hdwp, st.mouse_btn_label, ix, y2, 46, 16);
+    defer_move(&mut hdwp, st.mouse_btn_combo, ix, y2 + 18, 84, 26);
+    defer_move(&mut hdwp, st.mouse_pos_combo, ix + 92, y2 + 18, 108, 26);
+    defer_move(&mut hdwp, st.btn_mouse_capture, ir - 156, y2 + 18, 74, 26);
+    defer_move(&mut hdwp, st.btn_pick_pos, ir - 76, y2 + 18, 76, 26);
+
+    defer_move(&mut hdwp, st.mouse_x_label, ix, y2b + 4, 16, 18);
+    defer_edit_well(&mut hdwp, st.mouse_x_edit, ix + 18, y2b, 52, 24);
+    defer_move(&mut hdwp, st.mouse_y_label, ix + 76, y2b + 4, 16, 18);
+    defer_edit_well(&mut hdwp, st.mouse_y_edit, ix + 94, y2b, 52, 24);
+    defer_move(&mut hdwp, st.chk_restore_cursor, ix + 154, y2b, 88, 24);
+    defer_move(&mut hdwp, st.btn_restore_help, ix + 244, y2b + 1, 22, 22);
+    defer_move(&mut hdwp, st.mouse_clicks_label, ir - 82, y2b + 4, 40, 18);
+    defer_edit_well(&mut hdwp, st.mouse_clicks_edit, ir - 40, y2b, 40, 24);
+
+    defer_move(&mut hdwp, st.mouse_dx_label, ix, y2b + 4, 62, 18);
+    defer_edit_well(&mut hdwp, st.mouse_dx_edit, ix + 64, y2b, 48, 24);
+    defer_move(&mut hdwp, st.mouse_dy_label, ix + 120, y2b + 4, 56, 18);
+    defer_edit_well(&mut hdwp, st.mouse_dy_edit, ix + 178, y2b, 48, 24);
+    defer_move(&mut hdwp, st.mouse_px_label, ix + 230, y2b + 4, 22, 18);
+
+    // Scroll
+    defer_move(&mut hdwp, st.scroll_dir_label, ix, y2, 60, 16);
+    defer_move(&mut hdwp, st.scroll_dir_combo, ix, y2 + 18, 108, 26);
+    defer_move(&mut hdwp, st.scroll_amount_label, ix + 120, y2, 60, 16);
+    defer_edit_well(&mut hdwp, st.scroll_amount_edit, ix + 120, y2 + 18, 72, 26);
+    defer_move(&mut hdwp, st.scroll_hint_label, ix + 200, y2 + 22, 120, 18);
+
+    // Type Text
+    defer_move(&mut hdwp, st.text_label, ix, y2, 60, 16);
+    defer_edit_well(&mut hdwp, st.text_edit, ix, y2 + 18, iw, 26);
+    defer_move(&mut hdwp, st.text_hint_label, ix, y2b + 4, 140, 18);
+
+    // Row 3: When + Interval / Trigger + Hold
+    let y3 = y2b + 36;
+    defer_move(&mut hdwp, st.when_label_hwnd, ix, y3, 60, 16);
+    defer_move(&mut hdwp, st.when_btn, ix, y3 + 18, 108, 26);
+    defer_move(&mut hdwp, st.hold_label_hwnd, ir - 92, y3, 92, 16);
+    defer_edit_well(&mut hdwp, st.hold_edit, ir - 92, y3 + 18, 92, 26);
+
+    let y4 = y3 + 52;
+    defer_move(&mut hdwp, st.interval_label, ix, y4, 80, 16);
+    defer_edit_well(&mut hdwp, st.interval_h_edit, ix, y4 + 18, 42, 26);
+    defer_move(&mut hdwp, st.interval_h_unit, ix + 48, y4 + 22, 16, 18);
+    defer_edit_well(&mut hdwp, st.interval_m_edit, ix + 68, y4 + 18, 42, 26);
+    defer_move(&mut hdwp, st.interval_m_unit, ix + 116, y4 + 22, 18, 18);
+    defer_edit_well(&mut hdwp, st.interval_s_edit, ix + 138, y4 + 18, 46, 26);
+    defer_move(&mut hdwp, st.interval_s_unit, ix + 190, y4 + 22, 16, 18);
+    defer_edit_well(&mut hdwp, st.interval_ms_edit, ix + 210, y4 + 18, 54, 26);
+    defer_move(&mut hdwp, st.interval_ms_unit, ix + 270, y4 + 22, 26, 18);
+
+    defer_move(&mut hdwp, st.trigger_target_label, ix, y4 + 22, 16, 18);
+    defer_edit_well(&mut hdwp, st.trigger_target_edit, ix + 18, y4 + 18, 52, 26);
+    defer_move(&mut hdwp, st.trigger_delay_label, ix + 82, y4 + 22, 72, 18);
+    defer_edit_well(&mut hdwp, st.trigger_delay_edit, ix + 158, y4 + 18, 72, 26);
+
+    // Row 4: Run options (Countdown, Max runs, Max dur, Immediate first)
+    let y5 = y4 + 56;
+    defer_move(&mut hdwp, st.countdown_label_hwnd, ix, y5, 82, 16);
+    defer_edit_well(&mut hdwp, st.edit_countdown, ix, y5 + 18, 58, 24);
+    defer_move(&mut hdwp, st.max_runs_label_hwnd, ix + 86, y5, 68, 16);
+    defer_edit_well(&mut hdwp, st.edit_max_runs, ix + 86, y5 + 18, 58, 24);
+    defer_move(&mut hdwp, st.max_dur_label_hwnd, ix + 160, y5, 78, 16);
+    defer_edit_well(&mut hdwp, st.edit_max_dur, ix + 160, y5 + 18, 58, 24);
+    defer_move(
+        &mut hdwp,
+        st.chk_immediate_first,
+        ix + 230,
+        y5 + 18,
+        134,
+        24,
+    );
+
+    // 6. Docked Bottom Activity Panel
+    defer_move(
+        &mut hdwp,
+        st.activity_hdr_hwnd,
+        m.ws_x + 14,
+        m.activity_top + 6,
+        100,
+        18,
+    );
+    defer_move(
+        &mut hdwp,
+        st.toggle_log_hwnd,
+        m.ws_right - 34,
+        m.activity_top + 4,
+        26,
+        22,
+    );
+    if st.log_visible {
+        let log_y = m.activity_top + ACTIVITY_HDR_H + 1;
+        let log_h = (m.statusbar_y - log_y).max(24);
+        defer_move(&mut hdwp, st.log_hwnd, m.ws_x + 1, log_y, m.ws_w - 2, log_h);
+    }
+
+    // 7. Bottom Status Bar
+    defer_move(
+        &mut hdwp,
+        st.stats_hwnd,
+        m.ws_x + 14,
+        m.statusbar_y + 5,
+        (m.ws_w - 28).max(160),
+        16,
+    );
+
+    // SAFETY: Atomically commits all repositioned child windows in one compositor frame.
+    let _ = unsafe { EndDeferWindowPos(hdwp) };
+    // SAFETY: Toggles log visibility cleanly after committing positions.
+    let _ = unsafe {
+        ShowWindow(
+            st.log_hwnd,
+            if st.log_visible {
+                SW_SHOWNOACTIVATE
+            } else {
+                SW_HIDE
+            },
+        )
+    };
+    // SAFETY: Atomically repaints main window and ALL moved children so zero stale rectangles remain.
+    let _ = unsafe {
+        RedrawWindow(
+            Some(hwnd),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        )
+    };
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -3373,8 +3486,8 @@ unsafe extern "system" fn wnd_proc(
                         st.sidebar_anim_from = st.sidebar_cur_w;
                         st.sidebar_anim_to = if st.sidebar_open { SIDEBAR_W } else { 0 };
                         st.sidebar_anim_start = Some(Instant::now());
-                        // SAFETY: Starts short 140ms ease-out sidebar animation timer (killed on completion).
-                        let _ = unsafe { SetTimer(Some(hwnd), TIMER_SIDEBAR_ANIM, 16, None) };
+                        // SAFETY: Starts snappy 140ms quartic ease-out timer (10ms interval, killed on completion).
+                        let _ = unsafe { SetTimer(Some(hwnd), TIMER_SIDEBAR_ANIM, 10, None) };
                     }
                     ID_BTN_CAPTION_MIN => {
                         // SAFETY: Minimizes window cleanly (hides to tray via `WM_SIZE`).
@@ -3397,15 +3510,15 @@ unsafe extern "system" fn wnd_proc(
                         st.restore_cursor_checked = !st.restore_cursor_checked;
                         st.restore_knob_from = st.restore_knob_t;
                         st.restore_anim_start = Some(Instant::now());
-                        // SAFETY: Starts short 110ms ease-out toggle slide timer (killed on completion).
-                        let _ = unsafe { SetTimer(Some(hwnd), TIMER_TOGGLE_ANIM, 16, None) };
+                        // SAFETY: Starts snappy 110ms quartic ease-out toggle slide timer (killed on completion).
+                        let _ = unsafe { SetTimer(Some(hwnd), TIMER_TOGGLE_ANIM, 10, None) };
                     }
                     ID_CHK_IMMEDIATE_FIRST if notify == BN_CLICKED => {
                         st.immediate_first_checked = !st.immediate_first_checked;
                         st.immediate_knob_from = st.immediate_knob_t;
                         st.immediate_anim_start = Some(Instant::now());
-                        // SAFETY: Starts short 110ms ease-out toggle slide timer (killed on completion).
-                        let _ = unsafe { SetTimer(Some(hwnd), TIMER_TOGGLE_ANIM, 16, None) };
+                        // SAFETY: Starts snappy 110ms quartic ease-out toggle slide timer (killed on completion).
+                        let _ = unsafe { SetTimer(Some(hwnd), TIMER_TOGGLE_ANIM, 10, None) };
                     }
                     ID_BTN_PROF_MORE => {
                         // SAFETY: `GetDlgItem` returns the valid `More` button child HWND.
@@ -3976,18 +4089,17 @@ unsafe extern "system" fn wnd_proc(
                     TIMER_SIDEBAR_ANIM => {
                         if let Some(start) = st.sidebar_anim_start {
                             let t = (start.elapsed().as_secs_f32() / SIDEBAR_ANIM_SECS).min(1.0);
-                            let ease = 1.0 - (1.0 - t).powi(3);
+                            let ease = 1.0 - (1.0 - t).powi(4);
                             st.sidebar_cur_w = st.sidebar_anim_from
                                 + (((st.sidebar_anim_to - st.sidebar_anim_from) as f32) * ease)
                                     .round() as i32;
-                            layout_workspace(hwnd, st);
                             if t >= 1.0 {
                                 st.sidebar_cur_w = st.sidebar_anim_to;
                                 st.sidebar_anim_start = None;
                                 // SAFETY: Kills transient animation timer immediately (zero idle CPU).
                                 let _ = unsafe { KillTimer(Some(hwnd), TIMER_SIDEBAR_ANIM) };
-                                layout_workspace(hwnd, st);
                             }
+                            layout_workspace(hwnd, st);
                         } else {
                             // SAFETY: Kills stray timer immediately.
                             let _ = unsafe { KillTimer(Some(hwnd), TIMER_SIDEBAR_ANIM) };
@@ -3997,7 +4109,7 @@ unsafe extern "system" fn wnd_proc(
                         let mut any_active = false;
                         if let Some(start) = st.restore_anim_start {
                             let t = (start.elapsed().as_secs_f32() / TOGGLE_ANIM_SECS).min(1.0);
-                            let ease = 1.0 - (1.0 - t).powi(3);
+                            let ease = 1.0 - (1.0 - t).powi(4);
                             let target = if st.restore_cursor_checked { 1.0 } else { 0.0 };
                             st.restore_knob_t =
                                 st.restore_knob_from + (target - st.restore_knob_from) * ease;
@@ -4013,7 +4125,7 @@ unsafe extern "system" fn wnd_proc(
                         }
                         if let Some(start) = st.immediate_anim_start {
                             let t = (start.elapsed().as_secs_f32() / TOGGLE_ANIM_SECS).min(1.0);
-                            let ease = 1.0 - (1.0 - t).powi(3);
+                            let ease = 1.0 - (1.0 - t).powi(4);
                             let target = if st.immediate_first_checked { 1.0 } else { 0.0 };
                             st.immediate_knob_t =
                                 st.immediate_knob_from + (target - st.immediate_knob_from) * ease;
@@ -4159,32 +4271,45 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
-        WM_ERASEBKGND => {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
             if let Some(st) = window_state_mut(hwnd) {
-                let hdc = HDC(wparam.0 as *mut _);
+                let mut ps = PAINTSTRUCT::default();
+                // SAFETY: Pairs `BeginPaint` with `EndPaint`.
+                let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
                 let mut rect = RECT::default();
-                // SAFETY: `hwnd` is valid and `rect` is a writable stack `RECT`.
+                // SAFETY: Reads client bounds of `hwnd`.
                 let _ = unsafe { GetClientRect(hwnd, &mut rect) };
-                let m = WorkspaceMetrics::compute(
-                    rect.right - rect.left,
-                    rect.bottom - rect.top,
-                    st.sidebar_cur_w,
-                    st.log_visible,
-                );
+                let w = (rect.right - rect.left).max(1);
+                let h = (rect.bottom - rect.top).max(1);
+                let m = WorkspaceMetrics::compute(w, h, st.sidebar_cur_w, st.log_visible);
                 let pal = st.theme.palette();
                 let pixel_color = st.controller.pixel_condition().map(|c| c.color);
-                paint_workspace_chrome(
-                    hwnd,
-                    hdc,
-                    m,
-                    &pal,
-                    st.title_icon,
-                    pixel_color,
-                    st.log_visible,
-                    &st.edit_hwnds,
-                    st.focused_edit,
-                );
-                return LRESULT(1);
+                // Double-buffered offscreen paint eliminates chrome/border flicker completely.
+                // SAFETY: Creates compatible memory DC + bitmap, renders chrome, blits to `hdc`,
+                // and restores/deletes every temporary GDI handle before `EndPaint`.
+                unsafe {
+                    let mem_dc = CreateCompatibleDC(Some(hdc));
+                    let bmp = CreateCompatibleBitmap(hdc, w, h);
+                    let old_bmp = SelectObject(mem_dc, HGDIOBJ(bmp.0));
+                    paint_workspace_chrome(
+                        hwnd,
+                        mem_dc,
+                        m,
+                        &pal,
+                        st.title_icon,
+                        pixel_color,
+                        st.log_visible,
+                        &st.edit_hwnds,
+                        st.focused_edit,
+                    );
+                    let _ = BitBlt(hdc, 0, 0, w, h, Some(mem_dc), 0, 0, SRCCOPY);
+                    let _ = SelectObject(mem_dc, old_bmp);
+                    let _ = DeleteObject(HGDIOBJ(bmp.0));
+                    let _ = DeleteDC(mem_dc);
+                    let _ = EndPaint(hwnd, &ps);
+                }
+                return LRESULT(0);
             }
             // SAFETY: Delegates to default handler if state is unavailable.
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }

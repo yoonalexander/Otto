@@ -254,7 +254,7 @@ impl DropdownRegistry {
             SetWindowLongPtrW(popup_hwnd, GWLP_USERDATA, raw_ptr);
             let _ = ShowWindow(popup_hwnd, SW_SHOW);
             let _ = SetFocus(Some(popup_hwnd));
-            let _ = SetTimer(Some(popup_hwnd), TIMER_REVEAL, 16, None);
+            let _ = SetTimer(Some(popup_hwnd), TIMER_REVEAL, 10, None);
         }
     }
 }
@@ -427,7 +427,7 @@ unsafe extern "system" fn popup_wnd_proc(
             // SAFETY: Advances short 90ms ease-out height reveal and kills timer immediately when done.
             if let Some(st) = unsafe { popup_state_mut(hwnd) } {
                 let t = (st.reveal_start.elapsed().as_secs_f32() / REVEAL_DURATION_SECS).min(1.0);
-                let ease = 1.0 - (1.0 - t).powi(3);
+                let ease = 1.0 - (1.0 - t).powi(4);
                 let cur_h =
                     st.start_h + (((st.target_h - st.start_h) as f32) * ease).round() as i32;
                 // SAFETY: Resizes popup smoothly without stealing focus or z-order.
