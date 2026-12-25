@@ -29,15 +29,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_OWNERDRAW, CB_ADDSTRING,
     CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
     CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
-    ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, GetClientRect, GetDlgItem,
-    GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HMENU, IDC_ARROW, IDC_CROSS,
-    IDI_APPLICATION, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE,
-    LBS_NOTIFY, LBS_OWNERDRAWFIXED, LWA_ALPHA, LoadCursorW, LoadIconW, MB_ICONINFORMATION, MB_OK,
-    MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
-    PBT_APMSUSPEND, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW,
-    SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
-    SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_TOPALIGN, TrackPopupMenu, TranslateMessage,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, FindWindowW, GWLP_USERDATA, GetClientRect,
+    GetDlgItem, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HMENU, IDC_ARROW,
+    IDC_CROSS, IDI_APPLICATION, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL,
+    LBN_SELCHANGE, LBS_NOTIFY, LBS_OWNERDRAWFIXED, LWA_ALPHA, LoadCursorW, LoadIconW,
+    MB_ICONINFORMATION, MB_OK, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PBT_APMRESUMEAUTOMATIC,
+    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_TOPALIGN, TrackPopupMenu,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
     WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_DRAWITEM,
     WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
     WM_MEASUREITEM, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SIZE,
@@ -3932,6 +3932,25 @@ pub fn run_app() -> Result<(), String> {
     let _instance_guard = match SingleInstanceGuard::acquire_default() {
         Ok(guard) => guard,
         Err(InstanceError::AlreadyRunning) => {
+            let class_name = wide("OttoMainWindow");
+            // SAFETY: `class_name` is a valid NUL-terminated UTF-16 string.
+            if let Ok(existing) = unsafe { FindWindowW(PCWSTR(class_name.as_ptr()), None) }
+                && !existing.0.is_null()
+            {
+                // SAFETY: Restores and focuses the already-running Otto main window, then posts
+                // `MENU_OPEN_OTTO` so its UI thread syncs state safely.
+                let _ = unsafe { ShowWindow(existing, SW_RESTORE) };
+                let _ = unsafe { SetForegroundWindow(existing) };
+                let _ = unsafe {
+                    PostMessageW(
+                        Some(existing),
+                        WM_COMMAND,
+                        WPARAM(MENU_OPEN_OTTO),
+                        LPARAM(0),
+                    )
+                };
+                return Ok(());
+            }
             let text = wide("Otto is already running. Check your system tray.");
             let title = wide("Otto");
             // SAFETY: Displays an informational modal message box with NUL-terminated UTF-16 strings.
