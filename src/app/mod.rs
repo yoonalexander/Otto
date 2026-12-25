@@ -1280,6 +1280,50 @@ impl AppController {
         Ok(id)
     }
 
+    /// Duplicates the active profile while `Idle`, selects the new copy, and persists.
+    pub fn duplicate_active_profile(&mut self) -> Result<ProfileId, AppError> {
+        self.ensure_idle()?;
+        // Ensure latest in-memory edits are included before cloning.
+        self.profiles.active_profile_mut().actions = self.actions.clone();
+        let active_id = self.profiles.active_profile_id.clone();
+        let new_id = self
+            .profiles
+            .duplicate_profile(&active_id)
+            .map_err(AppError::Profile)?;
+        self.profiles
+            .select_profile(&new_id)
+            .map_err(AppError::Profile)?;
+        self.actions = self.profiles.active_profile().actions.clone();
+        let new_name = self.profiles.active_profile().name.clone();
+        self.log
+            .info(format!("Duplicated profile as '{new_name}'."));
+        self.persist_if_enabled();
+        Ok(new_id)
+    }
+
+    /// Creates and selects a new profile from a built-in [`crate::profiles::ProfileTemplate`]
+    /// while `Idle`. Never auto-starts automation.
+    pub fn create_profile_from_template(
+        &mut self,
+        template: crate::profiles::ProfileTemplate,
+    ) -> Result<ProfileId, AppError> {
+        self.ensure_idle()?;
+        self.profiles.active_profile_mut().actions = self.actions.clone();
+        let name = self.profiles.unique_name(template.label());
+        let id = self
+            .profiles
+            .create_profile(name.clone(), template.actions())
+            .map_err(AppError::Profile)?;
+        self.profiles
+            .select_profile(&id)
+            .map_err(AppError::Profile)?;
+        self.actions = self.profiles.active_profile().actions.clone();
+        self.log
+            .info(format!("Created profile '{name}' from template."));
+        self.persist_if_enabled();
+        Ok(id)
+    }
+
     pub fn set_plan(&mut self, plan: IntervalPlan) {
         self.actions = plan
             .actions
@@ -3337,6 +3381,56 @@ mod tests {
             }
         );
 
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn create_profile_from_template_respects_idle_and_never_auto_starts() {
+        use crate::profiles::ProfileTemplate;
+
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        let id = ctrl
+            .create_profile_from_template(ProfileTemplate::KeepActive)
+            .unwrap();
+        assert_eq!(ctrl.profiles().active_profile_id, id);
+        assert_eq!(ctrl.profiles().active_profile().name, "Keep Active");
+        assert_eq!(ctrl.snapshot().phase, Phase::Idle);
+
+        // Creating the same template again disambiguates cleanly.
+        let id2 = ctrl
+            .create_profile_from_template(ProfileTemplate::KeepActive)
+            .unwrap();
+        assert_ne!(id, id2);
+        assert_eq!(ctrl.profiles().active_profile().name, "Keep Active (2)");
+        assert_eq!(ctrl.snapshot().phase, Phase::Idle);
+
+        // Duplicate active profile also works while Idle and stays Idle.
+        let dup_id = ctrl.duplicate_active_profile().unwrap();
+        assert_eq!(ctrl.profiles().active_profile_id, dup_id);
+        assert_eq!(
+            ctrl.profiles().active_profile().name,
+            "Keep Active (2) (copy)"
+        );
+        assert_eq!(ctrl.snapshot().phase, Phase::Idle);
+
+        // While Running, both are refused.
+        let _run_gen = ctrl.start().unwrap();
+        assert_eq!(ctrl.snapshot().phase, Phase::Running);
+        assert!(matches!(
+            ctrl.create_profile_from_template(ProfileTemplate::DashboardRefresh),
+            Err(AppError::EditWhileRunning {
+                phase: Phase::Running
+            })
+        ));
+        assert!(matches!(
+            ctrl.duplicate_active_profile(),
+            Err(AppError::EditWhileRunning {
+                phase: Phase::Running
+            })
+        ));
+        ctrl.stop();
+        wait_phase(&mut ctrl, Phase::Idle);
         assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
     }
 }

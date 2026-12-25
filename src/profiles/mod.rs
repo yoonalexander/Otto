@@ -8,8 +8,11 @@
 pub mod storage;
 
 use std::fmt;
+use std::time::Duration;
 
 use crate::app::{EditableAction, default_actions};
+use crate::input::key::{Key, KeyChord, Modifier};
+use crate::input::mouse::{MouseButton, MousePosition};
 
 pub use storage::{
     LoadOutcome, StorageError, StorageLocation, StorageMode, export_profile_json,
@@ -27,6 +30,66 @@ pub struct ProfileId(pub String);
 impl fmt::Display for ProfileId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+/// Built-in starter profile templates (never auto-start when created).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProfileTemplate {
+    KeepActive,
+    FastLeftClicker,
+    DashboardRefresh,
+}
+
+impl ProfileTemplate {
+    pub const ALL: [Self; 3] = [
+        Self::KeepActive,
+        Self::FastLeftClicker,
+        Self::DashboardRefresh,
+    ];
+
+    /// Display label and default profile name for this template.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::KeepActive => "Keep Active",
+            Self::FastLeftClicker => "Fast Left Clicker",
+            Self::DashboardRefresh => "Dashboard Refresh",
+        }
+    }
+
+    /// Starter action list for this template.
+    pub fn actions(self) -> Vec<EditableAction> {
+        match self {
+            Self::KeepActive => vec![
+                EditableAction::keyboard(
+                    true,
+                    KeyChord::modifier(Modifier::RightShift),
+                    Duration::from_secs(60),
+                    Duration::ZERO,
+                )
+                .with_name(Some("Tap Right Shift".to_string())),
+            ],
+            Self::FastLeftClicker => vec![
+                EditableAction::mouse(
+                    true,
+                    MouseButton::Left,
+                    MousePosition::Current,
+                    false,
+                    Duration::from_millis(200),
+                    Duration::ZERO,
+                )
+                .with_name(Some("Left click".to_string())),
+            ],
+            Self::DashboardRefresh => vec![
+                EditableAction::keyboard(
+                    true,
+                    KeyChord::key(Key::F5),
+                    Duration::from_secs(30),
+                    Duration::ZERO,
+                )
+                .with_name(Some("Refresh (F5)".to_string())),
+            ],
+        }
     }
 }
 
@@ -221,6 +284,67 @@ impl ProfileStore {
         Ok(&self.profiles[pos])
     }
 
+    /// Returns a unique case-insensitive profile name derived from `base_name`
+    /// (e.g. `"Default (copy)"`, `"Default (copy 2)"`, or `"Keep Active (2)"`).
+    pub fn unique_name_with_suffix(&self, base_name: &str, suffix: &str) -> String {
+        let trimmed = base_name.trim();
+        let first = format!("{trimmed} ({suffix})");
+        if !self
+            .profiles
+            .iter()
+            .any(|p| p.name.eq_ignore_ascii_case(&first))
+        {
+            return first;
+        }
+        let mut n = 2u32;
+        loop {
+            let candidate = format!("{trimmed} ({suffix} {n})");
+            if !self
+                .profiles
+                .iter()
+                .any(|p| p.name.eq_ignore_ascii_case(&candidate))
+            {
+                return candidate;
+            }
+            n = n.saturating_add(1);
+        }
+    }
+
+    /// Returns `base_name` if unused (case-insensitive), otherwise `"<base_name> (2)"`, etc.
+    pub fn unique_name(&self, base_name: &str) -> String {
+        let trimmed = base_name.trim();
+        if !self
+            .profiles
+            .iter()
+            .any(|p| p.name.eq_ignore_ascii_case(trimmed))
+        {
+            return trimmed.to_string();
+        }
+        let mut n = 2u32;
+        loop {
+            let candidate = format!("{trimmed} ({n})");
+            if !self
+                .profiles
+                .iter()
+                .any(|p| p.name.eq_ignore_ascii_case(&candidate))
+            {
+                return candidate;
+            }
+            n = n.saturating_add(1);
+        }
+    }
+
+    /// Duplicates an existing profile's actions with a unique `"Name (copy)"` / `"Name (copy 2)"`
+    /// name and returns the newly created [`ProfileId`].
+    pub fn duplicate_profile(&mut self, id: &ProfileId) -> Result<ProfileId, ProfileError> {
+        let Some(src) = self.profiles.iter().find(|p| &p.id == id) else {
+            return Err(ProfileError::NotFound { id: id.clone() });
+        };
+        let new_name = self.unique_name_with_suffix(&src.name, "copy");
+        let actions = src.actions.clone();
+        self.create_profile(new_name, actions)
+    }
+
     /// Validates schema version, profile list integrity, unique names, and action validity.
     pub fn validate(&self) -> Result<(), ProfileError> {
         if self.schema_version > CURRENT_SCHEMA_VERSION {
@@ -384,5 +508,52 @@ mod tests {
             store.validate().unwrap_err(),
             ProfileError::InvalidAction { index: 2, .. }
         ));
+    }
+
+    #[test]
+    fn duplicate_profile_creates_unique_copy_names_with_cloned_actions() {
+        let mut store = ProfileStore::default_store();
+        let default_id = ProfileId("default".to_string());
+        let expected_actions = store.active_profile().actions.clone();
+
+        let copy1 = store.duplicate_profile(&default_id).unwrap();
+        let copy2 = store.duplicate_profile(&default_id).unwrap();
+
+        let p1 = store.profiles.iter().find(|p| p.id == copy1).unwrap();
+        let p2 = store.profiles.iter().find(|p| p.id == copy2).unwrap();
+        assert_eq!(p1.name, "Default (copy)");
+        assert_eq!(p2.name, "Default (copy 2)");
+        assert_eq!(p1.actions, expected_actions);
+        assert_eq!(p2.actions, expected_actions);
+        store.validate().unwrap();
+    }
+
+    #[test]
+    fn all_templates_validate_and_have_no_default_hotkey_conflicts() {
+        use crate::hotkeys::conflict::{HotkeyBinding, validate_actions_against_hotkeys};
+
+        let bindings = HotkeyBinding::default_bindings();
+        let mut store = ProfileStore::default_store();
+        for template in ProfileTemplate::ALL {
+            let id = store
+                .create_profile(template.label(), template.actions())
+                .unwrap();
+            let profile = store.profiles.iter().find(|p| p.id == id).unwrap();
+            let kb_actions: Vec<_> = profile
+                .actions
+                .iter()
+                .filter_map(|a| match a.to_interval_action().unwrap().target {
+                    crate::automation::engine::ActionTarget::Keyboard(kb) => Some(kb),
+                    _ => None,
+                })
+                .collect();
+            let conflicts = validate_actions_against_hotkeys(&kb_actions, &bindings);
+            assert!(
+                conflicts.is_empty(),
+                "template {:?} conflicted with default hotkeys: {conflicts:?}",
+                template
+            );
+        }
+        store.validate().unwrap();
     }
 }

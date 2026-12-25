@@ -25,22 +25,23 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT,
-    CB_SETCURSEL, CBN_SELCHANGE, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
-    DefWindowProcW, DestroyWindow, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY,
-    GWLP_USERDATA, GetClientRect, GetDlgItem, GetMessageW, GetWindowLongPtrW, GetWindowTextW,
-    HMENU, IDC_ARROW, IDC_CROSS, IDI_APPLICATION, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT,
-    LB_SETCURSEL, LBN_SELCHANGE, LWA_ALPHA, LoadCursorW, LoadIconW, MB_ICONINFORMATION, MB_OK, MSG,
+    AppendMenuW, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, CB_ADDSTRING, CB_GETCURSEL,
+    CB_RESETCONTENT, CB_SETCURSEL, CBN_SELCHANGE, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
+    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
+    ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, GetClientRect, GetDlgItem,
+    GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HMENU, IDC_ARROW, IDC_CROSS,
+    IDI_APPLICATION, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE,
+    LWA_ALPHA, LoadCursorW, LoadIconW, MB_ICONINFORMATION, MB_OK, MF_SEPARATOR, MF_STRING, MSG,
     MessageBoxW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW,
     PostQuitMessage, RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW,
     SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
-    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_POWERBROADCAST,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_SYSKEYDOWN, WM_WTSSESSION_CHANGE,
-    WM_XBUTTONDOWN, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_LAYERED, WS_EX_TOPMOST,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
-    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    TPM_LEFTALIGN, TPM_TOPALIGN, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT,
+    WM_SIZE, WM_SYSKEYDOWN, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WNDCLASSEXW, WS_BORDER,
+    WS_CAPTION, WS_CHILD, WS_EX_LAYERED, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP,
+    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::PCWSTR;
 
@@ -136,6 +137,11 @@ const ID_EDIT_ACTION_NAME: usize = 1058;
 const ID_BTN_DUP_ACTION: usize = 1059;
 const ID_BTN_MOVE_UP: usize = 1060;
 const ID_BTN_MOVE_DOWN: usize = 1061;
+const ID_BTN_PROF_MORE: usize = 1062;
+const MENU_PROF_DUPLICATE: usize = 3001;
+const MENU_PROF_TPL_KEEP_ACTIVE: usize = 3002;
+const MENU_PROF_TPL_CLICKER: usize = 3003;
+const MENU_PROF_TPL_REFRESH: usize = 3004;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
@@ -1830,6 +1836,87 @@ unsafe extern "system" fn wnd_proc(
                             sync_ui(st);
                         }
                     }
+                    ID_BTN_PROF_MORE => {
+                        // SAFETY: `GetDlgItem` returns the valid `More` button child HWND.
+                        let anchor = unsafe { GetDlgItem(Some(hwnd), ID_BTN_PROF_MORE as i32) }
+                            .unwrap_or(hwnd);
+                        let mut rect = RECT::default();
+                        // SAFETY: `anchor` is a valid HWND and `rect` is writable.
+                        let _ = unsafe { GetWindowRect(anchor, &mut rect) };
+                        // SAFETY: Creates a temporary popup menu destroyed before returning.
+                        if let Ok(menu) = unsafe { CreatePopupMenu() } {
+                            let dup_lbl = wide("Duplicate Profile");
+                            let t1_lbl = wide("Template: Keep Active");
+                            let t2_lbl = wide("Template: Fast Left Clicker");
+                            let t3_lbl = wide("Template: Dashboard Refresh");
+                            // SAFETY: `menu` is valid and all label buffers are NUL-terminated UTF-16.
+                            unsafe {
+                                let _ = AppendMenuW(
+                                    menu,
+                                    MF_STRING,
+                                    MENU_PROF_DUPLICATE,
+                                    PCWSTR(dup_lbl.as_ptr()),
+                                );
+                                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                                let _ = AppendMenuW(
+                                    menu,
+                                    MF_STRING,
+                                    MENU_PROF_TPL_KEEP_ACTIVE,
+                                    PCWSTR(t1_lbl.as_ptr()),
+                                );
+                                let _ = AppendMenuW(
+                                    menu,
+                                    MF_STRING,
+                                    MENU_PROF_TPL_CLICKER,
+                                    PCWSTR(t2_lbl.as_ptr()),
+                                );
+                                let _ = AppendMenuW(
+                                    menu,
+                                    MF_STRING,
+                                    MENU_PROF_TPL_REFRESH,
+                                    PCWSTR(t3_lbl.as_ptr()),
+                                );
+                                let _ = TrackPopupMenu(
+                                    menu,
+                                    TPM_LEFTALIGN | TPM_TOPALIGN,
+                                    rect.left,
+                                    rect.bottom,
+                                    None,
+                                    hwnd,
+                                    None,
+                                );
+                                let _ = DestroyMenu(menu);
+                            }
+                        }
+                    }
+                    MENU_PROF_DUPLICATE => match st.controller.duplicate_active_profile() {
+                        Ok(_) => sync_ui(st),
+                        Err(err) => show_error(st, err.to_string()),
+                    },
+                    MENU_PROF_TPL_KEEP_ACTIVE => {
+                        match st.controller.create_profile_from_template(
+                            crate::profiles::ProfileTemplate::KeepActive,
+                        ) {
+                            Ok(_) => sync_ui(st),
+                            Err(err) => show_error(st, err.to_string()),
+                        }
+                    }
+                    MENU_PROF_TPL_CLICKER => {
+                        match st.controller.create_profile_from_template(
+                            crate::profiles::ProfileTemplate::FastLeftClicker,
+                        ) {
+                            Ok(_) => sync_ui(st),
+                            Err(err) => show_error(st, err.to_string()),
+                        }
+                    }
+                    MENU_PROF_TPL_REFRESH => {
+                        match st.controller.create_profile_from_template(
+                            crate::profiles::ProfileTemplate::DashboardRefresh,
+                        ) {
+                            Ok(_) => sync_ui(st),
+                            Err(err) => show_error(st, err.to_string()),
+                        }
+                    }
                     ID_BTN_NEW_PROF => {
                         let name = st.controller.next_unused_profile_name();
                         if let Err(err) = st.controller.create_profile(&name) {
@@ -2370,7 +2457,7 @@ pub fn run_app() -> Result<(), String> {
         WINDOW_EX_STYLE(0),
         16,
         18,
-        46,
+        42,
         22,
         hwnd,
         0,
@@ -2382,9 +2469,9 @@ pub fn run_app() -> Result<(), String> {
         "",
         WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
-        62,
+        60,
         14,
-        110,
+        92,
         160,
         hwnd,
         ID_PROFILE_COMBO,
@@ -2396,9 +2483,9 @@ pub fn run_app() -> Result<(), String> {
         "New",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        176,
+        156,
         13,
-        42,
+        36,
         24,
         hwnd,
         ID_BTN_NEW_PROF,
@@ -2410,9 +2497,9 @@ pub fn run_app() -> Result<(), String> {
         "Rename",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        222,
+        195,
         13,
-        54,
+        50,
         24,
         hwnd,
         ID_BTN_RENAME_PROF,
@@ -2424,9 +2511,9 @@ pub fn run_app() -> Result<(), String> {
         "Del",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        280,
+        248,
         13,
-        38,
+        30,
         24,
         hwnd,
         ID_BTN_DEL_PROF,
@@ -2435,12 +2522,26 @@ pub fn run_app() -> Result<(), String> {
     );
     create_child(
         "BUTTON",
+        "More\u{25BE}",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        281,
+        13,
+        46,
+        24,
+        hwnd,
+        ID_BTN_PROF_MORE,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
         "Export",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        322,
+        330,
         13,
-        48,
+        45,
         24,
         hwnd,
         ID_BTN_EXPORT,
@@ -2452,9 +2553,9 @@ pub fn run_app() -> Result<(), String> {
         "Import",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        374,
+        378,
         13,
-        48,
+        45,
         24,
         hwnd,
         ID_BTN_IMPORT,
