@@ -1803,6 +1803,77 @@ impl AppController {
         self.log.error(message);
     }
 
+    pub fn hotkeys(&self) -> &[HotkeyBinding] {
+        &self.hotkeys
+    }
+
+    /// Formats the active binding for `role` (e.g. `"F8"` or `"Ctrl+F9"`).
+    pub fn hotkey_label(&self, role: ControlHotkeyRole) -> String {
+        let Some(binding) = self.hotkeys.iter().find(|b| b.role == role) else {
+            return match role {
+                ControlHotkeyRole::Toggle => "F8".to_string(),
+                ControlHotkeyRole::EmergencyStop => "F9".to_string(),
+            };
+        };
+        if binding.modifiers.is_empty() {
+            binding.key.label().to_string()
+        } else {
+            format!("{}+{}", binding.modifiers, binding.key.label())
+        }
+    }
+
+    /// Updates one global control hotkey binding while `Idle`.
+    ///
+    /// Rejects duplicate bindings (`Toggle == EmergencyStop`) and any conflict with
+    /// enabled keyboard actions. Returns the updated binding list so the UI thread
+    /// can re-register OS hotkeys.
+    pub fn update_hotkey_binding(
+        &mut self,
+        role: ControlHotkeyRole,
+        new_key: Key,
+        new_mods: crate::hotkeys::conflict::HotkeyModifiers,
+    ) -> Result<Vec<HotkeyBinding>, AppError> {
+        self.ensure_idle()?;
+        let mut candidate = self.hotkeys.clone();
+        if let Some(existing) = candidate.iter_mut().find(|b| b.role == role) {
+            existing.key = new_key;
+            existing.modifiers = new_mods;
+        } else {
+            candidate.push(HotkeyBinding {
+                role,
+                key: new_key,
+                modifiers: new_mods,
+            });
+        }
+
+        let mut conflicts = validate_hotkey_bindings(&candidate);
+        let kb_actions: Vec<KeyboardAction> = self
+            .actions
+            .iter()
+            .filter(|a| a.enabled)
+            .filter_map(|a| {
+                let ia = a.to_interval_action().ok()?;
+                match ia.target {
+                    ActionTarget::Keyboard(kb) => Some(kb),
+                    _ => None,
+                }
+            })
+            .collect();
+        conflicts.extend(validate_actions_against_hotkeys(&kb_actions, &candidate));
+        if !conflicts.is_empty() {
+            for c in &conflicts {
+                self.log.error(c.to_string());
+            }
+            return Err(AppError::HotkeyConflict(conflicts));
+        }
+
+        self.hotkeys = candidate.clone();
+        let label = self.hotkey_label(role);
+        self.log
+            .info(format!("Updated {} hotkey to {label}.", role.label()));
+        Ok(candidate)
+    }
+
     pub fn set_hotkeys(&mut self, hotkeys: Vec<HotkeyBinding>) {
         self.hotkeys = hotkeys;
     }
@@ -3564,6 +3635,68 @@ mod tests {
             Err(AppError::EditWhileRunning {
                 phase: Phase::Running
             })
+        ));
+        ctrl.stop();
+        wait_phase(&mut ctrl, Phase::Idle);
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn update_hotkey_binding_validates_uniqueness_action_conflicts_and_idle() {
+        use crate::hotkeys::conflict::HotkeyModifiers;
+
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+
+        // Duplicate binding (Toggle == EmergencyStop F9) rejected.
+        let err = ctrl
+            .update_hotkey_binding(ControlHotkeyRole::Toggle, Key::F9, HotkeyModifiers::NONE)
+            .unwrap_err();
+        assert!(matches!(err, AppError::HotkeyConflict(_)));
+        assert_eq!(ctrl.hotkey_label(ControlHotkeyRole::Toggle), "F8");
+
+        // Conflict with an enabled keyboard action (Space) rejected.
+        let err = ctrl
+            .update_hotkey_binding(
+                ControlHotkeyRole::EmergencyStop,
+                Key::Space,
+                HotkeyModifiers::NONE,
+            )
+            .unwrap_err();
+        assert!(matches!(err, AppError::HotkeyConflict(_)));
+        assert_eq!(ctrl.hotkey_label(ControlHotkeyRole::EmergencyStop), "F9");
+
+        // Succeeds cleanly when Idle with unique non-conflicting binding.
+        let updated = ctrl
+            .update_hotkey_binding(
+                ControlHotkeyRole::Toggle,
+                Key::F7,
+                HotkeyModifiers {
+                    ctrl: true,
+                    alt: false,
+                    shift: false,
+                    win: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.len(), 2);
+        assert_eq!(ctrl.hotkey_label(ControlHotkeyRole::Toggle), "Ctrl+F7");
+
+        // Rejected while Running.
+        let _run_gen = ctrl.start().unwrap();
+        assert_eq!(ctrl.snapshot().phase, Phase::Running);
+        let err = ctrl
+            .update_hotkey_binding(
+                ControlHotkeyRole::EmergencyStop,
+                Key::F10,
+                HotkeyModifiers::NONE,
+            )
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            AppError::EditWhileRunning {
+                phase: Phase::Running
+            }
         ));
         ctrl.stop();
         wait_phase(&mut ctrl, Phase::Idle);

@@ -56,7 +56,7 @@ use crate::automation::control::Phase;
 use crate::display::win::WinDisplayProvider;
 use crate::display::{DisplayProvider, MonitorTarget, PickerOutcome, confirm_pick};
 use crate::hotkeys::backend::{HotkeyEvent, hotkey_id, role_from_id};
-use crate::hotkeys::conflict::{ControlHotkeyRole, HotkeyBinding};
+use crate::hotkeys::conflict::{ControlHotkeyRole, HotkeyBinding, HotkeyModifiers};
 use crate::hotkeys::win::HotkeyThreadHandle;
 use crate::input::key::{Key, Modifier};
 use crate::input::mouse::{MouseButton, MousePosition};
@@ -144,6 +144,19 @@ const MENU_PROF_TPL_CLICKER: usize = 3003;
 const MENU_PROF_TPL_REFRESH: usize = 3004;
 const ID_BTN_UNDO: usize = 1063;
 const ID_BTN_REDO: usize = 1064;
+const ID_BTN_HOTKEYS: usize = 1065;
+const ID_HK_TOGGLE_KEY: usize = 1066;
+const ID_HK_TOGGLE_CTRL: usize = 1067;
+const ID_HK_TOGGLE_SHIFT: usize = 1068;
+const ID_HK_TOGGLE_ALT: usize = 1069;
+const ID_HK_TOGGLE_WIN: usize = 1070;
+const ID_HK_STOP_KEY: usize = 1071;
+const ID_HK_STOP_CTRL: usize = 1072;
+const ID_HK_STOP_SHIFT: usize = 1073;
+const ID_HK_STOP_ALT: usize = 1074;
+const ID_HK_STOP_WIN: usize = 1075;
+const ID_HK_APPLY: usize = 1076;
+const ID_HK_CANCEL: usize = 1077;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
@@ -222,6 +235,8 @@ struct AppWindowState {
     btn_recover: HWND,
     btn_undo: HWND,
     btn_redo: HWND,
+    btn_start: HWND,
+    btn_stop: HWND,
     theme_btn_hwnd: HWND,
     log_visible: bool,
     allow_exit: bool,
@@ -1170,6 +1185,20 @@ fn sync_ui(state: &mut AppWindowState) {
     let _ = unsafe { EnableWindow(state.btn_undo, snap.phase == Phase::Idle && snap.can_undo) };
     // SAFETY: Valid child BUTTON control; enabled only while Idle with available redo history.
     let _ = unsafe { EnableWindow(state.btn_redo, snap.phase == Phase::Idle && snap.can_redo) };
+    let start_label = wide(&format!(
+        "Start/Pause ({})",
+        state.controller.hotkey_label(ControlHotkeyRole::Toggle)
+    ));
+    // SAFETY: `state.btn_start` is a valid BUTTON control and buffer is NUL-terminated UTF-16.
+    let _ = unsafe { SetWindowTextW(state.btn_start, PCWSTR(start_label.as_ptr())) };
+    let stop_label = wide(&format!(
+        "Stop ({})",
+        state
+            .controller
+            .hotkey_label(ControlHotkeyRole::EmergencyStop)
+    ));
+    // SAFETY: `state.btn_stop` is a valid BUTTON control and buffer is NUL-terminated UTF-16.
+    let _ = unsafe { SetWindowTextW(state.btn_stop, PCWSTR(stop_label.as_ptr())) };
 
     let log_text = wide(&state.controller.log_text());
     // SAFETY: `state.log_hwnd` is a valid EDIT control and `log_text` is NUL-terminated.
@@ -1591,6 +1620,391 @@ unsafe extern "system" fn rename_wnd_proc(
         // SAFETY: Delegates unhandled messages to default Win32 window procedure.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+fn spawn_hotkey_thread(
+    hwnd: HWND,
+    bindings: Vec<HotkeyBinding>,
+    control_opt: Option<std::sync::Arc<crate::automation::control::Control>>,
+) -> Result<HotkeyThreadHandle, String> {
+    let (hotkey_tx, hotkey_rx) = mpsc::channel();
+    let handle = HotkeyThreadHandle::spawn(bindings, hotkey_tx).map_err(|e| e.to_string())?;
+    let hwnd_raw = hwnd.0 as isize;
+    let _ = thread::Builder::new()
+        .name("otto-hotkey-forward".to_string())
+        .spawn(move || {
+            while let Ok(HotkeyEvent::Pressed(role)) = hotkey_rx.recv() {
+                // Cancel immediately on the forwarder thread before waking the UI thread.
+                if role == ControlHotkeyRole::EmergencyStop
+                    && let Some(ref control) = control_opt
+                {
+                    let cur_gen = control.snapshot().run_gen;
+                    if cur_gen > 0 {
+                        control.request_cancel(cur_gen);
+                    }
+                }
+                let target = HWND(hwnd_raw as *mut _);
+                // SAFETY: Posts a custom notification message to the main window; safe
+                // if the window is already being destroyed (Win32 returns an error).
+                let _ = unsafe {
+                    PostMessageW(
+                        Some(target),
+                        WM_HOTKEY_EVENT,
+                        WPARAM(hotkey_id(role) as usize),
+                        LPARAM(0),
+                    )
+                };
+            }
+        });
+    Ok(handle)
+}
+
+fn read_hotkey_row(
+    dlg: HWND,
+    key_id: usize,
+    ctrl_id: usize,
+    shift_id: usize,
+    alt_id: usize,
+    win_id: usize,
+) -> Option<(Key, HotkeyModifiers)> {
+    // SAFETY: Queries valid dialog child controls.
+    let key_cb = unsafe { GetDlgItem(Some(dlg), key_id as i32) }.ok()?;
+    // SAFETY: Gets selected index from COMBOBOX.
+    let sel = unsafe { SendMessageW(key_cb, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) }.0;
+    let key = *Key::ALL.get(usize::try_from(sel).ok()?)?;
+    let is_checked = |id: usize| -> bool {
+        // SAFETY: Queries valid checkbox child control.
+        let Ok(cb) = (unsafe { GetDlgItem(Some(dlg), id as i32) }) else {
+            return false;
+        };
+        // SAFETY: Reads checkbox state.
+        unsafe { SendMessageW(cb, BM_GETCHECK, Some(WPARAM(0)), Some(LPARAM(0))) }.0
+            == BST_CHECKED as isize
+    };
+    Some((
+        key,
+        HotkeyModifiers {
+            ctrl: is_checked(ctrl_id),
+            alt: is_checked(alt_id),
+            shift: is_checked(shift_id),
+            win: is_checked(win_id),
+        },
+    ))
+}
+
+unsafe extern "system" fn hotkeys_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let id = wparam.0 & 0xFFFF;
+            match id {
+                ID_HK_APPLY => {
+                    // SAFETY: Owner HWND was stored in `GWLP_USERDATA` on creation.
+                    let owner_raw = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+                    let owner = HWND(owner_raw as *mut _);
+                    let Some((toggle_key, toggle_mods)) = read_hotkey_row(
+                        hwnd,
+                        ID_HK_TOGGLE_KEY,
+                        ID_HK_TOGGLE_CTRL,
+                        ID_HK_TOGGLE_SHIFT,
+                        ID_HK_TOGGLE_ALT,
+                        ID_HK_TOGGLE_WIN,
+                    ) else {
+                        return LRESULT(0);
+                    };
+                    let Some((stop_key, stop_mods)) = read_hotkey_row(
+                        hwnd,
+                        ID_HK_STOP_KEY,
+                        ID_HK_STOP_CTRL,
+                        ID_HK_STOP_SHIFT,
+                        ID_HK_STOP_ALT,
+                        ID_HK_STOP_WIN,
+                    ) else {
+                        return LRESULT(0);
+                    };
+                    // SAFETY: Retrieves live `AppWindowState` pointer stored in owner's `GWLP_USERDATA`.
+                    let st_ptr =
+                        unsafe { GetWindowLongPtrW(owner, GWLP_USERDATA) } as *mut AppWindowState;
+                    if !st_ptr.is_null() {
+                        // SAFETY: Main UI thread owns `AppWindowState` exclusively during message dispatch.
+                        let st = unsafe { &mut *st_ptr };
+                        let old_bindings = st.controller.hotkeys().to_vec();
+                        let res = st
+                            .controller
+                            .update_hotkey_binding(
+                                ControlHotkeyRole::Toggle,
+                                toggle_key,
+                                toggle_mods,
+                            )
+                            .and_then(|_| {
+                                st.controller.update_hotkey_binding(
+                                    ControlHotkeyRole::EmergencyStop,
+                                    stop_key,
+                                    stop_mods,
+                                )
+                            });
+                        match res {
+                            Ok(new_bindings) => {
+                                // Drop old hotkey thread before registering new bindings.
+                                let _ = st.hotkey_thread.take();
+                                match spawn_hotkey_thread(
+                                    owner,
+                                    new_bindings,
+                                    st.controller.control(),
+                                ) {
+                                    Ok(handle) => {
+                                        st.hotkey_thread = Some(handle);
+                                        st.controller.set_emergency_stop_available(true, None);
+                                        sync_ui(st);
+                                        // SAFETY: Closes the hotkeys dialog cleanly after apply.
+                                        let _ = unsafe { DestroyWindow(hwnd) };
+                                    }
+                                    Err(reg_err) => {
+                                        // Roll back cleanly to previous bindings.
+                                        st.controller.set_hotkeys(old_bindings.clone());
+                                        match spawn_hotkey_thread(
+                                            owner,
+                                            old_bindings,
+                                            st.controller.control(),
+                                        ) {
+                                            Ok(restored) => {
+                                                st.hotkey_thread = Some(restored);
+                                                st.controller
+                                                    .set_emergency_stop_available(true, None);
+                                            }
+                                            Err(restore_err) => {
+                                                st.controller.set_emergency_stop_available(
+                                                    false,
+                                                    Some(restore_err),
+                                                );
+                                            }
+                                        }
+                                        show_error(
+                                            st,
+                                            format!(
+                                                "Could not register hotkey ({reg_err}); restored previous bindings."
+                                            ),
+                                        );
+                                        sync_ui(st);
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                // Restore previous bindings if second update failed after first succeeded.
+                                st.controller.set_hotkeys(old_bindings);
+                                show_error(st, err.to_string());
+                                sync_ui(st);
+                            }
+                        }
+                    }
+                    LRESULT(0)
+                }
+                ID_HK_CANCEL => {
+                    // SAFETY: Closes the hotkeys dialog without applying changes.
+                    let _ = unsafe { DestroyWindow(hwnd) };
+                    LRESULT(0)
+                }
+                _ => LRESULT(0),
+            }
+        }
+        WM_CLOSE => {
+            // SAFETY: Closes the hotkeys dialog cleanly on title-bar X.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            LRESULT(0)
+        }
+        // SAFETY: Delegates unhandled messages to default Win32 window procedure.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn open_hotkeys_window(owner: HWND, bindings: &[HotkeyBinding]) {
+    // SAFETY: Queries current module instance handle.
+    let Ok(hmodule) = (unsafe { GetModuleHandleW(None) }) else {
+        return;
+    };
+    let hinstance = HINSTANCE(hmodule.0);
+    // SAFETY: Retrieves default GUI font stock object.
+    let font = unsafe { GetStockObject(DEFAULT_GUI_FONT) }.0 as isize;
+    let class_name = wide("OttoHotkeysWindow");
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(hotkeys_wnd_proc),
+        hInstance: hinstance,
+        hbrBackground: HBRUSH((windows::Win32::Graphics::Gdi::COLOR_BTNFACE.0 + 1) as *mut _),
+        lpszClassName: PCWSTR(class_name.as_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: Safe to call repeatedly; returns 0 if already registered.
+    let _ = unsafe { RegisterClassExW(&wc) };
+
+    let title = wide("Global Hotkeys");
+    // SAFETY: Creates a compact owned popup window for rebinding global hotkeys.
+    let Ok(dlg) = (unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            400,
+            195,
+            Some(owner),
+            None,
+            Some(hinstance),
+            None,
+        )
+    }) else {
+        return;
+    };
+    // SAFETY: Stores owner HWND in hotkeys dialog's `GWLP_USERDATA`.
+    unsafe { SetWindowLongPtrW(dlg, GWLP_USERDATA, owner.0 as isize) };
+
+    let populate_row = |y: i32,
+                        label: &str,
+                        binding: Option<&HotkeyBinding>,
+                        key_id: usize,
+                        ctrl_id: usize,
+                        shift_id: usize,
+                        alt_id: usize,
+                        win_id: usize| {
+        create_child(
+            "STATIC",
+            label,
+            WINDOW_STYLE(0),
+            WINDOW_EX_STYLE(0),
+            14,
+            y + 4,
+            110,
+            20,
+            dlg,
+            0,
+            hinstance,
+            font,
+        );
+        let cb = create_child(
+            "COMBOBOX",
+            "",
+            WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
+            WINDOW_EX_STYLE(0),
+            126,
+            y,
+            120,
+            220,
+            dlg,
+            key_id,
+            hinstance,
+            font,
+        );
+        for key in Key::ALL {
+            let s = wide(key.label());
+            // SAFETY: `cb` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
+            let _ = unsafe {
+                SendMessageW(
+                    cb,
+                    CB_ADDSTRING,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(s.as_ptr() as isize)),
+                )
+            };
+        }
+        let default_key = binding.map(|b| b.key).unwrap_or(Key::F8);
+        let key_idx = Key::ALL.iter().position(|&k| k == default_key).unwrap_or(0);
+        // SAFETY: Selects the active hotkey key.
+        let _ = unsafe { SendMessageW(cb, CB_SETCURSEL, Some(WPARAM(key_idx)), Some(LPARAM(0))) };
+
+        let mods = binding.map(|b| b.modifiers).unwrap_or_default();
+        let make_chk = |x: i32, my: i32, lbl: &str, id: usize, checked: bool| {
+            let chk = create_child(
+                "BUTTON",
+                lbl,
+                WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+                WINDOW_EX_STYLE(0),
+                x,
+                my,
+                52,
+                20,
+                dlg,
+                id,
+                hinstance,
+                font,
+            );
+            // SAFETY: Initializes checkbox state from active hotkey binding.
+            let _ = unsafe {
+                SendMessageW(
+                    chk,
+                    BM_SETCHECK,
+                    Some(WPARAM(if checked { BST_CHECKED } else { BST_UNCHECKED })),
+                    Some(LPARAM(0)),
+                )
+            };
+        };
+        make_chk(126, y + 28, "Ctrl", ctrl_id, mods.ctrl);
+        make_chk(180, y + 28, "Shift", shift_id, mods.shift);
+        make_chk(238, y + 28, "Alt", alt_id, mods.alt);
+        make_chk(288, y + 28, "Win", win_id, mods.win);
+    };
+
+    let toggle_b = bindings
+        .iter()
+        .find(|b| b.role == ControlHotkeyRole::Toggle);
+    let stop_b = bindings
+        .iter()
+        .find(|b| b.role == ControlHotkeyRole::EmergencyStop);
+
+    populate_row(
+        14,
+        "Start / Pause:",
+        toggle_b,
+        ID_HK_TOGGLE_KEY,
+        ID_HK_TOGGLE_CTRL,
+        ID_HK_TOGGLE_SHIFT,
+        ID_HK_TOGGLE_ALT,
+        ID_HK_TOGGLE_WIN,
+    );
+    populate_row(
+        70,
+        "Emergency Stop:",
+        stop_b,
+        ID_HK_STOP_KEY,
+        ID_HK_STOP_CTRL,
+        ID_HK_STOP_SHIFT,
+        ID_HK_STOP_ALT,
+        ID_HK_STOP_WIN,
+    );
+
+    create_child(
+        "BUTTON",
+        "Apply",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        214,
+        126,
+        74,
+        26,
+        dlg,
+        ID_HK_APPLY,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "Cancel",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        296,
+        126,
+        74,
+        26,
+        dlg,
+        ID_HK_CANCEL,
+        hinstance,
+        font,
+    );
 }
 
 fn open_rename_profile_window(owner: HWND, current_name: &str) {
@@ -2076,6 +2490,10 @@ unsafe extern "system" fn wnd_proc(
                         Ok(_) => sync_ui(st),
                         Err(err) => show_error(st, err.to_string()),
                     },
+                    ID_BTN_HOTKEYS => {
+                        let bindings = st.controller.hotkeys().to_vec();
+                        open_hotkeys_window(hwnd, &bindings);
+                    }
                     ID_BTN_REMOVE => {
                         let Some(idx) = selected_list_index(st.list_hwnd) else {
                             show_error(st, "Select an action to remove.".to_string());
@@ -3831,29 +4249,29 @@ pub fn run_app() -> Result<(), String> {
         font,
     );
 
-    // Row 5: Run controls + Recover + accessible status label
-    create_child(
+    // Row 5: Run controls + Recover + Hotkeys + accessible status label
+    let btn_start = create_child(
         "BUTTON",
         "Start/Pause (F8)",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         16,
         426,
-        110,
+        116,
         28,
         hwnd,
         ID_BTN_START,
         hinstance,
         font,
     );
-    create_child(
+    let btn_stop = create_child(
         "BUTTON",
         "Stop (F9)",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        132,
+        136,
         426,
-        72,
+        82,
         28,
         hwnd,
         ID_BTN_STOP,
@@ -3865,9 +4283,9 @@ pub fn run_app() -> Result<(), String> {
         "Hide Log",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        210,
+        222,
         426,
-        70,
+        66,
         28,
         hwnd,
         ID_BTN_TOGGLE_LOG,
@@ -3879,9 +4297,9 @@ pub fn run_app() -> Result<(), String> {
         "Recover",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        286,
+        292,
         426,
-        62,
+        58,
         28,
         hwnd,
         ID_BTN_RECOVER,
@@ -3890,14 +4308,28 @@ pub fn run_app() -> Result<(), String> {
     );
     // SAFETY: Disabled until `Phase::Faulted` occurs.
     let _ = unsafe { EnableWindow(btn_recover, false) };
+    create_child(
+        "BUTTON",
+        "Hotkeys",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        354,
+        426,
+        58,
+        28,
+        hwnd,
+        ID_BTN_HOTKEYS,
+        hinstance,
+        font,
+    );
     let status_hwnd = create_child(
         "STATIC",
         &initial_snap.status_text,
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        356,
+        418,
         432,
-        272,
+        210,
         24,
         hwnd,
         ID_STATUS_LABEL,
@@ -3932,46 +4364,20 @@ pub fn run_app() -> Result<(), String> {
         }
     };
 
-    let (hotkey_tx, hotkey_rx) = mpsc::channel();
-    let hotkey_thread =
-        match HotkeyThreadHandle::spawn(HotkeyBinding::default_bindings(), hotkey_tx) {
-            Ok(handle) => {
-                controller.set_emergency_stop_available(true, None);
-                let hwnd_raw = hwnd.0 as isize;
-                let control_opt = controller.control();
-                let _ = thread::Builder::new()
-                    .name("otto-hotkey-forward".to_string())
-                    .spawn(move || {
-                        while let Ok(HotkeyEvent::Pressed(role)) = hotkey_rx.recv() {
-                            // Cancel immediately on the forwarder thread before waking the UI thread.
-                            if role == ControlHotkeyRole::EmergencyStop
-                                && let Some(ref control) = control_opt
-                            {
-                                let cur_gen = control.snapshot().run_gen;
-                                if cur_gen > 0 {
-                                    control.request_cancel(cur_gen);
-                                }
-                            }
-                            let target = HWND(hwnd_raw as *mut _);
-                            // SAFETY: Posts a custom notification message to the main window; safe
-                            // if the window is already being destroyed (Win32 returns an error).
-                            let _ = unsafe {
-                                PostMessageW(
-                                    Some(target),
-                                    WM_HOTKEY_EVENT,
-                                    WPARAM(hotkey_id(role) as usize),
-                                    LPARAM(0),
-                                )
-                            };
-                        }
-                    });
-                Some(handle)
-            }
-            Err(err) => {
-                controller.set_emergency_stop_available(false, Some(err.to_string()));
-                None
-            }
-        };
+    let hotkey_thread = match spawn_hotkey_thread(
+        hwnd,
+        HotkeyBinding::default_bindings(),
+        controller.control(),
+    ) {
+        Ok(handle) => {
+            controller.set_emergency_stop_available(true, None);
+            Some(handle)
+        }
+        Err(err) => {
+            controller.set_emergency_stop_available(false, Some(err));
+            None
+        }
+    };
 
     let pal = ThemeMode::Light.palette();
     // SAFETY: Creates initial solid theme brushes.
@@ -4049,6 +4455,8 @@ pub fn run_app() -> Result<(), String> {
         btn_recover,
         btn_undo,
         btn_redo,
+        btn_start,
+        btn_stop,
         theme_btn_hwnd,
         log_visible: true,
         allow_exit: false,
