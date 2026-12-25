@@ -155,14 +155,14 @@ Dedicated execution settings panel/section:
 
 Highest-impact post-core safety upgrade. Uses foreground-window inspection (`GetForegroundWindow`)—no global hooks or background injection:
 
-| Feature | Benefit |
-| --- | --- |
-| Application targeting | Restrict automation to a selected executable (e.g., `notepad.exe`). |
-| Window targeting | Restrict automation to a specific window title/class/handle. |
-| Window-relative coordinates | Click positions relative to the target window instead of virtual desktop. |
-| Focus-loss protection | Choose: **Pause**, **Skip actions until refocused**, or **Stop**. |
-| Window existence checks | Stop automatically if the target window closes. |
-| Application-specific profiles | Associate profiles with target apps. |
+| Feature | Benefit | Status |
+| --- | --- | --- |
+| Application targeting | Restrict automation to a selected executable (e.g., `notepad.exe`). | **Implemented (D1–D3)** |
+| Window targeting | Restrict automation to a specific window title substring. | **Implemented (D1–D3)** |
+| Window-relative coordinates | Pure `window_to_virtual` / `virtual_to_window` helpers (checked `i64` math). | **Implemented (D3)** |
+| Focus-loss protection | Choose: **Skip**, **Pause**, or **Stop** (hook-free `GetForegroundWindow` check). | **Implemented (D1–D3)** |
+| Window existence checks | Stop automatically if the target window closes. | Backlog |
+| Application-specific profiles | Associate profiles with target apps. | Backlog |
 
 ---
 

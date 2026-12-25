@@ -54,7 +54,10 @@ use crate::app::{
 };
 use crate::automation::control::Phase;
 use crate::display::win::WinDisplayProvider;
-use crate::display::{DisplayProvider, MonitorTarget, PickerOutcome, confirm_pick};
+use crate::display::{
+    DisplayProvider, FocusLossPolicy, MonitorTarget, PickerOutcome, TargetWindowRule,
+    WinForegroundProvider, confirm_pick,
+};
 use crate::hotkeys::backend::{HotkeyEvent, hotkey_id, role_from_id};
 use crate::hotkeys::conflict::{ControlHotkeyRole, HotkeyBinding, HotkeyModifiers};
 use crate::hotkeys::win::HotkeyThreadHandle;
@@ -158,6 +161,13 @@ const ID_HK_STOP_WIN: usize = 1075;
 const ID_HK_APPLY: usize = 1076;
 const ID_HK_CANCEL: usize = 1077;
 const ID_STATS_LABEL: usize = 1078;
+const ID_BTN_TARGET_APP: usize = 1079;
+const ID_TGT_PROC_EDIT: usize = 1080;
+const ID_TGT_TITLE_EDIT: usize = 1081;
+const ID_TGT_POLICY_COMBO: usize = 1082;
+const ID_TGT_APPLY: usize = 1083;
+const ID_TGT_CLEAR: usize = 1084;
+const ID_TGT_CANCEL: usize = 1085;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
@@ -2012,6 +2022,347 @@ fn open_hotkeys_window(owner: HWND, bindings: &[HotkeyBinding]) {
     );
 }
 
+unsafe extern "system" fn target_app_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let id = wparam.0 & 0xFFFF;
+            match id {
+                ID_TGT_APPLY | ID_TGT_CLEAR => {
+                    // SAFETY: Owner HWND was stored in `GWLP_USERDATA` on creation.
+                    let owner_raw = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+                    let owner = HWND(owner_raw as *mut _);
+                    // SAFETY: Retrieves live `AppWindowState` pointer stored in owner's `GWLP_USERDATA`.
+                    let st_ptr =
+                        unsafe { GetWindowLongPtrW(owner, GWLP_USERDATA) } as *mut AppWindowState;
+                    if !st_ptr.is_null() {
+                        // SAFETY: Main UI thread owns `AppWindowState` exclusively during message dispatch.
+                        let st = unsafe { &mut *st_ptr };
+                        if id == ID_TGT_CLEAR {
+                            match st.controller.set_target_rule(None) {
+                                Ok(()) => {
+                                    st.controller
+                                        .log_info("Target app cleared (runs on any window).");
+                                    sync_ui(st);
+                                    // SAFETY: Closes dialog after clearing rule.
+                                    let _ = unsafe { DestroyWindow(hwnd) };
+                                }
+                                Err(err) => show_error(st, err.to_string()),
+                            }
+                        } else {
+                            // SAFETY: Queries valid dialog child controls.
+                            let proc_raw =
+                                unsafe { GetDlgItem(Some(hwnd), ID_TGT_PROC_EDIT as i32) }
+                                    .map(get_edit_text)
+                                    .unwrap_or_default();
+                            // SAFETY: Queries valid dialog child controls.
+                            let title_raw =
+                                unsafe { GetDlgItem(Some(hwnd), ID_TGT_TITLE_EDIT as i32) }
+                                    .map(get_edit_text)
+                                    .unwrap_or_default();
+                            // SAFETY: Queries valid dialog policy combo box.
+                            let policy_idx =
+                                unsafe { GetDlgItem(Some(hwnd), ID_TGT_POLICY_COMBO as i32) }
+                                    .map(|cb| {
+                                        // SAFETY: Reads selected index from COMBOBOX.
+                                        unsafe {
+                                            SendMessageW(
+                                                cb,
+                                                CB_GETCURSEL,
+                                                Some(WPARAM(0)),
+                                                Some(LPARAM(0)),
+                                            )
+                                        }
+                                        .0
+                                    })
+                                    .unwrap_or(0);
+                            let on_focus_loss = match policy_idx {
+                                1 => FocusLossPolicy::Pause,
+                                2 => FocusLossPolicy::Stop,
+                                _ => FocusLossPolicy::Skip,
+                            };
+                            let proc_opt = {
+                                let t = proc_raw.trim();
+                                if t.is_empty() {
+                                    None
+                                } else {
+                                    Some(t.to_string())
+                                }
+                            };
+                            let title_opt = {
+                                let t = title_raw.trim();
+                                if t.is_empty() {
+                                    None
+                                } else {
+                                    Some(t.to_string())
+                                }
+                            };
+                            let rule = if proc_opt.is_none() && title_opt.is_none() {
+                                None
+                            } else {
+                                Some(TargetWindowRule {
+                                    title_contains: title_opt.clone(),
+                                    process_name: proc_opt.clone(),
+                                    on_focus_loss,
+                                })
+                            };
+                            match st.controller.set_target_rule(rule) {
+                                Ok(()) => {
+                                    if proc_opt.is_none() && title_opt.is_none() {
+                                        st.controller
+                                            .log_info("Target app cleared (runs on any window).");
+                                    } else {
+                                        let desc = match (&proc_opt, &title_opt) {
+                                            (Some(p), Some(t)) => {
+                                                format!("{p} + title '{t}'")
+                                            }
+                                            (Some(p), None) => p.clone(),
+                                            (None, Some(t)) => format!("title '{t}'"),
+                                            (None, None) => unreachable!(),
+                                        };
+                                        st.controller.log_info(format!(
+                                            "Target app set: {desc} (on focus loss: {}).",
+                                            on_focus_loss.label()
+                                        ));
+                                    }
+                                    sync_ui(st);
+                                    // SAFETY: Closes dialog after applying rule.
+                                    let _ = unsafe { DestroyWindow(hwnd) };
+                                }
+                                Err(err) => show_error(st, err.to_string()),
+                            }
+                        }
+                    }
+                    LRESULT(0)
+                }
+                ID_TGT_CANCEL => {
+                    // SAFETY: Closes the target-app dialog without applying changes.
+                    let _ = unsafe { DestroyWindow(hwnd) };
+                    LRESULT(0)
+                }
+                _ => LRESULT(0),
+            }
+        }
+        WM_CLOSE => {
+            // SAFETY: Closes the target-app dialog cleanly on title-bar X.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            LRESULT(0)
+        }
+        // SAFETY: Delegates unhandled messages to default Win32 window procedure.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn open_target_app_window(owner: HWND, current: Option<&TargetWindowRule>) {
+    // SAFETY: Queries current module instance handle.
+    let Ok(hmodule) = (unsafe { GetModuleHandleW(None) }) else {
+        return;
+    };
+    let hinstance = HINSTANCE(hmodule.0);
+    // SAFETY: Retrieves default GUI font stock object.
+    let font = unsafe { GetStockObject(DEFAULT_GUI_FONT) }.0 as isize;
+    let class_name = wide("OttoTargetAppWindow");
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(target_app_wnd_proc),
+        hInstance: hinstance,
+        hbrBackground: HBRUSH((windows::Win32::Graphics::Gdi::COLOR_BTNFACE.0 + 1) as *mut _),
+        lpszClassName: PCWSTR(class_name.as_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: Safe to call repeatedly; returns 0 if already registered.
+    let _ = unsafe { RegisterClassExW(&wc) };
+
+    let title = wide("Target App (Focus Protection)");
+    // SAFETY: Creates a compact owned popup window for configuring target-window focus protection.
+    let Ok(dlg) = (unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            390,
+            210,
+            Some(owner),
+            None,
+            Some(hinstance),
+            None,
+        )
+    }) else {
+        return;
+    };
+    // SAFETY: Stores owner HWND in target-app dialog's `GWLP_USERDATA`.
+    unsafe { SetWindowLongPtrW(dlg, GWLP_USERDATA, owner.0 as isize) };
+
+    create_child(
+        "STATIC",
+        "Process (e.g. notepad.exe):",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        14,
+        14,
+        240,
+        20,
+        dlg,
+        0,
+        hinstance,
+        font,
+    );
+    let proc_initial = current
+        .and_then(|r| r.process_name.as_deref())
+        .unwrap_or("");
+    create_child(
+        "EDIT",
+        proc_initial,
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        14,
+        34,
+        346,
+        24,
+        dlg,
+        ID_TGT_PROC_EDIT,
+        hinstance,
+        font,
+    );
+
+    create_child(
+        "STATIC",
+        "Title contains:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        14,
+        64,
+        240,
+        20,
+        dlg,
+        0,
+        hinstance,
+        font,
+    );
+    let title_initial = current
+        .and_then(|r| r.title_contains.as_deref())
+        .unwrap_or("");
+    create_child(
+        "EDIT",
+        title_initial,
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        14,
+        84,
+        346,
+        24,
+        dlg,
+        ID_TGT_TITLE_EDIT,
+        hinstance,
+        font,
+    );
+
+    create_child(
+        "STATIC",
+        "On focus loss:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        14,
+        118,
+        96,
+        20,
+        dlg,
+        0,
+        hinstance,
+        font,
+    );
+    let policy_cb = create_child(
+        "COMBOBOX",
+        "",
+        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
+        WINDOW_EX_STYLE(0),
+        114,
+        114,
+        110,
+        120,
+        dlg,
+        ID_TGT_POLICY_COMBO,
+        hinstance,
+        font,
+    );
+    for p in FocusLossPolicy::ALL {
+        let s = wide(p.label());
+        // SAFETY: `policy_cb` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
+        let _ = unsafe {
+            SendMessageW(
+                policy_cb,
+                CB_ADDSTRING,
+                Some(WPARAM(0)),
+                Some(LPARAM(s.as_ptr() as isize)),
+            )
+        };
+    }
+    let policy_idx = match current.map(|r| r.on_focus_loss).unwrap_or_default() {
+        FocusLossPolicy::Skip => 0,
+        FocusLossPolicy::Pause => 1,
+        FocusLossPolicy::Stop => 2,
+    };
+    // SAFETY: Selects the active focus-loss policy.
+    let _ = unsafe {
+        SendMessageW(
+            policy_cb,
+            CB_SETCURSEL,
+            Some(WPARAM(policy_idx)),
+            Some(LPARAM(0)),
+        )
+    };
+
+    create_child(
+        "BUTTON",
+        "Apply",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        130,
+        144,
+        72,
+        26,
+        dlg,
+        ID_TGT_APPLY,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "Clear",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        208,
+        144,
+        72,
+        26,
+        dlg,
+        ID_TGT_CLEAR,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "Cancel",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        286,
+        144,
+        74,
+        26,
+        dlg,
+        ID_TGT_CANCEL,
+        hinstance,
+        font,
+    );
+}
+
 fn open_rename_profile_window(owner: HWND, current_name: &str) {
     // SAFETY: Queries current module instance handle.
     let Ok(hmodule) = (unsafe { GetModuleHandleW(None) }) else {
@@ -2499,6 +2850,10 @@ unsafe extern "system" fn wnd_proc(
                         let bindings = st.controller.hotkeys().to_vec();
                         open_hotkeys_window(hwnd, &bindings);
                     }
+                    ID_BTN_TARGET_APP => {
+                        let current = st.controller.target_rule().cloned();
+                        open_target_app_window(hwnd, current.as_ref());
+                    }
                     ID_BTN_REMOVE => {
                         let Some(idx) = selected_list_index(st.list_hwnd) else {
                             show_error(st, "Select an action to remove.".to_string());
@@ -2877,6 +3232,7 @@ pub fn run_app() -> Result<(), String> {
         Box::new(MonotonicClock),
     );
     controller.set_wall_clock(std::sync::Arc::new(WinWallClock));
+    controller.set_foreground_provider(std::sync::Arc::new(WinForegroundProvider::new()));
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
@@ -4254,7 +4610,7 @@ pub fn run_app() -> Result<(), String> {
         font,
     );
 
-    // Row 5: Run controls + Recover + Hotkeys + accessible status label
+    // Row 5: Run controls + Recover + Hotkeys + Target App + accessible status label
     let btn_start = create_child(
         "BUTTON",
         "Start/Pause (F8)",
@@ -4262,7 +4618,7 @@ pub fn run_app() -> Result<(), String> {
         WINDOW_EX_STYLE(0),
         16,
         426,
-        116,
+        104,
         28,
         hwnd,
         ID_BTN_START,
@@ -4274,9 +4630,9 @@ pub fn run_app() -> Result<(), String> {
         "Stop (F9)",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        136,
+        124,
         426,
-        82,
+        68,
         28,
         hwnd,
         ID_BTN_STOP,
@@ -4288,9 +4644,9 @@ pub fn run_app() -> Result<(), String> {
         "Hide Log",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        222,
+        196,
         426,
-        66,
+        58,
         28,
         hwnd,
         ID_BTN_TOGGLE_LOG,
@@ -4302,9 +4658,9 @@ pub fn run_app() -> Result<(), String> {
         "Recover",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        292,
+        258,
         426,
-        58,
+        52,
         28,
         hwnd,
         ID_BTN_RECOVER,
@@ -4318,12 +4674,26 @@ pub fn run_app() -> Result<(), String> {
         "Hotkeys",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        354,
+        314,
         426,
-        58,
+        54,
         28,
         hwnd,
         ID_BTN_HOTKEYS,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "Target App",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        372,
+        426,
+        68,
+        28,
+        hwnd,
+        ID_BTN_TARGET_APP,
         hinstance,
         font,
     );
@@ -4332,9 +4702,9 @@ pub fn run_app() -> Result<(), String> {
         &initial_snap.status_text,
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        418,
+        446,
         432,
-        210,
+        182,
         24,
         hwnd,
         ID_STATUS_LABEL,

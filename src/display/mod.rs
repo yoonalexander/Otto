@@ -17,7 +17,7 @@ pub use coords::{
 };
 pub use focus::{
     FocusLossPolicy, ForegroundProvider, ForegroundWindowInfo, MockForegroundProvider,
-    TargetWindowRule,
+    TargetWindowRule, virtual_to_window, window_to_virtual,
 };
 pub use focus_win::WinForegroundProvider;
 pub use model::{

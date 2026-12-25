@@ -7,7 +7,8 @@
 
 use std::sync::Mutex;
 
-use super::model::MonitorRect;
+use super::coords::CoordinateError;
+use super::model::{MonitorId, MonitorRect};
 
 /// Action taken when the configured target window is not focused before dispatch.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -102,6 +103,78 @@ impl TargetWindowRule {
 
         true
     }
+}
+
+/// Converts a window-relative physical pixel offset `(rel_x, rel_y)` into virtual-desktop
+/// coordinates using checked `i64` arithmetic. Rejects offsets outside `[0, width) x [0, height)`.
+pub fn window_to_virtual(
+    window_rect: MonitorRect,
+    rel_x: i32,
+    rel_y: i32,
+) -> Result<(i32, i32), CoordinateError> {
+    if window_rect.width <= 0
+        || window_rect.height <= 0
+        || rel_x < 0
+        || rel_y < 0
+        || rel_x >= window_rect.width
+        || rel_y >= window_rect.height
+    {
+        return Err(CoordinateError::OutOfBounds {
+            monitor_id: MonitorId("window".to_string()),
+            x: rel_x,
+            y: rel_y,
+            bounds: window_rect,
+        });
+    }
+    let vx = i64::from(window_rect.left) + i64::from(rel_x);
+    let vy = i64::from(window_rect.top) + i64::from(rel_y);
+    let x = i32::try_from(vx).map_err(|_| CoordinateError::OutOfBounds {
+        monitor_id: MonitorId("window".to_string()),
+        x: rel_x,
+        y: rel_y,
+        bounds: window_rect,
+    })?;
+    let y = i32::try_from(vy).map_err(|_| CoordinateError::OutOfBounds {
+        monitor_id: MonitorId("window".to_string()),
+        x: rel_x,
+        y: rel_y,
+        bounds: window_rect,
+    })?;
+    Ok((x, y))
+}
+
+/// Converts virtual-desktop coordinates `(x, y)` into window-relative physical pixels.
+/// Rejects coordinates outside `window_rect`.
+pub fn virtual_to_window(
+    window_rect: MonitorRect,
+    x: i32,
+    y: i32,
+) -> Result<(i32, i32), CoordinateError> {
+    if !window_rect.contains(x, y) {
+        return Err(CoordinateError::OutOfBounds {
+            monitor_id: MonitorId("window".to_string()),
+            x,
+            y,
+            bounds: window_rect,
+        });
+    }
+    let rel_x = i32::try_from(i64::from(x) - i64::from(window_rect.left)).map_err(|_| {
+        CoordinateError::OutOfBounds {
+            monitor_id: MonitorId("window".to_string()),
+            x,
+            y,
+            bounds: window_rect,
+        }
+    })?;
+    let rel_y = i32::try_from(i64::from(y) - i64::from(window_rect.top)).map_err(|_| {
+        CoordinateError::OutOfBounds {
+            monitor_id: MonitorId("window".to_string()),
+            x,
+            y,
+            bounds: window_rect,
+        }
+    })?;
+    Ok((rel_x, rel_y))
 }
 
 fn basename(path: &str) -> &str {
@@ -216,5 +289,36 @@ mod tests {
 
         provider.set(None);
         assert!(provider.foreground().is_none());
+    }
+
+    #[test]
+    fn window_relative_coordinate_round_trip_and_bounds() {
+        let pos_win = MonitorRect {
+            left: 100,
+            top: 200,
+            width: 800,
+            height: 600,
+        };
+        let (vx, vy) = window_to_virtual(pos_win, 50, 75).unwrap();
+        assert_eq!((vx, vy), (150, 275));
+        assert_eq!(virtual_to_window(pos_win, vx, vy).unwrap(), (50, 75));
+
+        // Negative-origin monitor window.
+        let neg_win = MonitorRect {
+            left: -1920,
+            top: -120,
+            width: 1280,
+            height: 720,
+        };
+        let (nvx, nvy) = window_to_virtual(neg_win, 100, 120).unwrap();
+        assert_eq!((nvx, nvy), (-1820, 0));
+        assert_eq!(virtual_to_window(neg_win, nvx, nvy).unwrap(), (100, 120));
+
+        // Out-of-bounds rejected.
+        assert!(window_to_virtual(pos_win, -1, 0).is_err());
+        assert!(window_to_virtual(pos_win, 800, 0).is_err());
+        assert!(window_to_virtual(pos_win, 0, 600).is_err());
+        assert!(virtual_to_window(pos_win, 99, 200).is_err());
+        assert!(virtual_to_window(pos_win, 900, 200).is_err());
     }
 }
