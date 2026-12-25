@@ -342,11 +342,19 @@ fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
                 get_edit_text(st.mouse_x_edit),
                 get_edit_text(st.mouse_y_edit),
             ),
-            2 => (
-                MousePosMode::Relative,
-                get_edit_text(st.mouse_dx_edit),
-                get_edit_text(st.mouse_dy_edit),
-            ),
+            2 => {
+                // UI presents Cartesian Y (up+); internal screen coordinates are down+.
+                let user_dy = get_edit_text(st.mouse_dy_edit);
+                let screen_dy = match user_dy.trim().parse::<i32>() {
+                    Ok(v) => v.saturating_neg().to_string(),
+                    Err(_) => user_dy,
+                };
+                (
+                    MousePosMode::Relative,
+                    get_edit_text(st.mouse_dx_edit),
+                    screen_dy,
+                )
+            }
             _ => (MousePosMode::Current, String::new(), String::new()),
         };
         return parse_mouse_action_fields_with_mode(
@@ -490,7 +498,8 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
                         )
                     };
                     let dxs = wide(&dx.to_string());
-                    let dys = wide(&dy.to_string());
+                    // Convert stored screen-space dy (down+) back to UI Cartesian Y (up+).
+                    let dys = wide(&dy.saturating_neg().to_string());
                     // SAFETY: `mouse_dx_edit` and `mouse_dy_edit` are valid EDIT controls.
                     let _ = unsafe { SetWindowTextW(st.mouse_dx_edit, PCWSTR(dxs.as_ptr())) };
                     // SAFETY: `mouse_dy_edit` is a valid EDIT control.
@@ -2083,7 +2092,7 @@ pub fn run_app() -> Result<(), String> {
     );
     let mouse_dy_label = create_child(
         "STATIC",
-        "dY (down+):",
+        "dY (up+):",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         368,
