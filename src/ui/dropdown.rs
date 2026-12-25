@@ -5,6 +5,7 @@
 //! list that matches Otto's Dark/Light Antigravity theme seamlessly.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -23,10 +24,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
     GWLP_USERDATA, GetClientRect, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, IDC_ARROW,
-    LoadCursorW, PostMessageW, RegisterClassExW, SM_CYSCREEN, SW_SHOW, SetWindowLongPtrW,
-    ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SM_CYSCREEN, SW_SHOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, WA_INACTIVE,
+    WM_ACTIVATE, WM_APP, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCDESTROY, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_VISIBLE,
 };
 use windows::core::PCWSTR;
 
@@ -44,6 +46,8 @@ pub const WM_DROPDOWN_CLOSED: u32 = WM_APP + 4;
 const ROW_H: i32 = 28;
 const PAD_Y: i32 = 6;
 const MAX_VISIBLE_ROWS: usize = 10;
+const TIMER_REVEAL: usize = 1;
+const REVEAL_DURATION_SECS: f32 = 0.09;
 
 struct DropdownEntry {
     hwnd: HWND,
@@ -191,6 +195,7 @@ impl DropdownRegistry {
         // SAFETY: Registers popup class (harmless if already registered on subsequent opens).
         let _ = unsafe { RegisterClassExW(&wc) };
 
+        let start_h = ((popup_h as f32) * 0.45).round().max(24.0) as i32;
         let popup_state = Box::new(PopupState {
             owner,
             control_id: id,
@@ -203,6 +208,10 @@ impl DropdownRegistry {
             font_regular,
             font_semibold,
             picked: false,
+            popup_w,
+            target_h: popup_h,
+            start_h,
+            reveal_start: Instant::now(),
         });
 
         let empty_w: [u16; 1] = [0];
@@ -216,7 +225,7 @@ impl DropdownRegistry {
                 x,
                 y,
                 popup_w,
-                popup_h,
+                start_h,
                 Some(owner),
                 None,
                 Some(hinstance),
@@ -239,11 +248,13 @@ impl DropdownRegistry {
         };
 
         let raw_ptr = Box::into_raw(popup_state) as isize;
-        // SAFETY: Transfers ownership of `PopupState` to `GWLP_USERDATA`; freed in `WM_NCDESTROY`.
+        // SAFETY: Transfers ownership of `PopupState` to `GWLP_USERDATA`; starts short 90ms
+        // reveal timer that kills itself on completion.
         unsafe {
             SetWindowLongPtrW(popup_hwnd, GWLP_USERDATA, raw_ptr);
             let _ = ShowWindow(popup_hwnd, SW_SHOW);
             let _ = SetFocus(Some(popup_hwnd));
+            let _ = SetTimer(Some(popup_hwnd), TIMER_REVEAL, 16, None);
         }
     }
 }
@@ -260,6 +271,10 @@ struct PopupState {
     font_regular: HFONT,
     font_semibold: HFONT,
     picked: bool,
+    popup_w: i32,
+    target_h: i32,
+    start_h: i32,
+    reveal_start: Instant,
 }
 
 impl PopupState {
@@ -408,6 +423,34 @@ unsafe extern "system" fn popup_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
+        WM_TIMER if wparam.0 == TIMER_REVEAL => {
+            // SAFETY: Advances short 90ms ease-out height reveal and kills timer immediately when done.
+            if let Some(st) = unsafe { popup_state_mut(hwnd) } {
+                let t = (st.reveal_start.elapsed().as_secs_f32() / REVEAL_DURATION_SECS).min(1.0);
+                let ease = 1.0 - (1.0 - t).powi(3);
+                let cur_h =
+                    st.start_h + (((st.target_h - st.start_h) as f32) * ease).round() as i32;
+                // SAFETY: Resizes popup smoothly without stealing focus or z-order.
+                let _ = unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        None,
+                        0,
+                        0,
+                        st.popup_w,
+                        cur_h,
+                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    )
+                };
+                // SAFETY: Repaints revealed rows.
+                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                if t >= 1.0 {
+                    // SAFETY: Kills transient animation timer immediately on completion (zero idle CPU).
+                    let _ = unsafe { KillTimer(Some(hwnd), TIMER_REVEAL) };
+                }
+            }
+            LRESULT(0)
+        }
         WM_PAINT => {
             // SAFETY: Reads live `PopupState` owned by this popup window.
             if let Some(st) = unsafe { popup_state_mut(hwnd) } {
@@ -549,6 +592,8 @@ unsafe extern "system" fn popup_wnd_proc(
             LRESULT(0)
         }
         WM_NCDESTROY => {
+            // SAFETY: Ensures reveal timer is killed if popup closes mid-animation.
+            let _ = unsafe { KillTimer(Some(hwnd), TIMER_REVEAL) };
             // SAFETY: Reclaims the `Box<PopupState>` stored in `GWLP_USERDATA` and clears the slot.
             let ptr = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *mut PopupState;
             if !ptr.is_null() {

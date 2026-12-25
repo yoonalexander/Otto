@@ -19,23 +19,24 @@ use windows::Win32::Graphics::Gdi::{
     TRANSPARENT,
 };
 use windows::Win32::Graphics::GdiPlus::{
-    DashCapFlat, FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC,
-    GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics,
-    GdipDeletePath, GdipDeletePen, GdipDrawLine, GdipDrawPath, GdipFillEllipse, GdipFillPath,
-    GdipSetPenLineCap197819, GdipSetPenLineJoin, GdipSetSmoothingMode, GdiplusShutdown,
-    GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpPath, GpPen, GpSolidFill,
-    LineCapRound, LineJoinRound, SmoothingModeAntiAlias, Status, UnitPixel,
+    DashCapFlat, FillModeAlternate, GdipAddPathArc, GdipAddPathLine, GdipClosePathFigure,
+    GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush,
+    GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDrawEllipse, GdipDrawLine, GdipDrawPath,
+    GdipFillEllipse, GdipFillPath, GdipSetPenLineCap197819, GdipSetPenLineJoin,
+    GdipSetSmoothingMode, GdiplusShutdown, GdiplusStartup, GdiplusStartupInput, GpBrush,
+    GpGraphics, GpPath, GpPen, GpSolidFill, LineCapRound, LineJoinRound, SmoothingModeAntiAlias,
+    Status, UnitPixel,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, CallWindowProcW, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, GWLP_USERDATA, GWLP_WNDPROC, GetClientRect, GetParent, GetPropW,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsWindowVisible, PostMessageW,
-    RegisterClassExW, RemovePropW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetPropW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_APP, WM_ERASEBKGND, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WNDPROC, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, CallWindowProcW, CreateWindowExW, DI_NORMAL,
+    DefWindowProcW, DestroyWindow, DrawIconEx, GWLP_USERDATA, GWLP_WNDPROC, GetClientRect,
+    GetParent, GetPropW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HICON, IsWindowVisible,
+    PostMessageW, RegisterClassExW, RemovePropW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetPropW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_APP, WM_ERASEBKGND,
+    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WNDPROC, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -66,9 +67,14 @@ pub const TOOLBAR_H: i32 = 38;
 pub const PANE_HDR_H: i32 = 34;
 pub const ACTIVITY_HDR_H: i32 = 30;
 pub const STATUSBAR_H: i32 = 26;
-pub const CAPTION_BTN_W: i32 = 40;
+pub const CAPTION_BTN_W: i32 = 28;
+pub const CAPTION_BTN_H: i32 = 26;
+pub const CAPTION_BTN_GAP: i32 = 4;
+/// Total right-side title-bar cluster width (Theme + Min + Max + Close + right margin).
+pub const TITLEBAR_RIGHT_CLUSTER_W: i32 = CAPTION_BTN_W * 4 + CAPTION_BTN_GAP * 3 + 12;
 
-/// Computed dynamic flat-workspace coordinates derived from current client size.
+/// Computed dynamic flat-workspace coordinates derived from current client size
+/// and animated sidebar width (`0..=SIDEBAR_W`).
 #[derive(Debug, Clone, Copy)]
 pub struct WorkspaceMetrics {
     pub client_w: i32,
@@ -86,9 +92,9 @@ pub struct WorkspaceMetrics {
 }
 
 impl WorkspaceMetrics {
-    pub fn compute(client_w: i32, client_h: i32, sidebar_open: bool, log_visible: bool) -> Self {
-        let sidebar_w = if sidebar_open { SIDEBAR_W } else { 0 };
-        let ws_x = if sidebar_open { sidebar_w + 1 } else { 0 };
+    pub fn compute(client_w: i32, client_h: i32, sidebar_cur_w: i32, log_visible: bool) -> Self {
+        let sidebar_w = sidebar_cur_w.clamp(0, SIDEBAR_W);
+        let ws_x = sidebar_w;
         let ws_w = (client_w - ws_x).max(400);
         let toolbar_y = TITLEBAR_H;
         let panes_top = toolbar_y + TOOLBAR_H;
@@ -96,8 +102,8 @@ impl WorkspaceMetrics {
         let activity_h = if log_visible { 146 } else { ACTIVITY_HDR_H };
         let activity_top = (statusbar_y - activity_h).max(panes_top + 180);
         let panes_bottom = activity_top;
-        // Inspector gets ~48% of workspace width (min 360px, max 440px).
-        let inspector_w = ((ws_w * 48) / 100).clamp(360, 440);
+        // Inspector gets ~48% of workspace width (min 370px, max 450px).
+        let inspector_w = ((ws_w * 48) / 100).clamp(370, 450);
         let split_x = (client_w - inspector_w).max(ws_x + 220);
         let pixel_swatch_rect = RECT {
             left: 16,
@@ -515,21 +521,24 @@ pub fn paint_edit_well(hdc: HDC, edit_rect: RECT, pal: &ThemePalette, focused: b
     draw_rounded_box(hdc, well, 5.0, pal.control_bg_rgb, border);
 }
 
-/// Paints the flat Antigravity-inspired split-pane workspace: integrated title bar,
-/// collapsible sidebar, 1px `#242424` dividers, recessed input wells, and compact RGB swatch.
+/// Paints the flat Antigravity-inspired split-pane workspace:
+/// - Seamless L-shaped `#131313` chrome (title bar + collapsible sidebar, no divider between them)
+/// - Smooth 10px anti-aliased rounded top-left inner workspace corner + 1px hairline border
+/// - Real embedded Otto app icon in top-left
+/// - Flat 1px `#242424` split dividers, recessed input wells, and compact RGB swatch.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_workspace_chrome(
     main_hwnd: HWND,
     hdc: HDC,
     m: WorkspaceMetrics,
     pal: &ThemePalette,
+    app_icon: HICON,
     pixel_color: Option<RgbColor>,
-    sidebar_open: bool,
     log_visible: bool,
     edit_hwnds: &[HWND],
     focused_edit: Option<HWND>,
 ) {
-    // 1. Integrated Title Bar (`0..TITLEBAR_H`)
+    // 1. Seamless L-shaped chrome background (`#131313` dark / `#F2F2F2` light)
     fill_solid_rect(
         hdc,
         RECT {
@@ -540,29 +549,7 @@ pub fn paint_workspace_chrome(
         },
         pal.sidebar_bg_rgb,
     );
-    fill_solid_rect(
-        hdc,
-        RECT {
-            left: 0,
-            top: TITLEBAR_H - 1,
-            right: m.client_w,
-            bottom: TITLEBAR_H,
-        },
-        pal.border_rgb,
-    );
-
-    // Small Otto warm-amber rounded-square brand mark ONLY (no redundant text).
-    let mark_rect = RECT {
-        left: 12,
-        top: 10,
-        right: 28,
-        bottom: 26,
-    };
-    draw_rounded_box(hdc, mark_rect, 5.0, pal.accent_rgb, None);
-    draw_filled_circle(hdc, 20.0, 18.0, 2.8, pal.accent_fg_rgb);
-
-    // 2. Collapsible Left Sidebar (`0..sidebar_w`)
-    if sidebar_open {
+    if m.sidebar_w > 0 {
         fill_solid_rect(
             hdc,
             RECT {
@@ -573,29 +560,25 @@ pub fn paint_workspace_chrome(
             },
             pal.sidebar_bg_rgb,
         );
-        // 1px vertical separator
-        fill_solid_rect(
-            hdc,
-            RECT {
-                left: m.sidebar_w,
-                top: TITLEBAR_H,
-                right: m.sidebar_w + 1,
-                bottom: m.client_h,
-            },
-            pal.border_rgb,
-        );
-        // Subtle 1px horizontal divider above Settings footer
-        fill_solid_rect(
-            hdc,
-            RECT {
-                left: 10,
-                top: m.client_h - 46,
-                right: m.sidebar_w - 10,
-                bottom: m.client_h - 45,
-            },
-            pal.border_rgb,
-        );
-        // Compact 12x12 live Pixel Color RGB swatch inside Guards section
+    }
+
+    // Real embedded Otto app icon in top-left of title bar (18x18 crisp).
+    if !app_icon.0.is_null() {
+        // SAFETY: Draws valid `HICON` onto `hdc` at `(12, 9)` sized `18x18`.
+        let _ = unsafe { DrawIconEx(hdc, 12, 9, app_icon, 18, 18, 0, None, DI_NORMAL) };
+    } else {
+        let mark_rect = RECT {
+            left: 12,
+            top: 10,
+            right: 28,
+            bottom: 26,
+        };
+        draw_rounded_box(hdc, mark_rect, 5.0, pal.accent_rgb, None);
+        draw_filled_circle(hdc, 20.0, 18.0, 2.8, pal.accent_fg_rgb);
+    }
+
+    // Compact 12x12 live Pixel Color RGB swatch inside sidebar Guards section.
+    if m.sidebar_w >= SIDEBAR_W - 24 {
         match pixel_color {
             Some(c) => {
                 draw_rounded_box(
@@ -618,7 +601,7 @@ pub fn paint_workspace_chrome(
         }
     }
 
-    // 3. Main Workspace Canvas (`ws_x..client_w`, `TITLEBAR_H..activity_top`)
+    // 2. Main Workspace Canvas (`ws_x..client_w`, `TITLEBAR_H..activity_top`)
     fill_solid_rect(
         hdc,
         RECT {
@@ -629,11 +612,98 @@ pub fn paint_workspace_chrome(
         },
         pal.bg_rgb,
     );
+
+    if m.sidebar_w > 0 {
+        let r = 10.0f32;
+        let x0 = m.ws_x as f32 + 0.5;
+        let y0 = TITLEBAR_H as f32 + 0.5;
+        let x1 = m.client_w as f32;
+        let y1 = m.client_h as f32;
+
+        fill_solid_rect(
+            hdc,
+            RECT {
+                left: m.ws_x,
+                top: TITLEBAR_H,
+                right: m.ws_x + 12,
+                bottom: TITLEBAR_H + 12,
+            },
+            pal.sidebar_bg_rgb,
+        );
+
+        let mut g: *mut GpGraphics = std::ptr::null_mut();
+        // SAFETY: Creates GDI+ graphics + path over valid `hdc`, draws smooth 10px rounded
+        // top-left workspace corner & 1px hairline border, deletes all GDI+ handles.
+        unsafe {
+            if GdipCreateFromHDC(hdc, &mut g) == Status(0) && !g.is_null() {
+                let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+
+                let mut fill_path: *mut GpPath = std::ptr::null_mut();
+                if GdipCreatePath(FillModeAlternate, &mut fill_path) == Status(0)
+                    && !fill_path.is_null()
+                {
+                    let _ = GdipAddPathArc(fill_path, x0, y0, r * 2.0, r * 2.0, 180.0, 90.0);
+                    let _ = GdipAddPathLine(fill_path, x0 + r, y0, x0 + r + 4.0, y0);
+                    let _ =
+                        GdipAddPathLine(fill_path, x0 + r + 4.0, y0, x0 + r + 4.0, y0 + r + 4.0);
+                    let _ =
+                        GdipAddPathLine(fill_path, x0 + r + 4.0, y0 + r + 4.0, x0, y0 + r + 4.0);
+                    let _ = GdipClosePathFigure(fill_path);
+                    let mut brush: *mut GpSolidFill = std::ptr::null_mut();
+                    if GdipCreateSolidFill(colorref_to_argb(pal.bg_rgb, 0xFF), &mut brush)
+                        == Status(0)
+                        && !brush.is_null()
+                    {
+                        let _ = GdipFillPath(g, brush.cast::<GpBrush>(), fill_path);
+                        let _ = GdipDeleteBrush(brush.cast::<GpBrush>());
+                    }
+                    let _ = GdipDeletePath(fill_path);
+                }
+
+                let mut stroke_path: *mut GpPath = std::ptr::null_mut();
+                if GdipCreatePath(FillModeAlternate, &mut stroke_path) == Status(0)
+                    && !stroke_path.is_null()
+                {
+                    let _ = GdipAddPathLine(stroke_path, x0, y1, x0, y0 + r);
+                    let _ = GdipAddPathArc(stroke_path, x0, y0, r * 2.0, r * 2.0, 180.0, 90.0);
+                    let _ = GdipAddPathLine(stroke_path, x0 + r, y0, x1, y0);
+                    let mut pen: *mut GpPen = std::ptr::null_mut();
+                    if GdipCreatePen1(
+                        colorref_to_argb(pal.border_rgb, 0xFF),
+                        1.0,
+                        UnitPixel,
+                        &mut pen,
+                    ) == Status(0)
+                        && !pen.is_null()
+                    {
+                        let _ = GdipDrawPath(g, pen, stroke_path);
+                        let _ = GdipDeletePen(pen);
+                    }
+                    let _ = GdipDeletePath(stroke_path);
+                }
+                let _ = GdipDeleteGraphics(g);
+            }
+        }
+    } else {
+        fill_solid_rect(
+            hdc,
+            RECT {
+                left: 0,
+                top: TITLEBAR_H,
+                right: m.client_w,
+                bottom: TITLEBAR_H + 1,
+            },
+            pal.border_rgb,
+        );
+    }
+
+    let inner_x = if m.sidebar_w > 0 { m.ws_x + 1 } else { 0 };
+
     // 1px hairline under Workspace Toolbar
     fill_solid_rect(
         hdc,
         RECT {
-            left: m.ws_x,
+            left: inner_x,
             top: m.panes_top - 1,
             right: m.client_w,
             bottom: m.panes_top,
@@ -652,22 +722,21 @@ pub fn paint_workspace_chrome(
         pal.border_rgb,
     );
 
-    // 4. Docked Bottom Activity Panel (`activity_top..statusbar_y`, `#101010`)
+    // 3. Docked Bottom Activity Panel (`activity_top..statusbar_y`)
     fill_solid_rect(
         hdc,
         RECT {
-            left: m.ws_x,
+            left: inner_x,
             top: m.activity_top,
             right: m.client_w,
             bottom: m.statusbar_y,
         },
         pal.card_bg_rgb,
     );
-    // 1px top hairline of Activity Panel
     fill_solid_rect(
         hdc,
         RECT {
-            left: m.ws_x,
+            left: inner_x,
             top: m.activity_top,
             right: m.client_w,
             bottom: m.activity_top + 1,
@@ -675,11 +744,10 @@ pub fn paint_workspace_chrome(
         pal.border_rgb,
     );
     if log_visible {
-        // 1px hairline under Activity header bar
         fill_solid_rect(
             hdc,
             RECT {
-                left: m.ws_x,
+                left: inner_x,
                 top: m.activity_top + ACTIVITY_HDR_H,
                 right: m.client_w,
                 bottom: m.activity_top + ACTIVITY_HDR_H + 1,
@@ -688,11 +756,11 @@ pub fn paint_workspace_chrome(
         );
     }
 
-    // 5. Compact Bottom Status Bar (`statusbar_y..client_h`, `#131313`)
+    // 4. Compact Bottom Status Bar (`statusbar_y..client_h`)
     fill_solid_rect(
         hdc,
         RECT {
-            left: m.ws_x,
+            left: inner_x,
             top: m.statusbar_y,
             right: m.client_w,
             bottom: m.client_h,
@@ -702,7 +770,7 @@ pub fn paint_workspace_chrome(
     fill_solid_rect(
         hdc,
         RECT {
-            left: m.ws_x,
+            left: inner_x,
             top: m.statusbar_y,
             right: m.client_w,
             bottom: m.statusbar_y + 1,
@@ -710,7 +778,7 @@ pub fn paint_workspace_chrome(
         pal.border_rgb,
     );
 
-    // 6. Flat 5px-radius recessed input wells around all visible EDIT controls
+    // 5. Flat 5px-radius recessed input wells around all visible EDIT controls
     for &edit in edit_hwnds {
         // SAFETY: Queries visibility and bounds of a valid child EDIT HWND.
         if !unsafe { IsWindowVisible(edit) }.as_bool() {
@@ -744,6 +812,94 @@ pub fn paint_workspace_chrome(
                 focused_edit == Some(edit),
             );
         }
+    }
+}
+
+/// Draws a crisp anti-aliased Sun (when in Dark mode) or Moon (when in Light mode)
+/// theme toggle icon button matching the title-bar icon style.
+pub fn draw_theme_icon_button(
+    dis: &DrawItemStruct,
+    pal: &ThemePalette,
+    is_dark: bool,
+    hovered: bool,
+) {
+    let pressed = (dis.item_state & ODS_SELECTED) != 0;
+    fill_solid_rect(dis.hdc, dis.rc_item, pal.sidebar_bg_rgb);
+    if pressed {
+        draw_rounded_box(dis.hdc, dis.rc_item, 6.0, pal.control_pressed_rgb, None);
+    } else if hovered {
+        draw_rounded_box(dis.hdc, dis.rc_item, 6.0, pal.control_hover_rgb, None);
+    }
+    let color = if hovered || pressed {
+        pal.fg_rgb
+    } else {
+        pal.muted_fg_rgb
+    };
+    let cx = (dis.rc_item.left + dis.rc_item.right) as f32 * 0.5;
+    let cy = (dis.rc_item.top + dis.rc_item.bottom) as f32 * 0.5;
+
+    let mut g: *mut GpGraphics = std::ptr::null_mut();
+    // SAFETY: Draws anti-aliased Sun or Moon icon via GDI+ and deletes all handles.
+    unsafe {
+        if GdipCreateFromHDC(dis.hdc, &mut g) != Status(0) || g.is_null() {
+            return;
+        }
+        let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        let mut pen: *mut GpPen = std::ptr::null_mut();
+        if GdipCreatePen1(colorref_to_argb(color, 0xFF), 1.4, UnitPixel, &mut pen) == Status(0)
+            && !pen.is_null()
+        {
+            let _ = GdipSetPenLineCap197819(pen, LineCapRound, LineCapRound, DashCapFlat);
+            if is_dark {
+                // Sun icon (click to switch to Light mode)
+                let _ = GdipDrawEllipse(g, pen, cx - 3.2, cy - 3.2, 6.4, 6.4);
+                for i in 0..8 {
+                    let angle = (i as f32) * std::f32::consts::FRAC_PI_4;
+                    let (sa, ca) = angle.sin_cos();
+                    let _ = GdipDrawLine(
+                        g,
+                        pen,
+                        cx + ca * 5.0,
+                        cy + sa * 5.0,
+                        cx + ca * 6.8,
+                        cy + sa * 6.8,
+                    );
+                }
+            } else {
+                // Crescent Moon icon (click to switch to Dark mode)
+                let mut brush: *mut GpSolidFill = std::ptr::null_mut();
+                if GdipCreateSolidFill(colorref_to_argb(color, 0xFF), &mut brush) == Status(0)
+                    && !brush.is_null()
+                {
+                    let _ =
+                        GdipFillEllipse(g, brush.cast::<GpBrush>(), cx - 5.5, cy - 5.5, 11.0, 11.0);
+                    let _ = GdipDeleteBrush(brush.cast::<GpBrush>());
+                }
+                let cut_bg = if pressed {
+                    pal.control_pressed_rgb
+                } else if hovered {
+                    pal.control_hover_rgb
+                } else {
+                    pal.sidebar_bg_rgb
+                };
+                let mut cut_brush: *mut GpSolidFill = std::ptr::null_mut();
+                if GdipCreateSolidFill(colorref_to_argb(cut_bg, 0xFF), &mut cut_brush) == Status(0)
+                    && !cut_brush.is_null()
+                {
+                    let _ = GdipFillEllipse(
+                        g,
+                        cut_brush.cast::<GpBrush>(),
+                        cx - 2.2,
+                        cy - 6.8,
+                        9.4,
+                        9.4,
+                    );
+                    let _ = GdipDeleteBrush(cut_brush.cast::<GpBrush>());
+                }
+            }
+            let _ = GdipDeletePen(pen);
+        }
+        let _ = GdipDeleteGraphics(g);
     }
 }
 
@@ -787,7 +943,9 @@ pub fn draw_owner_button(
         } else {
             pal.muted_fg_rgb
         };
-        fill_solid_rect(dis.hdc, dis.rc_item, fill);
+        if fill != parent_bg_rgb {
+            draw_rounded_box(dis.hdc, dis.rc_item, 6.0, fill, None);
+        }
         let mut buf = [0u16; 16];
         // SAFETY: Reads caption glyph into a stack buffer.
         let len = unsafe { GetWindowTextW(dis.hwnd_item, &mut buf) } as usize;
@@ -917,15 +1075,18 @@ pub fn draw_owner_button(
     }
 }
 
-/// Renders a sleek anti-aliased pill toggle switch (`32x18` track + smooth circular knob + label).
+/// Renders a sleek anti-aliased pill toggle switch (`32x18` track + smooth sliding circular knob + label).
+/// `knob_t` is in `0.0..=1.0` (`0.0` = OFF left, `1.0` = ON right) for smooth ease-out sliding.
 pub fn draw_toggle_switch(
     dis: &DrawItemStruct,
     pal: &ThemePalette,
     parent_bg_rgb: u32,
-    checked: bool,
+    knob_t: f32,
     hovered: bool,
     font: HFONT,
 ) {
+    let t = knob_t.clamp(0.0, 1.0);
+    let checked = t >= 0.5;
     let focused = (dis.item_state & ODS_FOCUS) != 0;
     fill_solid_rect(dis.hdc, dis.rc_item, parent_bg_rgb);
 
@@ -956,11 +1117,9 @@ pub fn draw_toggle_switch(
     };
     draw_rounded_box(dis.hdc, track, 9.0, track_fill, track_border);
 
-    let knob_cx = if checked {
-        track.right as f32 - 9.0
-    } else {
-        track.left as f32 + 9.0
-    };
+    let left_cx = track.left as f32 + 9.0;
+    let right_cx = track.right as f32 - 9.0;
+    let knob_cx = left_cx + (right_cx - left_cx) * t;
     let knob_rgb = if checked {
         pal.accent_fg_rgb
     } else {

@@ -7,14 +7,15 @@
 
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
     DEFAULT_GUI_FONT, DEFAULT_PITCH, DeleteObject, FF_DONTCARE, GetMonitorInfoW, GetStockObject,
     HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromWindow, OUT_DEFAULT_PRECIS, ScreenToClient, SetBkColor, SetTextColor,
+    MonitorFromWindow, OUT_DEFAULT_PRECIS, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE,
+    RDW_UPDATENOW, RedrawWindow, ScreenToClient, SetBkColor, SetTextColor,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{
@@ -28,23 +29,24 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_OWNERDRAW, CB_ADDSTRING,
     CB_GETCURSEL, CB_SETCURSEL, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreatePopupMenu,
-    CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL,
-    GWLP_USERDATA, GetClientRect, GetDlgItem, GetMessageW, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextW, HMENU, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT,
-    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_CROSS, IDI_APPLICATION, IsZoomed,
-    LWA_ALPHA, LoadCursorW, LoadIconW, MB_ICONINFORMATION, MB_OK, MF_SEPARATOR, MF_STRING,
-    MINMAXINFO, MSG, MessageBoxW, MoveWindow, NCCALCSIZE_PARAMS, PBT_APMRESUMEAUTOMATIC,
-    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE,
-    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TPM_LEFTALIGN,
-    TPM_TOPALIGN, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
-    WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DRAWITEM, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_NCCALCSIZE, WM_NCHITTEST, WM_POWERBROADCAST,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_SYSKEYDOWN, WM_WTSSESSION_CHANGE,
-    WM_XBUTTONDOWN, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED,
-    WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
-    WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
+    ES_AUTOHSCROLL, GWLP_USERDATA, GetClientRect, GetDlgItem, GetMessageW, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextW, HICON, HMENU, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
+    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_CROSS, IDI_APPLICATION,
+    IMAGE_ICON, IsZoomed, KillTimer, LR_DEFAULTSIZE, LWA_ALPHA, LoadCursorW, LoadIconW, LoadImageW,
+    MB_ICONINFORMATION, MB_OK, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, MessageBoxW, MoveWindow,
+    NCCALCSIZE_PARAMS, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW,
+    SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_TOPALIGN, TrackPopupMenu, TranslateMessage,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_DRAWITEM,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_NCCALCSIZE, WM_NCHITTEST, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETFONT, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN,
+    WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOPMOST,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME,
+    WS_VISIBLE, WS_VSCROLL, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::PCWSTR;
 
@@ -77,11 +79,12 @@ use crate::tray::{
 
 use super::capture::{CaptureResult, evaluate_capture_key};
 use super::draw::{
-    ACTIVITY_HDR_H, ButtonVariant, CAPTION_BTN_W, DrawItemStruct, GdiPlusGuard, ODT_BUTTON,
-    ODT_STATIC, PANE_HDR_H, SS_OWNERDRAW, TITLEBAR_H, TooltipPopup, WM_TOOLTIP_HOVER,
-    WM_TOOLTIP_LEAVE, WorkspaceMetrics, apply_dwm_dark_mode, draw_dropdown_field,
-    draw_owner_button, draw_status_indicator, draw_toggle_switch, install_button_hover,
-    is_button_hovered, paint_workspace_chrome,
+    ACTIVITY_HDR_H, ButtonVariant, CAPTION_BTN_GAP, CAPTION_BTN_H, CAPTION_BTN_W, DrawItemStruct,
+    GdiPlusGuard, ODT_BUTTON, ODT_STATIC, PANE_HDR_H, SIDEBAR_W, SS_OWNERDRAW, TITLEBAR_H,
+    TITLEBAR_RIGHT_CLUSTER_W, TooltipPopup, WM_TOOLTIP_HOVER, WM_TOOLTIP_LEAVE, WorkspaceMetrics,
+    apply_dwm_dark_mode, draw_dropdown_field, draw_owner_button, draw_status_indicator,
+    draw_theme_icon_button, draw_toggle_switch, install_button_hover, is_button_hovered,
+    paint_workspace_chrome,
 };
 use super::dropdown::{DropdownRegistry, WM_DROPDOWN_CLOSED, WM_DROPDOWN_PICK};
 use super::instance::{InstanceError, SingleInstanceGuard};
@@ -209,6 +212,10 @@ const BST_CHECKED: usize = 1;
 const BST_UNCHECKED: usize = 0;
 const SIZE_MINIMIZED: usize = 1;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+const TIMER_SIDEBAR_ANIM: usize = 1;
+const TIMER_TOGGLE_ANIM: usize = 2;
+const SIDEBAR_ANIM_SECS: f32 = 0.14;
+const TOGGLE_ANIM_SECS: f32 = 0.11;
 
 struct AppWindowState {
     controller: AppController,
@@ -326,7 +333,18 @@ struct AppWindowState {
     tooltip: TooltipPopup,
     restore_cursor_checked: bool,
     immediate_first_checked: bool,
+    restore_knob_t: f32,
+    restore_knob_from: f32,
+    restore_anim_start: Option<Instant>,
+    immediate_knob_t: f32,
+    immediate_knob_from: f32,
+    immediate_anim_start: Option<Instant>,
     sidebar_open: bool,
+    sidebar_cur_w: i32,
+    sidebar_anim_from: i32,
+    sidebar_anim_to: i32,
+    sidebar_anim_start: Option<Instant>,
+    title_icon: HICON,
     font_regular: HFONT,
     font_semibold: HFONT,
     font_small: HFONT,
@@ -833,6 +851,8 @@ fn load_action_into_editor(st: &mut AppWindowState, index: usize) {
                 }
             }
             st.restore_cursor_checked = restore_cursor;
+            st.restore_knob_t = if restore_cursor { 1.0 } else { 0.0 };
+            st.restore_anim_start = None;
             // SAFETY: Repaints toggle switch cleanly.
             let _ = unsafe { InvalidateRect(Some(st.chk_restore_cursor), None, false) };
         }
@@ -1049,12 +1069,6 @@ fn sync_ui(state: &mut AppWindowState) {
     ));
     // SAFETY: `state.guard_hotkey_label` is a valid STATIC control.
     let _ = unsafe { SetWindowTextW(state.guard_hotkey_label, PCWSTR(hk_badge.as_ptr())) };
-    let theme_lbl = wide(&format!(
-        "\u{2699} Settings \u{00B7} {}",
-        state.theme.label()
-    ));
-    // SAFETY: `state.theme_btn_hwnd` is a valid BUTTON control.
-    let _ = unsafe { SetWindowTextW(state.theme_btn_hwnd, PCWSTR(theme_lbl.as_ptr())) };
     // SAFETY: Repaints the compact live Pixel Color swatch in the sidebar.
     let _ = unsafe { InvalidateRect(Some(state.main_hwnd), None, true) };
 }
@@ -2901,11 +2915,16 @@ fn apply_theme(st: &mut AppWindowState, hwnd: HWND) {
         st.font_small,
     );
     set_log_theme(st.log_hwnd, palette, st.font_mono);
-    let label = wide(&format!("\u{2699} Settings \u{00B7} {}", st.theme.label()));
-    // SAFETY: Updates the sidebar settings/theme button label.
-    let _ = unsafe { SetWindowTextW(st.theme_btn_hwnd, PCWSTR(label.as_ptr())) };
-    // SAFETY: Requests repaint of the main window and child controls.
-    let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
+    // SAFETY: Atomically invalidates, erases, and repaints the main window AND every child
+    // control (`RDW_ALLCHILDREN`) so `WS_CLIPCHILDREN` never leaves stale dark/light surfaces.
+    let _ = unsafe {
+        RedrawWindow(
+            Some(hwnd),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        )
+    };
 }
 
 fn button_style_for_id(id: usize, pal: &super::model::ThemePalette) -> (ButtonVariant, u32) {
@@ -2931,6 +2950,11 @@ fn button_style_for_id(id: usize, pal: &super::model::ThemePalette) -> (ButtonVa
 fn tooltip_for_hwnd(st: &AppWindowState, btn: HWND) -> Option<&'static str> {
     if btn == st.btn_toggle_sidebar {
         Some("Toggle sidebar")
+    } else if btn == st.theme_btn_hwnd {
+        Some(match st.theme {
+            ThemeMode::Dark => "Switch to light mode",
+            ThemeMode::Light => "Switch to dark mode",
+        })
     } else if btn == st.btn_prof_more {
         Some("Profile options (Rename, Duplicate, Delete, Templates, Import/Export)")
     } else if btn == st.btn_undo {
@@ -2974,50 +2998,70 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
     let m = WorkspaceMetrics::compute(
         rect.right - rect.left,
         rect.bottom - rect.top,
-        st.sidebar_open,
+        st.sidebar_cur_w,
         st.log_visible,
     );
 
     // SAFETY: Positions all child controls cleanly inside the flat split-pane workspace.
     unsafe {
-        // 1. Integrated Title Bar
-        let _ = MoveWindow(st.btn_toggle_sidebar, 38, 6, 26, 24, false);
+        // 1. Integrated Title Bar (`0..TITLEBAR_H`)
+        let cap_y = (TITLEBAR_H - CAPTION_BTN_H) / 2;
+        let _ = MoveWindow(
+            st.btn_toggle_sidebar,
+            38,
+            cap_y,
+            CAPTION_BTN_W,
+            CAPTION_BTN_H,
+            false,
+        );
         let _ = MoveWindow(
             st.breadcrumb_hwnd,
-            76,
+            74,
             9,
-            (m.client_w - 76 - CAPTION_BTN_W * 3 - 12).max(120),
+            (m.client_w - 74 - TITLEBAR_RIGHT_CLUSTER_W - 8).max(120),
             18,
             false,
         );
-        let cap_x = m.client_w - CAPTION_BTN_W * 3;
+        let close_x = m.client_w - 8 - CAPTION_BTN_W;
+        let max_x = close_x - CAPTION_BTN_GAP - CAPTION_BTN_W;
+        let min_x = max_x - CAPTION_BTN_GAP - CAPTION_BTN_W;
+        let theme_x = min_x - CAPTION_BTN_GAP - CAPTION_BTN_W;
+        let _ = MoveWindow(
+            st.theme_btn_hwnd,
+            theme_x,
+            cap_y,
+            CAPTION_BTN_W,
+            CAPTION_BTN_H,
+            false,
+        );
         let _ = MoveWindow(
             st.btn_cap_min,
-            cap_x,
-            0,
+            min_x,
+            cap_y,
             CAPTION_BTN_W,
-            TITLEBAR_H - 1,
+            CAPTION_BTN_H,
             false,
         );
         let _ = MoveWindow(
             st.btn_cap_max,
-            cap_x + CAPTION_BTN_W,
-            0,
+            max_x,
+            cap_y,
             CAPTION_BTN_W,
-            TITLEBAR_H - 1,
+            CAPTION_BTN_H,
             false,
         );
         let _ = MoveWindow(
             st.btn_cap_close,
-            cap_x + CAPTION_BTN_W * 2,
-            0,
+            close_x,
+            cap_y,
             CAPTION_BTN_W,
-            TITLEBAR_H - 1,
+            CAPTION_BTN_H,
             false,
         );
 
         // 2. Collapsible Left Sidebar
-        let sb_show = if st.sidebar_open { SW_SHOW } else { SW_HIDE };
+        let show_sb_children = m.sidebar_w >= SIDEBAR_W - 24;
+        let sb_show = if show_sb_children { SW_SHOW } else { SW_HIDE };
         for ctrl in [
             st.btn_new_prof,
             st.profiles_hdr_hwnd,
@@ -3030,11 +3074,10 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
             st.guard_pixel_label,
             st.btn_hotkeys,
             st.guard_hotkey_label,
-            st.theme_btn_hwnd,
         ] {
             let _ = ShowWindow(ctrl, sb_show);
         }
-        if st.sidebar_open {
+        if show_sb_children {
             let _ = MoveWindow(
                 st.btn_new_prof,
                 12,
@@ -3088,14 +3131,6 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
                 g_y + 174,
                 m.sidebar_w - 28,
                 18,
-                false,
-            );
-            let _ = MoveWindow(
-                st.theme_btn_hwnd,
-                8,
-                m.client_h - 38,
-                m.sidebar_w - 16,
-                28,
                 false,
             );
         }
@@ -3236,28 +3271,28 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
         let y4 = y3 + 52;
         let _ = MoveWindow(st.interval_label, ix, y4, 80, 16, false);
         move_edit_well(st.interval_h_edit, ix, y4 + 18, 42, 26);
-        let _ = MoveWindow(st.interval_h_unit, ix + 46, y4 + 22, 14, 18, false);
-        move_edit_well(st.interval_m_edit, ix + 64, y4 + 18, 42, 26);
-        let _ = MoveWindow(st.interval_m_unit, ix + 110, y4 + 22, 16, 18, false);
-        move_edit_well(st.interval_s_edit, ix + 130, y4 + 18, 46, 26);
-        let _ = MoveWindow(st.interval_s_unit, ix + 180, y4 + 22, 14, 18, false);
-        move_edit_well(st.interval_ms_edit, ix + 198, y4 + 18, 54, 26);
-        let _ = MoveWindow(st.interval_ms_unit, ix + 256, y4 + 22, 24, 18, false);
+        let _ = MoveWindow(st.interval_h_unit, ix + 48, y4 + 22, 16, 18, false);
+        move_edit_well(st.interval_m_edit, ix + 68, y4 + 18, 42, 26);
+        let _ = MoveWindow(st.interval_m_unit, ix + 116, y4 + 22, 18, 18, false);
+        move_edit_well(st.interval_s_edit, ix + 138, y4 + 18, 46, 26);
+        let _ = MoveWindow(st.interval_s_unit, ix + 190, y4 + 22, 16, 18, false);
+        move_edit_well(st.interval_ms_edit, ix + 210, y4 + 18, 54, 26);
+        let _ = MoveWindow(st.interval_ms_unit, ix + 270, y4 + 22, 26, 18, false);
 
         let _ = MoveWindow(st.trigger_target_label, ix, y4 + 22, 16, 18, false);
         move_edit_well(st.trigger_target_edit, ix + 18, y4 + 18, 52, 26);
         let _ = MoveWindow(st.trigger_delay_label, ix + 82, y4 + 22, 72, 18, false);
         move_edit_well(st.trigger_delay_edit, ix + 158, y4 + 18, 72, 26);
 
-        // Row 4: Run options (Countdown, Max runs, Max dur, Immediate first)
+        // Row 4: Run options (Countdown, Max runs, Max dur, Immediate first) — generous non-clipping widths
         let y5 = y4 + 56;
-        let _ = MoveWindow(st.countdown_label_hwnd, ix, y5, 76, 16, false);
-        move_edit_well(st.edit_countdown, ix, y5 + 18, 54, 24);
-        let _ = MoveWindow(st.max_runs_label_hwnd, ix + 64, y5, 64, 16, false);
-        move_edit_well(st.edit_max_runs, ix + 64, y5 + 18, 54, 24);
-        let _ = MoveWindow(st.max_dur_label_hwnd, ix + 128, y5, 72, 16, false);
-        move_edit_well(st.edit_max_dur, ix + 128, y5 + 18, 54, 24);
-        let _ = MoveWindow(st.chk_immediate_first, ix + 194, y5 + 18, 138, 24, false);
+        let _ = MoveWindow(st.countdown_label_hwnd, ix, y5, 82, 16, false);
+        move_edit_well(st.edit_countdown, ix, y5 + 18, 58, 24);
+        let _ = MoveWindow(st.max_runs_label_hwnd, ix + 86, y5, 68, 16, false);
+        move_edit_well(st.edit_max_runs, ix + 86, y5 + 18, 58, 24);
+        let _ = MoveWindow(st.max_dur_label_hwnd, ix + 160, y5, 78, 16, false);
+        move_edit_well(st.edit_max_dur, ix + 160, y5 + 18, 58, 24);
+        let _ = MoveWindow(st.chk_immediate_first, ix + 230, y5 + 18, 134, 24, false);
 
         // 6. Docked Bottom Activity Panel
         let _ = MoveWindow(
@@ -3335,7 +3370,11 @@ unsafe extern "system" fn wnd_proc(
                 match cmd {
                     ID_BTN_TOGGLE_SIDEBAR => {
                         st.sidebar_open = !st.sidebar_open;
-                        layout_workspace(hwnd, st);
+                        st.sidebar_anim_from = st.sidebar_cur_w;
+                        st.sidebar_anim_to = if st.sidebar_open { SIDEBAR_W } else { 0 };
+                        st.sidebar_anim_start = Some(Instant::now());
+                        // SAFETY: Starts short 140ms ease-out sidebar animation timer (killed on completion).
+                        let _ = unsafe { SetTimer(Some(hwnd), TIMER_SIDEBAR_ANIM, 16, None) };
                     }
                     ID_BTN_CAPTION_MIN => {
                         // SAFETY: Minimizes window cleanly (hides to tray via `WM_SIZE`).
@@ -3356,14 +3395,17 @@ unsafe extern "system" fn wnd_proc(
                     }
                     ID_CHK_RESTORE_CURSOR if notify == BN_CLICKED => {
                         st.restore_cursor_checked = !st.restore_cursor_checked;
-                        // SAFETY: Repaints custom pill toggle switch immediately.
-                        let _ = unsafe { InvalidateRect(Some(st.chk_restore_cursor), None, false) };
+                        st.restore_knob_from = st.restore_knob_t;
+                        st.restore_anim_start = Some(Instant::now());
+                        // SAFETY: Starts short 110ms ease-out toggle slide timer (killed on completion).
+                        let _ = unsafe { SetTimer(Some(hwnd), TIMER_TOGGLE_ANIM, 16, None) };
                     }
                     ID_CHK_IMMEDIATE_FIRST if notify == BN_CLICKED => {
                         st.immediate_first_checked = !st.immediate_first_checked;
-                        // SAFETY: Repaints custom pill toggle switch immediately.
-                        let _ =
-                            unsafe { InvalidateRect(Some(st.chk_immediate_first), None, false) };
+                        st.immediate_knob_from = st.immediate_knob_t;
+                        st.immediate_anim_start = Some(Instant::now());
+                        // SAFETY: Starts short 110ms ease-out toggle slide timer (killed on completion).
+                        let _ = unsafe { SetTimer(Some(hwnd), TIMER_TOGGLE_ANIM, 16, None) };
                     }
                     ID_BTN_PROF_MORE => {
                         // SAFETY: `GetDlgItem` returns the valid `More` button child HWND.
@@ -3923,10 +3965,78 @@ unsafe extern "system" fn wnd_proc(
                     return LRESULT(HTBOTTOM as isize);
                 }
             }
-            if pt.y >= 0 && pt.y < TITLEBAR_H && pt.x >= 70 && pt.x < w - CAPTION_BTN_W * 3 {
+            if pt.y >= 0 && pt.y < TITLEBAR_H && pt.x >= 70 && pt.x < w - TITLEBAR_RIGHT_CLUSTER_W {
                 return LRESULT(HTCAPTION as isize);
             }
             LRESULT(HTCLIENT as isize)
+        }
+        WM_TIMER => {
+            if let Some(st) = window_state_mut(hwnd) {
+                match wparam.0 {
+                    TIMER_SIDEBAR_ANIM => {
+                        if let Some(start) = st.sidebar_anim_start {
+                            let t = (start.elapsed().as_secs_f32() / SIDEBAR_ANIM_SECS).min(1.0);
+                            let ease = 1.0 - (1.0 - t).powi(3);
+                            st.sidebar_cur_w = st.sidebar_anim_from
+                                + (((st.sidebar_anim_to - st.sidebar_anim_from) as f32) * ease)
+                                    .round() as i32;
+                            layout_workspace(hwnd, st);
+                            if t >= 1.0 {
+                                st.sidebar_cur_w = st.sidebar_anim_to;
+                                st.sidebar_anim_start = None;
+                                // SAFETY: Kills transient animation timer immediately (zero idle CPU).
+                                let _ = unsafe { KillTimer(Some(hwnd), TIMER_SIDEBAR_ANIM) };
+                                layout_workspace(hwnd, st);
+                            }
+                        } else {
+                            // SAFETY: Kills stray timer immediately.
+                            let _ = unsafe { KillTimer(Some(hwnd), TIMER_SIDEBAR_ANIM) };
+                        }
+                    }
+                    TIMER_TOGGLE_ANIM => {
+                        let mut any_active = false;
+                        if let Some(start) = st.restore_anim_start {
+                            let t = (start.elapsed().as_secs_f32() / TOGGLE_ANIM_SECS).min(1.0);
+                            let ease = 1.0 - (1.0 - t).powi(3);
+                            let target = if st.restore_cursor_checked { 1.0 } else { 0.0 };
+                            st.restore_knob_t =
+                                st.restore_knob_from + (target - st.restore_knob_from) * ease;
+                            // SAFETY: Repaints sliding toggle switch.
+                            let _ =
+                                unsafe { InvalidateRect(Some(st.chk_restore_cursor), None, false) };
+                            if t >= 1.0 {
+                                st.restore_knob_t = target;
+                                st.restore_anim_start = None;
+                            } else {
+                                any_active = true;
+                            }
+                        }
+                        if let Some(start) = st.immediate_anim_start {
+                            let t = (start.elapsed().as_secs_f32() / TOGGLE_ANIM_SECS).min(1.0);
+                            let ease = 1.0 - (1.0 - t).powi(3);
+                            let target = if st.immediate_first_checked { 1.0 } else { 0.0 };
+                            st.immediate_knob_t =
+                                st.immediate_knob_from + (target - st.immediate_knob_from) * ease;
+                            // SAFETY: Repaints sliding toggle switch.
+                            let _ = unsafe {
+                                InvalidateRect(Some(st.chk_immediate_first), None, false)
+                            };
+                            if t >= 1.0 {
+                                st.immediate_knob_t = target;
+                                st.immediate_anim_start = None;
+                            } else {
+                                any_active = true;
+                            }
+                        }
+                        if !any_active {
+                            // SAFETY: Kills transient toggle timer immediately (zero idle CPU).
+                            let _ = unsafe { KillTimer(Some(hwnd), TIMER_TOGGLE_ANIM) };
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            LRESULT(0)
         }
         WM_GETMINMAXINFO => {
             if lparam.0 != 0 {
@@ -3991,7 +4101,14 @@ unsafe extern "system" fn wnd_proc(
                 match dis.ctl_type {
                     ODT_BUTTON => {
                         let id = dis.ctl_id as usize;
-                        if st.dropdowns.contains(id) {
+                        if id == ID_BTN_THEME {
+                            draw_theme_icon_button(
+                                dis,
+                                &pal,
+                                st.theme == ThemeMode::Dark,
+                                is_button_hovered(dis.hwnd_item),
+                            );
+                        } else if st.dropdowns.contains(id) {
                             draw_dropdown_field(
                                 dis,
                                 &pal,
@@ -4002,16 +4119,16 @@ unsafe extern "system" fn wnd_proc(
                                 st.font_regular,
                             );
                         } else if id == ID_CHK_RESTORE_CURSOR || id == ID_CHK_IMMEDIATE_FIRST {
-                            let checked = if id == ID_CHK_RESTORE_CURSOR {
-                                st.restore_cursor_checked
+                            let knob_t = if id == ID_CHK_RESTORE_CURSOR {
+                                st.restore_knob_t
                             } else {
-                                st.immediate_first_checked
+                                st.immediate_knob_t
                             };
                             draw_toggle_switch(
                                 dis,
                                 &pal,
                                 pal.bg_rgb,
-                                checked,
+                                knob_t,
                                 is_button_hovered(dis.hwnd_item),
                                 st.font_regular,
                             );
@@ -4051,7 +4168,7 @@ unsafe extern "system" fn wnd_proc(
                 let m = WorkspaceMetrics::compute(
                     rect.right - rect.left,
                     rect.bottom - rect.top,
-                    st.sidebar_open,
+                    st.sidebar_cur_w,
                     st.log_visible,
                 );
                 let pal = st.theme.palette();
@@ -4061,8 +4178,8 @@ unsafe extern "system" fn wnd_proc(
                     hdc,
                     m,
                     &pal,
+                    st.title_icon,
                     pixel_color,
-                    st.sidebar_open,
                     st.log_visible,
                     &st.edit_hwnds,
                     st.focused_edit,
@@ -4115,8 +4232,18 @@ unsafe extern "system" fn wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_DESTROY => {
+            // SAFETY: Ensures transient animation timers are killed before teardown.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_SIDEBAR_ANIM);
+                let _ = KillTimer(Some(hwnd), TIMER_TOGGLE_ANIM);
+            }
             if let Some(st) = window_state_mut(hwnd) {
                 st.tooltip.destroy();
+                if !st.title_icon.0.is_null() {
+                    // SAFETY: Frees our 20x20 title-bar icon loaded via `LoadImageW`.
+                    let _ = unsafe { DestroyIcon(st.title_icon) };
+                    st.title_icon = HICON::default();
+                }
                 if let Some(hotkeys) = st.hotkey_thread.take() {
                     hotkeys.shutdown();
                 }
@@ -4388,6 +4515,20 @@ pub fn run_app() -> Result<(), String> {
     );
     sidebar_statics.push(breadcrumb_hwnd.0 as isize);
 
+    // SAFETY: Loads embedded app icon (MAKEINTRESOURCEW(1)) at crisp 20x20 for title bar.
+    let title_icon = unsafe {
+        LoadImageW(
+            Some(hinstance),
+            PCWSTR(std::ptr::without_provenance::<u16>(1)),
+            IMAGE_ICON,
+            20,
+            20,
+            LR_DEFAULTSIZE,
+        )
+    }
+    .map(|h| HICON(h.0))
+    .unwrap_or_default();
+
     let btn_cap_min = make_owner_btn("\u{2014}", ID_BTN_CAPTION_MIN);
     let btn_cap_max = make_owner_btn("\u{25A1}", ID_BTN_CAPTION_MAX);
     let btn_cap_close = make_owner_btn("\u{00D7}", ID_BTN_CAPTION_CLOSE);
@@ -4497,7 +4638,7 @@ pub fn run_app() -> Result<(), String> {
     );
     sidebar_statics.push(guard_hotkey_label.0 as isize);
 
-    let theme_btn_hwnd = make_owner_btn("\u{2699} Settings \u{00B7} Dark", ID_BTN_THEME);
+    let theme_btn_hwnd = make_owner_btn("", ID_BTN_THEME);
 
     // 3. Workspace Toolbar Controls
     let status_hwnd = create_child(
@@ -4919,7 +5060,18 @@ pub fn run_app() -> Result<(), String> {
         tooltip,
         restore_cursor_checked: false,
         immediate_first_checked: false,
+        restore_knob_t: 0.0,
+        restore_knob_from: 0.0,
+        restore_anim_start: None,
+        immediate_knob_t: 0.0,
+        immediate_knob_from: 0.0,
+        immediate_anim_start: None,
         sidebar_open: true,
+        sidebar_cur_w: SIDEBAR_W,
+        sidebar_anim_from: SIDEBAR_W,
+        sidebar_anim_to: SIDEBAR_W,
+        sidebar_anim_start: None,
+        title_icon,
         font_regular,
         font_semibold,
         font_small,
