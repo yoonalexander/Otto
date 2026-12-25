@@ -20,6 +20,10 @@ use crate::input::key::{Key, KeyChord, Modifier};
 use crate::input::keyboard::KeyboardAction;
 use crate::input::sink::InputSink;
 use crate::logging::{ActivityLog, LogEntry};
+use crate::profiles::{
+    LoadOutcome, ProfileError, ProfileId, ProfileStore, StorageError, StorageLocation,
+    export_profile_json, import_profile_json, load_store, save_atomic,
+};
 use crate::scheduler::clock::Clock;
 
 /// Read-only snapshot handed to the UI layer for rendering.
@@ -148,6 +152,8 @@ pub enum AppError {
     InvalidActionIndex { index: usize },
     NoEnabledActions,
     Validation(String),
+    Storage(StorageError),
+    Profile(ProfileError),
     Control(ControlError),
     NoActiveRun,
 }
@@ -174,6 +180,8 @@ impl fmt::Display for AppError {
                 f.write_str("Enable at least one action before starting.")
             }
             AppError::Validation(msg) => f.write_str(msg),
+            AppError::Storage(err) => err.fmt(f),
+            AppError::Profile(err) => err.fmt(f),
             AppError::Control(err) => err.fmt(f),
             AppError::NoActiveRun => f.write_str("No automation run is currently active."),
         }
@@ -227,11 +235,15 @@ pub fn default_actions() -> Vec<EditableAction> {
     ]
 }
 
-/// Owns the engine handle, editable action list, hotkey bindings, and bounded activity log.
+/// Owns the engine handle, editable action list, profile store, optional disk storage,
+/// hotkey bindings, and bounded activity log.
 pub struct AppController {
     engine: Option<EngineHandle>,
     log: ActivityLog,
     actions: Vec<EditableAction>,
+    profiles: ProfileStore,
+    storage: Option<StorageLocation>,
+    persistence_read_only: bool,
     plan: IntervalPlan,
     hotkeys: Vec<HotkeyBinding>,
     active_run_gen: Option<u64>,
@@ -240,8 +252,8 @@ pub struct AppController {
 }
 
 impl AppController {
-    /// Constructs a controller with any `InputSink` and `Clock` (safe for tests with
-    /// `MockInput` + `FakeClock`/`MonotonicClock`).
+    /// Constructs an in-memory controller with any `InputSink` and `Clock` (safe for tests
+    /// with `MockInput` + `FakeClock`/`MonotonicClock`; never touches disk).
     pub fn new_with_sink(sink: Box<dyn InputSink + Send>, clock: Box<dyn Clock + Send>) -> Self {
         let mut log = ActivityLog::default();
         log.info("Otto initialized (idle).");
@@ -249,12 +261,114 @@ impl AppController {
             engine: Some(EngineHandle::spawn(sink, clock)),
             log,
             actions: default_actions(),
+            profiles: ProfileStore::default_store(),
+            storage: None,
+            persistence_read_only: false,
             plan: default_plan(),
             hotkeys: HotkeyBinding::default_bindings(),
             active_run_gen: None,
             emergency_stop_available: true,
             emergency_stop_reason: None,
         }
+    }
+
+    /// Attaches a resolved [`StorageLocation`] and loads existing configuration resiliently.
+    /// Never overwrites newer unsupported schema versions.
+    pub fn attach_storage(&mut self, location: StorageLocation) {
+        let mode_label = location.mode.label();
+        match load_store(&location) {
+            LoadOutcome::Loaded { store } => {
+                self.actions = store.active_profile().actions.clone();
+                self.profiles = store;
+                self.persistence_read_only = false;
+                self.log.info(format!(
+                    "Loaded configuration ({mode_label} mode) from '{}'.",
+                    location.config_path.display()
+                ));
+            }
+            LoadOutcome::DefaultLoaded { store, warning } => {
+                self.actions = store.active_profile().actions.clone();
+                self.profiles = store;
+                self.persistence_read_only = false;
+                if let Some(w) = warning {
+                    self.log.warn(w);
+                } else {
+                    self.log.info(format!(
+                        "No saved configuration found ({mode_label} mode); using defaults."
+                    ));
+                }
+            }
+            LoadOutcome::ReadOnlyUnsupportedVersion { warning, .. } => {
+                self.persistence_read_only = true;
+                self.log.error(warning);
+            }
+            LoadOutcome::RecoveredFromCorruption { store, warning, .. } => {
+                self.actions = store.active_profile().actions.clone();
+                self.profiles = store;
+                self.persistence_read_only = false;
+                self.log.warn(warning);
+            }
+        }
+        self.storage = Some(location);
+    }
+
+    pub fn is_persistence_read_only(&self) -> bool {
+        self.persistence_read_only
+    }
+
+    pub fn profiles(&self) -> &ProfileStore {
+        &self.profiles
+    }
+
+    fn persist_if_enabled(&mut self) {
+        self.profiles.active_profile_mut().actions = self.actions.clone();
+        if self.persistence_read_only {
+            return;
+        }
+        let Some(location) = self.storage.as_ref() else {
+            return;
+        };
+        if let Err(err) = save_atomic(location, &self.profiles) {
+            self.persistence_read_only = true;
+            self.log
+                .error(format!("Autosave disabled (read-only): {err}"));
+        }
+    }
+
+    /// Exports the active profile (including current in-memory actions) as JSON.
+    pub fn export_active_profile_json(&self) -> String {
+        let mut active = self.profiles.active_profile().clone();
+        active.actions = self.actions.clone();
+        export_profile_json(&active)
+    }
+
+    /// Strictly imports a profile JSON string while `Idle`. Never auto-starts automation.
+    pub fn import_profile_from_json(&mut self, json: &str) -> Result<ProfileId, AppError> {
+        self.ensure_idle()?;
+        let profile = import_profile_json(json).map_err(AppError::Storage)?;
+        let base_name = profile.name.trim();
+        let mut candidate = base_name.to_string();
+        let mut n = 2u32;
+        while self
+            .profiles
+            .profiles
+            .iter()
+            .any(|p| p.name.eq_ignore_ascii_case(&candidate))
+        {
+            if n == 2 {
+                candidate = format!("{base_name} (imported)");
+            } else {
+                candidate = format!("{base_name} (imported {n})");
+            }
+            n = n.saturating_add(1);
+        }
+        let id = self
+            .profiles
+            .create_profile(candidate.clone(), profile.actions)
+            .map_err(AppError::Profile)?;
+        self.log.info(format!("Imported profile '{candidate}'."));
+        self.persist_if_enabled();
+        Ok(id)
     }
 
     pub fn set_plan(&mut self, plan: IntervalPlan) {
@@ -292,6 +406,7 @@ impl AppController {
         self.actions.push(action);
         let idx = self.actions.len() - 1;
         self.log.info(format!("Added action {}.", action.chord));
+        self.persist_if_enabled();
         Ok(idx)
     }
 
@@ -303,6 +418,7 @@ impl AppController {
         let removed = self.actions.remove(index);
         self.log
             .info(format!("Removed action {} ({}).", index + 1, removed.chord));
+        self.persist_if_enabled();
         Ok(())
     }
 
@@ -315,6 +431,7 @@ impl AppController {
         let now_enabled = item.enabled;
         let label = if now_enabled { "enabled" } else { "disabled" };
         self.log.info(format!("Action {} {label}.", index + 1));
+        self.persist_if_enabled();
         Ok(now_enabled)
     }
 
@@ -331,6 +448,7 @@ impl AppController {
         };
         self.log
             .info(format!("Updated action {} ({}).", index + 1, action.chord));
+        self.persist_if_enabled();
         Ok(())
     }
 
@@ -846,5 +964,69 @@ mod tests {
         ctrl.stop();
         wait_phase(&mut ctrl, Phase::Idle);
         assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn attach_storage_persists_edits_and_protects_newer_schema() {
+        use crate::profiles::StorageMode;
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("otto_p65_app_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let loc = StorageLocation {
+            mode: StorageMode::Portable,
+            dir: dir.clone(),
+            config_path: dir.join("config.json"),
+        };
+
+        // First session: attach storage, add an action -> saved to disk.
+        let mut c1 =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        c1.attach_storage(loc.clone());
+        c1.add_action(EditableAction {
+            enabled: true,
+            chord: KeyChord::key(Key::Z),
+            interval: Duration::from_secs(12),
+            hold: Duration::ZERO,
+        })
+        .unwrap();
+        assert!(loc.config_path.exists());
+        let exported = c1.export_active_profile_json();
+        assert_eq!(c1.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+
+        // Second session: loads saved edits and import never auto-starts automation.
+        let mut c2 =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        c2.attach_storage(loc.clone());
+        assert_eq!(c2.actions().len(), 3);
+        let imported_id = c2.import_profile_from_json(&exported).unwrap();
+        assert_ne!(imported_id, ProfileId("default".to_string()));
+        assert_eq!(c2.snapshot().phase, Phase::Idle);
+        assert_eq!(c2.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+
+        // Third session: newer schema -> read-only, file untouched after edits.
+        let future_json =
+            r#"{"schema_version": 99, "active_profile_id": "default", "profiles": []}"#;
+        fs::write(&loc.config_path, future_json).unwrap();
+        let mut c3 =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        c3.attach_storage(loc.clone());
+        assert!(c3.is_persistence_read_only());
+        c3.add_action(EditableAction {
+            enabled: true,
+            chord: KeyChord::key(Key::X),
+            interval: Duration::from_secs(5),
+            hold: Duration::ZERO,
+        })
+        .unwrap();
+        assert_eq!(fs::read_to_string(&loc.config_path).unwrap(), future_json);
+        assert_eq!(c3.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -531,6 +531,15 @@ pub fn run_app() -> Result<(), String> {
 
     let mut controller =
         AppController::new_with_sink(Box::new(WinKeyboardSink::new()), Box::new(MonotonicClock));
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+    match crate::profiles::resolve_storage_location(&exe_dir, local_app_data.as_deref()) {
+        Ok(loc) => controller.attach_storage(loc),
+        Err(err) => controller.log_error(format!("Using in-memory settings: {err}")),
+    }
     let initial_snap = controller.snapshot();
 
     // Row 1: Profile + Mode combo boxes

@@ -16,6 +16,9 @@ use super::{CURRENT_SCHEMA_VERSION, Profile, ProfileError, ProfileId, ProfileSto
 const CONFIG_FILE_NAME: &str = "config.json";
 const TEMP_FILE_NAME: &str = "config.json.tmp";
 const BACKUP_FILE_NAME: &str = "config.json.bak";
+/// Maximum allowed JSON object/array nesting depth to guard against stack overflow on
+/// untrusted or malformed input.
+const MAX_JSON_DEPTH: usize = 32;
 
 /// Configuration storage mode decided solely by `portable.flag` next to `Otto.exe`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -559,9 +562,54 @@ fn get_array<'a>(
     }
 }
 
+/// Exports a single [`Profile`] as a schema-versioned JSON string compatible with
+/// [`import_profile_json`].
+pub fn export_profile_json(profile: &Profile) -> String {
+    let store = ProfileStore {
+        schema_version: CURRENT_SCHEMA_VERSION,
+        active_profile_id: profile.id.clone(),
+        profiles: vec![profile.clone()],
+        next_id_seq: 2,
+    };
+    serialize_store(&store)
+}
+
+/// Strictly parses and validates a single exported [`Profile`] JSON string.
+///
+/// Rejects malformed JSON, excessive nesting (`> MAX_JSON_DEPTH`), newer unsupported
+/// `schema_version`, empty profile lists, and invalid actions.
+pub fn import_profile_json(input: &str) -> Result<Profile, StorageError> {
+    let store = parse_store(input)?;
+    let profile = store.active_profile().clone();
+    Ok(profile)
+}
+
+/// Writes an exported profile JSON string to `path`.
+pub fn export_profile_to_path(path: &Path, profile: &Profile) -> Result<(), StorageError> {
+    let json = export_profile_json(profile);
+    let dir = path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    fs::write(path, json.as_bytes()).map_err(|e| StorageError::NotWritable {
+        dir,
+        mode: StorageMode::Portable,
+        detail: e.to_string(),
+    })
+}
+
+/// Reads and strictly validates an exported profile JSON file from `path`.
+pub fn import_profile_from_path(path: &Path) -> Result<Profile, StorageError> {
+    let content = fs::read_to_string(path).map_err(|e| StorageError::Corrupt {
+        detail: format!("could not read '{}': {e}", path.display()),
+    })?;
+    import_profile_json(&content)
+}
+
 struct JsonParser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> JsonParser<'a> {
@@ -569,6 +617,7 @@ impl<'a> JsonParser<'a> {
         Self {
             bytes: input.as_bytes(),
             pos: 0,
+            depth: 0,
         }
     }
 
@@ -634,11 +683,18 @@ impl<'a> JsonParser<'a> {
     }
 
     fn parse_object(&mut self) -> Result<JsonValue, StorageError> {
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return Err(StorageError::Corrupt {
+                detail: format!("JSON nesting depth exceeds maximum of {MAX_JSON_DEPTH}"),
+            });
+        }
         self.expect_byte(b'{')?;
         self.skip_ws();
         let mut entries = Vec::new();
         if self.peek() == Some(b'}') {
             self.pos += 1;
+            self.depth -= 1;
             return Ok(JsonValue::Object(entries));
         }
         loop {
@@ -651,7 +707,10 @@ impl<'a> JsonParser<'a> {
             self.skip_ws();
             match self.next() {
                 Some(b',') => continue,
-                Some(b'}') => return Ok(JsonValue::Object(entries)),
+                Some(b'}') => {
+                    self.depth -= 1;
+                    return Ok(JsonValue::Object(entries));
+                }
                 _ => {
                     return Err(StorageError::Corrupt {
                         detail: format!("expected ',' or '}}' at offset {}", self.pos),
@@ -662,11 +721,18 @@ impl<'a> JsonParser<'a> {
     }
 
     fn parse_array(&mut self) -> Result<JsonValue, StorageError> {
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return Err(StorageError::Corrupt {
+                detail: format!("JSON nesting depth exceeds maximum of {MAX_JSON_DEPTH}"),
+            });
+        }
         self.expect_byte(b'[')?;
         self.skip_ws();
         let mut items = Vec::new();
         if self.peek() == Some(b']') {
             self.pos += 1;
+            self.depth -= 1;
             return Ok(JsonValue::Array(items));
         }
         loop {
@@ -674,7 +740,10 @@ impl<'a> JsonParser<'a> {
             self.skip_ws();
             match self.next() {
                 Some(b',') => continue,
-                Some(b']') => return Ok(JsonValue::Array(items)),
+                Some(b']') => {
+                    self.depth -= 1;
+                    return Ok(JsonValue::Array(items));
+                }
                 _ => {
                     return Err(StorageError::Corrupt {
                         detail: format!("expected ',' or ']' at offset {}", self.pos),
@@ -912,6 +981,60 @@ mod tests {
             other => panic!("expected RecoveredFromCorruption, got {other:?}"),
         }
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deeply_nested_json_rejected_without_stack_overflow() {
+        let deep = format!("{}{}", "[".repeat(100), "]".repeat(100));
+        let err = parse_store(&deep).unwrap_err();
+        assert!(matches!(err, StorageError::Corrupt { .. }));
+        assert!(err.to_string().contains("depth"));
+    }
+
+    #[test]
+    fn export_and_import_profile_round_trip_and_rejections() {
+        let profile = Profile {
+            id: ProfileId("export-1".to_string()),
+            name: "Exported Profile".to_string(),
+            actions: vec![EditableAction {
+                enabled: false,
+                chord: KeyChord::new(&[Modifier::RightCtrl, Modifier::LeftAlt], Key::K).unwrap(),
+                interval: Duration::from_millis(1250),
+                hold: Duration::from_millis(75),
+            }],
+        };
+
+        let json = export_profile_json(&profile);
+        let imported = import_profile_json(&json).unwrap();
+        assert_eq!(imported.name, profile.name);
+        assert_eq!(imported.actions, profile.actions);
+
+        // Corrupt JSON rejected.
+        assert!(matches!(
+            import_profile_json("{bad"),
+            Err(StorageError::Corrupt { .. })
+        ));
+        // Newer schema rejected.
+        assert!(matches!(
+            import_profile_json(
+                r#"{"schema_version": 99, "active_profile_id": "x", "profiles": []}"#
+            ),
+            Err(StorageError::UnsupportedSchemaVersion { found: 99, .. })
+        ));
+        // Invalid zero-interval action rejected.
+        let bad_action = r#"{"schema_version":1,"active_profile_id":"x","profiles":[{"id":"x","name":"Bad","actions":[{"enabled":true,"key":"A","modifiers":[],"interval_ms":0,"hold_ms":0}]}]}"#;
+        assert!(matches!(
+            import_profile_json(bad_action),
+            Err(StorageError::InvalidStore(_))
+        ));
+
+        // File-based export/import round-trip in temp dir.
+        let dir = unique_temp_dir("export_import");
+        let path = dir.join("profile.json");
+        export_profile_to_path(&path, &profile).unwrap();
+        let from_file = import_profile_from_path(&path).unwrap();
+        assert_eq!(from_file.actions, profile.actions);
         let _ = fs::remove_dir_all(&dir);
     }
 }

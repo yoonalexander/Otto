@@ -12,7 +12,8 @@ use std::fmt;
 use crate::app::{EditableAction, default_actions};
 
 pub use storage::{
-    LoadOutcome, StorageError, StorageLocation, StorageMode, load_store, parse_store,
+    LoadOutcome, StorageError, StorageLocation, StorageMode, export_profile_json,
+    export_profile_to_path, import_profile_from_path, import_profile_json, load_store, parse_store,
     resolve_storage_location, save_atomic, serialize_store,
 };
 
