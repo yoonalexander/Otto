@@ -131,6 +131,7 @@ const ID_SCROLL_DIR_COMBO: usize = 1053;
 const ID_EDIT_SCROLL_AMOUNT: usize = 1054;
 const ID_EDIT_CLICKS: usize = 1055;
 const ID_EDIT_TYPE_TEXT: usize = 1056;
+const ID_BTN_TEST_ACTION: usize = 1057;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
@@ -1923,6 +1924,16 @@ unsafe extern "system" fn wnd_proc(
                             Err(err) => show_error(st, err.to_string()),
                         }
                     }
+                    ID_BTN_TEST_ACTION => {
+                        let Some(idx) = selected_list_index(st.list_hwnd) else {
+                            show_error(st, "Select an action to test.".to_string());
+                            return LRESULT(0);
+                        };
+                        match st.controller.test_action(idx) {
+                            Ok(_) => sync_ui(st),
+                            Err(err) => show_error(st, err.to_string()),
+                        }
+                    }
                     ID_BTN_RESTORE_HELP => {
                         let msg = wide(
                             "When enabled on a Fixed Pos mouse click, Otto moves the cursor back \
@@ -3344,7 +3355,7 @@ pub fn run_app() -> Result<(), String> {
         WINDOW_EX_STYLE(0),
         352,
         350,
-        46,
+        42,
         24,
         hwnd,
         ID_EDIT_HOLD,
@@ -3356,9 +3367,9 @@ pub fn run_app() -> Result<(), String> {
         "Add",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        408,
+        400,
         348,
-        50,
+        40,
         26,
         hwnd,
         ID_BTN_ADD,
@@ -3370,9 +3381,9 @@ pub fn run_app() -> Result<(), String> {
         "Update",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        462,
+        444,
         348,
-        56,
+        48,
         26,
         hwnd,
         ID_BTN_UPDATE,
@@ -3384,9 +3395,9 @@ pub fn run_app() -> Result<(), String> {
         "Remove",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        522,
+        496,
         348,
-        56,
+        52,
         26,
         hwnd,
         ID_BTN_REMOVE,
@@ -3398,12 +3409,26 @@ pub fn run_app() -> Result<(), String> {
         "On/Off",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        582,
+        552,
         348,
-        48,
+        46,
         26,
         hwnd,
         ID_BTN_TOGGLE_ACTION,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "Test",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        602,
+        348,
+        40,
+        26,
+        hwnd,
+        ID_BTN_TEST_ACTION,
         hinstance,
         font,
     );

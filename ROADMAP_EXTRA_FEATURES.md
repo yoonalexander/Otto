@@ -59,23 +59,24 @@ Complete the existing product before adding new features:
 
 ## 2. Important Missing Functionality Backlog
 
-| Feature | Description | Priority | Target |
+| Feature | Description | Priority | Status / Target |
 | --- | --- | --- | --- |
-| Execution limits | Stop automatically after `N` executions. | High | v0.2.0 |
-| Run duration limit | Stop automatically after a configured duration (e.g. 30 min, 2 hr). | High | v0.2.0 |
-| Start countdown | Delay before first execution so the user can switch to the target app. | High | v0.2.0 |
-| Configurable first execution | Execute immediately at `t = 0` or wait for the first interval `t = I`. | High | v0.2.0 |
-| Mouse scrolling | Vertical and horizontal scrolling by configurable wheel amounts. | High | v0.2.0 |
-| Double-click / multi-click | Native double-click / configurable click count and spacing. | High | v0.2.0 |
-| Mouse movement | Move cursor without clicking (optional duration, linear or smooth). | High | v0.2.0 |
-| Text typing (Unicode) | Enter predefined text via `KEYEVENTF_UNICODE` (no clipboard; **never logged**). | High | v0.2.0 |
-| Individual action testing | Execute a single selected action once without starting the full profile. | High | v0.2.0 |
+| Execution limits | Stop automatically after `N` executions. | High | **Implemented (B1)** |
+| Run duration limit | Stop automatically after a configured duration (e.g. 30 min, 2 hr). | High | **Implemented (B1)** |
+| Start countdown | Delay before first execution so the user can switch to the target app. | High | **Implemented (B1)** |
+| Configurable first execution | Execute immediately at `t = 0` or wait for the first interval `t = I`. | High | **Implemented (B1)** |
+| Mouse scrolling | Vertical and horizontal scrolling by configurable wheel amounts. | High | **Implemented (B2)** |
+| Double-click / multi-click | Native double-click / configurable click count and spacing. | High | **Implemented (B3)** |
+| Mouse movement | Move cursor without clicking (fixed or relative position). | High | **Implemented (B3)** |
+| Text typing (Unicode) | Enter predefined text via `KEYEVENTF_UNICODE` (no clipboard; **never logged**). | High | **Implemented (B4)** |
+| Multimedia keys | Volume Mute/Down/Up and Media Next/Prev/Play-Pause (`113` keys + `8` modifiers). | High | **Implemented (B5)** |
+| Individual action testing | Execute a single selected action once without starting the full profile. | High | **Implemented (B6)** |
 | Customizable global hotkeys | Rebind Start/Pause and Emergency Stop directly in Settings. | High | v0.3.0 |
 | Action duplication | Duplicate an existing action instead of recreating it. | High | v0.3.0 |
 | Action reordering | Move actions up/down (or drag-and-drop) without breaking dependencies. | High | v0.3.0 |
 | Profile duplication | Clone an existing profile into a new one. | Medium | v0.3.0 |
-| Profile renaming | UI control for existing `ProfileStore::rename_profile`. | Medium | v0.1.0 / v0.3.0 |
-| Single-instance protection | Prevent two Otto processes from colliding. | High | v0.1.0 |
+| Profile renaming | UI control for existing `ProfileStore::rename_profile`. | Medium | **Complete (FIX-5)** |
+| Single-instance protection | Prevent two Otto processes from colliding. | High | **Complete (FIX-10)** |
 
 ---
 

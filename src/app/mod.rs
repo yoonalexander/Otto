@@ -1757,6 +1757,76 @@ impl AppController {
         }
     }
 
+    /// Executes a single selected action once exclusively on the engine thread.
+    ///
+    /// Works even when the action is disabled in the list, enforces `Phase::Idle`,
+    /// checks Emergency Stop availability and keyboard hotkey conflicts, and never
+    /// logs typed text.
+    pub fn test_action(&mut self, index: usize) -> Result<u64, AppError> {
+        self.ensure_idle()?;
+        let Some(item) = self.actions.get(index) else {
+            return Err(AppError::InvalidActionIndex { index });
+        };
+        if !self.emergency_stop_available {
+            let detail = self
+                .emergency_stop_reason
+                .clone()
+                .unwrap_or_else(|| "Emergency Stop hotkey is not registered".to_string());
+            self.log.error(format!(
+                "Test blocked: Emergency Stop unavailable ({detail})."
+            ));
+            return Err(AppError::EmergencyStopUnavailable { detail });
+        }
+
+        let ia = match item.to_interval_action() {
+            Ok(a) => a,
+            Err(msg) => {
+                let err = AppError::Validation(msg);
+                self.log.error(err.to_string());
+                return Err(err);
+            }
+        };
+
+        if let ActionTarget::Keyboard(kb) = ia.target {
+            let mut conflicts = validate_hotkey_bindings(&self.hotkeys);
+            conflicts.extend(validate_actions_against_hotkeys(&[kb], &self.hotkeys));
+            if !conflicts.is_empty() {
+                for c in &conflicts {
+                    self.log.error(c.to_string());
+                }
+                return Err(AppError::HotkeyConflict(conflicts));
+            }
+        }
+
+        let step = SequenceStep {
+            action_index: 0,
+            delay_before: Duration::ZERO,
+            hold: item.hold,
+        };
+        let plan = SequencePlan::new(vec![step], SequenceRepeat::Once)
+            .map_err(|e| AppError::Validation(e.to_string()))?;
+        let run_plan = RunPlan::Sequence {
+            actions: vec![ia.target],
+            plan,
+        };
+
+        let Some(engine) = self.engine.as_ref() else {
+            return Err(AppError::NoActiveRun);
+        };
+        match engine.start_run(run_plan) {
+            Ok(run_gen) => {
+                self.active_run_gen = Some(run_gen);
+                self.log
+                    .info(format!("Testing action #{} once.", index + 1));
+                Ok(run_gen)
+            }
+            Err(err) => {
+                self.log.error(err.to_string());
+                Err(AppError::Control(err))
+            }
+        }
+    }
+
     pub fn pause(&mut self) -> Result<(), AppError> {
         let Some(run_gen) = self.active_run_gen else {
             return Err(AppError::NoActiveRun);
@@ -2869,5 +2939,75 @@ mod tests {
             parse_type_text_action_fields("", Duration::from_secs(1), ActionTrigger::Interval)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn test_action_runs_selected_action_once_and_returns_idle() {
+        use crate::input::event::InputEvent;
+        use crate::input::sink::{DispatchError, InputSink};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingSink {
+            batches: Arc<AtomicUsize>,
+        }
+
+        impl InputSink for CountingSink {
+            fn dispatch(&mut self, events: &[InputEvent]) -> Result<(), DispatchError> {
+                if !events.is_empty() {
+                    self.batches.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(())
+            }
+        }
+
+        let batches = Arc::new(AtomicUsize::new(0));
+        let mut ctrl = AppController::new_with_sink(
+            Box::new(CountingSink {
+                batches: Arc::clone(&batches),
+            }),
+            Box::new(MonotonicClock),
+        );
+
+        // Disable the first action and verify `test_action` still executes it once.
+        assert!(!ctrl.toggle_action_enabled(0).unwrap());
+        let g = ctrl.test_action(0).unwrap();
+        assert_eq!(g, 1);
+        wait_phase(&mut ctrl, Phase::Idle);
+        // One key press = 1 down + 1 up batch (or 2 single-event batches depending on engine).
+        let dispatched_after_test = batches.load(Ordering::SeqCst);
+        assert!(dispatched_after_test >= 1);
+        assert!(ctrl.log_text().contains("Testing action #1 once."));
+
+        // Invalid index is rejected.
+        let err = ctrl.test_action(99).unwrap_err();
+        assert!(matches!(err, AppError::InvalidActionIndex { index: 99 }));
+
+        // Refuses while Running.
+        assert!(ctrl.toggle_action_enabled(0).unwrap());
+        let _run_gen = ctrl.start().unwrap();
+        assert_eq!(ctrl.snapshot().phase, Phase::Running);
+        let err = ctrl.test_action(0).unwrap_err();
+        assert!(matches!(
+            err,
+            AppError::EditWhileRunning {
+                phase: Phase::Running
+            }
+        ));
+        ctrl.stop();
+        wait_phase(&mut ctrl, Phase::Idle);
+
+        // Hotkey conflict is rejected.
+        let idx = ctrl
+            .add_action(EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::F9),
+                Duration::from_secs(5),
+                Duration::ZERO,
+            ))
+            .unwrap();
+        let err = ctrl.test_action(idx).unwrap_err();
+        assert!(matches!(err, AppError::HotkeyConflict(_)));
+
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
     }
 }
