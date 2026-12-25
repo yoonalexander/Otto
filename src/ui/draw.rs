@@ -13,9 +13,10 @@ use windows::Win32::Graphics::Dwm::{
     DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DT_CENTER,
-    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject,
-    DrawTextW, EndPaint, FillRect, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT,
+    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC,
+    CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, HBITMAP, HBRUSH, HDC, HFONT,
+    HGDIOBJ, InvalidateRect, PAINTSTRUCT, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, ReleaseDC,
     SRCCOPY, ScreenToClient, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::Graphics::GdiPlus::{
@@ -31,11 +32,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, Tr
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, CallWindowProcW, CreateWindowExW, DI_NORMAL,
     DefWindowProcW, DestroyWindow, DrawIconEx, GWLP_USERDATA, GWLP_WNDPROC, GetClientRect,
-    GetParent, GetPropW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HICON, IsWindowVisible,
-    PostMessageW, RegisterClassExW, RemovePropW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOZORDER, SetPropW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_APP, WM_ERASEBKGND,
-    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WNDPROC, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetParent, GetPropW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HICON, IsIconic,
+    IsWindowVisible, LWA_ALPHA, PostMessageW, RegisterClassExW, RemovePropW, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetLayeredWindowAttributes, SetPropW,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_APP, WM_ERASEBKGND, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WNDPROC, WS_DISABLED, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -1445,6 +1447,228 @@ unsafe extern "system" fn tip_wnd_proc(
             if !ptr.is_null() {
                 // SAFETY: `ptr` came from `Box::into_raw` in `TooltipPopup::create`.
                 let _ = unsafe { Box::from_raw(ptr) };
+            }
+            LRESULT(0)
+        }
+        // SAFETY: Delegates unhandled messages to default Win32 procedure.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+// =============================================================================
+// Smooth Cross-Fade Snapshot Overlay (for Light <-> Dark Theme Switch)
+// =============================================================================
+
+const THEME_FADE_SECS: f32 = 0.18;
+
+struct FadeOverlayState {
+    bitmap: HBITMAP,
+    w: i32,
+    h: i32,
+}
+
+/// Captures a snapshot of the old theme into a click-through layered popup overlay,
+/// letting the real window switch themes cleanly underneath while fading `alpha: 255 -> 0`.
+pub struct ThemeFadeOverlay {
+    hwnd: HWND,
+    start: std::time::Instant,
+}
+
+impl ThemeFadeOverlay {
+    /// Captures `owner`'s current client pixels and displays an opaque click-through overlay
+    /// directly over it. Returns `None` gracefully if `owner` is hidden, minimized, or capture fails.
+    pub fn start_capture(owner: HWND) -> Option<Self> {
+        // SAFETY: Queries visibility and minimized state of `owner`.
+        if !unsafe { IsWindowVisible(owner) }.as_bool() || unsafe { IsIconic(owner) }.as_bool() {
+            return None;
+        }
+        let mut rect = RECT::default();
+        // SAFETY: Reads client bounds of `owner`.
+        if unsafe { GetClientRect(owner, &mut rect) }.is_err() {
+            return None;
+        }
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let mut origin = POINT { x: 0, y: 0 };
+        // SAFETY: Converts `(0, 0)` client origin to screen coordinates.
+        if !unsafe { ClientToScreen(owner, &mut origin) }.as_bool() {
+            return None;
+        }
+
+        // Capture old-theme pixels from `owner`'s client DC into an offscreen bitmap.
+        // SAFETY: Pairs `GetDC` with `ReleaseDC`, restores `old_bmp`, and deletes temporary `mem_dc`.
+        let bitmap = unsafe {
+            let src_dc = GetDC(Some(owner));
+            if src_dc.0.is_null() {
+                return None;
+            }
+            let mem_dc = CreateCompatibleDC(Some(src_dc));
+            if mem_dc.0.is_null() {
+                let _ = ReleaseDC(Some(owner), src_dc);
+                return None;
+            }
+            let bmp = CreateCompatibleBitmap(src_dc, w, h);
+            if bmp.0.is_null() {
+                let _ = DeleteDC(mem_dc);
+                let _ = ReleaseDC(Some(owner), src_dc);
+                return None;
+            }
+            let old_bmp = SelectObject(mem_dc, HGDIOBJ(bmp.0));
+            let ok = BitBlt(mem_dc, 0, 0, w, h, Some(src_dc), 0, 0, SRCCOPY).is_ok();
+            let _ = SelectObject(mem_dc, old_bmp);
+            let _ = DeleteDC(mem_dc);
+            let _ = ReleaseDC(Some(owner), src_dc);
+            if !ok {
+                let _ = DeleteObject(HGDIOBJ(bmp.0));
+                return None;
+            }
+            bmp
+        };
+
+        // SAFETY: Queries module handle for overlay window class registration.
+        let Ok(hmodule) = (unsafe { GetModuleHandleW(None) }) else {
+            // SAFETY: Frees captured bitmap on early exit.
+            let _ = unsafe { DeleteObject(HGDIOBJ(bitmap.0)) };
+            return None;
+        };
+        let hinstance = HINSTANCE(hmodule.0);
+        let cls: Vec<u16> = "OttoThemeFadeOverlay"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(fade_overlay_proc),
+            hInstance: hinstance,
+            hbrBackground: HBRUSH::default(),
+            lpszClassName: PCWSTR(cls.as_ptr()),
+            ..Default::default()
+        };
+        // SAFETY: Registers overlay window class (harmless if already registered).
+        let _ = unsafe { RegisterClassExW(&wc) };
+
+        let empty: [u16; 1] = [0];
+        // SAFETY: Creates click-through layered popup positioned directly over `owner`.
+        let Ok(hwnd) = (unsafe {
+            CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                PCWSTR(cls.as_ptr()),
+                PCWSTR(empty.as_ptr()),
+                WS_POPUP | WS_DISABLED,
+                origin.x,
+                origin.y,
+                w,
+                h,
+                Some(owner),
+                None,
+                Some(hinstance),
+                None,
+            )
+        }) else {
+            // SAFETY: Frees captured bitmap on creation failure.
+            let _ = unsafe { DeleteObject(HGDIOBJ(bitmap.0)) };
+            return None;
+        };
+
+        let corner = DWMWCP_ROUND;
+        // SAFETY: Matches Win11 rounded outer corners on the fade overlay.
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const corner).cast(),
+                std::mem::size_of_val(&corner) as u32,
+            )
+        };
+
+        let state = Box::new(FadeOverlayState { bitmap, w, h });
+        // SAFETY: Transfers owned `Box<FadeOverlayState>` to `GWLP_USERDATA` (freed in `WM_NCDESTROY`),
+        // sets initial opaque alpha 255, and paints immediately before the real theme switches underneath.
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
+        }
+
+        Some(Self {
+            hwnd,
+            start: std::time::Instant::now(),
+        })
+    }
+
+    /// Advances the ease-out cross-fade (`255 -> 0`). Returns `false` when complete and destroyed.
+    pub fn tick(&mut self) -> bool {
+        if self.hwnd.0.is_null() {
+            return false;
+        }
+        let t = (self.start.elapsed().as_secs_f32() / THEME_FADE_SECS).min(1.0);
+        if t >= 1.0 {
+            self.cancel();
+            return false;
+        }
+        let ease = 1.0 - (1.0 - t).powi(3);
+        let alpha = ((1.0 - ease) * 255.0).round().clamp(0.0, 255.0) as u8;
+        // SAFETY: Updates layered window alpha smoothly.
+        let _ = unsafe { SetLayeredWindowAttributes(self.hwnd, COLORREF(0), alpha, LWA_ALPHA) };
+        true
+    }
+
+    /// Immediately destroys the overlay and frees its captured snapshot bitmap.
+    pub fn cancel(&mut self) {
+        if !self.hwnd.0.is_null() {
+            // SAFETY: Destroys overlay window; `WM_NCDESTROY` frees `FadeOverlayState` + `HBITMAP`.
+            let _ = unsafe { DestroyWindow(self.hwnd) };
+            self.hwnd = HWND::default();
+        }
+    }
+}
+
+unsafe extern "system" fn fade_overlay_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            // SAFETY: Pairs `BeginPaint` with `EndPaint` and blits captured old-theme bitmap.
+            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+            let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const FadeOverlayState;
+            if let Some(st) = unsafe { ptr.as_ref() }
+                && !st.bitmap.0.is_null()
+            {
+                // SAFETY: Selects captured `HBITMAP` into temporary DC, blits, restores, and deletes DC.
+                unsafe {
+                    let mem_dc = CreateCompatibleDC(Some(hdc));
+                    if !mem_dc.0.is_null() {
+                        let old_bmp = SelectObject(mem_dc, HGDIOBJ(st.bitmap.0));
+                        let _ = BitBlt(hdc, 0, 0, st.w, st.h, Some(mem_dc), 0, 0, SRCCOPY);
+                        let _ = SelectObject(mem_dc, old_bmp);
+                        let _ = DeleteDC(mem_dc);
+                    }
+                }
+            }
+            // SAFETY: Completes paint cycle.
+            let _ = unsafe { EndPaint(hwnd, &ps) };
+            LRESULT(0)
+        }
+        WM_NCDESTROY => {
+            // SAFETY: Reclaims owned `Box<FadeOverlayState>` and deletes its captured `HBITMAP`.
+            let ptr = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *mut FadeOverlayState;
+            if !ptr.is_null() {
+                // SAFETY: `ptr` came from `Box::into_raw` in `ThemeFadeOverlay::start_capture`.
+                let boxed = unsafe { Box::from_raw(ptr) };
+                if !boxed.bitmap.0.is_null() {
+                    // SAFETY: Frees captured offscreen bitmap cleanly (zero GDI leaks).
+                    let _ = unsafe { DeleteObject(HGDIOBJ(boxed.bitmap.0)) };
+                }
             }
             LRESULT(0)
         }

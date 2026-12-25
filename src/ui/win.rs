@@ -35,22 +35,22 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, EndDeferWindowPos, GWLP_USERDATA,
     GetClientRect, GetDlgItem, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HDWP,
     HICON, HMENU, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT,
-    HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_CROSS, IDI_APPLICATION, IMAGE_ICON, IsZoomed,
-    KillTimer, LR_DEFAULTSIZE, LWA_ALPHA, LoadCursorW, LoadIconW, LoadImageW, MB_ICONINFORMATION,
-    MB_OK, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, MessageBoxW, NCCALCSIZE_PARAMS,
-    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes,
-    SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_TOPALIGN,
-    TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DRAWITEM, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SETREDRAW, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER,
-    WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
-    WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL,
-    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_CROSS, IDI_APPLICATION, IMAGE_ICON,
+    IsWindowVisible, IsZoomed, KillTimer, LR_DEFAULTSIZE, LWA_ALPHA, LoadCursorW, LoadIconW,
+    LoadImageW, MB_ICONINFORMATION, MB_OK, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, MessageBoxW,
+    NCCALCSIZE_PARAMS, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+    TPM_LEFTALIGN, TPM_TOPALIGN, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DRAWITEM, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOVE, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT,
+    WM_SETREDRAW, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN,
+    WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED,
+    WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
+    WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::PCWSTR;
 
@@ -85,10 +85,10 @@ use super::capture::{CaptureResult, evaluate_capture_key};
 use super::draw::{
     ACTIVITY_HDR_H, ButtonVariant, CAPTION_BTN_GAP, CAPTION_BTN_H, CAPTION_BTN_W, DrawItemStruct,
     GdiPlusGuard, ODT_BUTTON, ODT_STATIC, PANE_HDR_H, SIDEBAR_W, SS_OWNERDRAW, TITLEBAR_H,
-    TITLEBAR_RIGHT_CLUSTER_W, TooltipPopup, WM_TOOLTIP_HOVER, WM_TOOLTIP_LEAVE, WorkspaceMetrics,
-    apply_dwm_dark_mode, draw_dropdown_field, draw_owner_button, draw_status_indicator,
-    draw_theme_icon_button, draw_toggle_switch, install_button_hover, install_no_erase,
-    is_button_hovered, paint_workspace_chrome,
+    TITLEBAR_RIGHT_CLUSTER_W, ThemeFadeOverlay, TooltipPopup, WM_TOOLTIP_HOVER, WM_TOOLTIP_LEAVE,
+    WorkspaceMetrics, apply_dwm_dark_mode, draw_dropdown_field, draw_owner_button,
+    draw_status_indicator, draw_theme_icon_button, draw_toggle_switch, install_button_hover,
+    install_no_erase, is_button_hovered, paint_workspace_chrome,
 };
 use super::dropdown::{DropdownRegistry, WM_DROPDOWN_CLOSED, WM_DROPDOWN_PICK};
 use super::instance::{InstanceError, SingleInstanceGuard};
@@ -218,6 +218,7 @@ const SIZE_MINIMIZED: usize = 1;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const TIMER_SIDEBAR_ANIM: usize = 1;
 const TIMER_TOGGLE_ANIM: usize = 2;
+const TIMER_THEME_FADE: usize = 3;
 const SIDEBAR_ANIM_SECS: f32 = 0.14;
 const TOGGLE_ANIM_SECS: f32 = 0.11;
 
@@ -335,6 +336,7 @@ struct AppWindowState {
     focused_edit: Option<HWND>,
     dropdowns: DropdownRegistry,
     tooltip: TooltipPopup,
+    theme_fade: Option<ThemeFadeOverlay>,
     restore_cursor_checked: bool,
     immediate_first_checked: bool,
     restore_knob_t: f32,
@@ -2880,9 +2882,12 @@ fn open_picker_overlay(owner: HWND) {
 }
 
 fn apply_theme(st: &mut AppWindowState, hwnd: HWND) {
-    // SAFETY: Freezes intermediate window painting while brushes, DWM chrome, and child
-    // themes are swapped so DWM never captures a half-updated frame.
-    let _ = unsafe { SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(0)), Some(LPARAM(0))) };
+    // SAFETY: Queries visibility — NEVER send `WM_SETREDRAW` while hidden (it clears `WS_VISIBLE`).
+    let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+    if visible {
+        // SAFETY: Freezes intermediate window painting while brushes & themes swap.
+        let _ = unsafe { SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(0)), Some(LPARAM(0))) };
+    }
 
     let palette = st.theme.palette();
     for brush in [
@@ -2924,15 +2929,17 @@ fn apply_theme(st: &mut AppWindowState, hwnd: HWND) {
     );
     set_log_theme(st.log_hwnd, palette, st.font_mono);
 
-    // SAFETY: Re-enables painting and issues one atomic full repaint across all children.
-    unsafe {
-        let _ = SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(1)), Some(LPARAM(0)));
-        let _ = RedrawWindow(
-            Some(hwnd),
-            None,
-            None,
-            RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
-        );
+    if visible {
+        // SAFETY: Re-enables painting and issues one atomic full repaint across all children.
+        unsafe {
+            let _ = SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(1)), Some(LPARAM(0)));
+            let _ = RedrawWindow(
+                Some(hwnd),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
+            );
+        }
     }
 }
 
@@ -3031,8 +3038,13 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
         st.log_visible,
     );
 
-    // SAFETY: Freezes intermediate child repaints during the `DeferWindowPos` batch.
-    let _ = unsafe { SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(0)), Some(LPARAM(0))) };
+    // SAFETY: Queries visibility — NEVER send `WM_SETREDRAW` before `ShowWindow(hwnd, SW_SHOW)`
+    // because `WM_SETREDRAW(0)` clears `WS_VISIBLE` and leaves uninitialized desktop pixels!
+    let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+    if visible {
+        // SAFETY: Freezes intermediate child repaints during the `DeferWindowPos` batch.
+        let _ = unsafe { SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(0)), Some(LPARAM(0))) };
+    }
 
     let show_sb_children = m.sidebar_w >= SIDEBAR_W - 24;
     let sb_show = if show_sb_children {
@@ -3060,8 +3072,10 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
 
     // SAFETY: Begins atomic multi-child reposition batch (committed by `EndDeferWindowPos`).
     let Ok(mut hdwp) = (unsafe { BeginDeferWindowPos(96) }) else {
-        // SAFETY: Always re-enables redraw before early return.
-        let _ = unsafe { SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(1)), Some(LPARAM(0))) };
+        if visible {
+            // SAFETY: Always re-enables redraw before early return.
+            let _ = unsafe { SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(1)), Some(LPARAM(0))) };
+        }
         return;
     };
 
@@ -3434,8 +3448,8 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
         16,
     );
 
-    // SAFETY: Atomically commits all repositioned child windows, unfreezes redraw,
-    // and issues one clean repaint without `RDW_ERASE` (eliminates 1ms erase flash).
+    // SAFETY: Atomically commits all repositioned child windows; only unfreezes & repaints
+    // when `hwnd` is already visible.
     unsafe {
         let _ = EndDeferWindowPos(hdwp);
         let _ = ShowWindow(
@@ -3446,13 +3460,15 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
                 SW_HIDE
             },
         );
-        let _ = SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(1)), Some(LPARAM(0)));
-        let _ = RedrawWindow(
-            Some(hwnd),
-            None,
-            None,
-            RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
-        );
+        if visible {
+            let _ = SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(1)), Some(LPARAM(0)));
+            let _ = RedrawWindow(
+                Some(hwnd),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+            );
+        }
     }
 }
 
@@ -3674,8 +3690,20 @@ unsafe extern "system" fn wnd_proc(
                         }
                     }
                     ID_BTN_THEME => {
+                        st.tooltip.hide();
+                        if let Some(mut prev) = st.theme_fade.take() {
+                            prev.cancel();
+                            // SAFETY: Kills any in-progress fade timer before restarting.
+                            let _ = unsafe { KillTimer(Some(hwnd), TIMER_THEME_FADE) };
+                        }
+                        let fade = ThemeFadeOverlay::start_capture(hwnd);
                         st.theme = st.theme.toggle();
                         apply_theme(st, hwnd);
+                        if let Some(overlay) = fade {
+                            st.theme_fade = Some(overlay);
+                            // SAFETY: Starts short 180ms cross-fade timer (10ms tick, killed on completion).
+                            let _ = unsafe { SetTimer(Some(hwnd), TIMER_THEME_FADE, 10, None) };
+                        }
                     }
                     ID_BTN_ADD => match parse_editor(st) {
                         Ok(action) => {
@@ -4153,6 +4181,14 @@ unsafe extern "system" fn wnd_proc(
                             let _ = unsafe { KillTimer(Some(hwnd), TIMER_TOGGLE_ANIM) };
                         }
                     }
+                    TIMER_THEME_FADE => {
+                        let still_running = st.theme_fade.as_mut().is_some_and(|f| f.tick());
+                        if !still_running {
+                            st.theme_fade = None;
+                            // SAFETY: Kills transient theme fade timer immediately (zero idle CPU).
+                            let _ = unsafe { KillTimer(Some(hwnd), TIMER_THEME_FADE) };
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -4167,7 +4203,24 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
+        WM_MOVE => {
+            if let Some(st) = window_state_mut(hwnd)
+                && let Some(mut fade) = st.theme_fade.take()
+            {
+                fade.cancel();
+                // SAFETY: Kills fade timer if window is dragged mid-transition.
+                let _ = unsafe { KillTimer(Some(hwnd), TIMER_THEME_FADE) };
+            }
+            LRESULT(0)
+        }
         WM_SIZE => {
+            if let Some(st) = window_state_mut(hwnd)
+                && let Some(mut fade) = st.theme_fade.take()
+            {
+                fade.cancel();
+                // SAFETY: Kills fade timer if window is resized/minimized mid-transition.
+                let _ = unsafe { KillTimer(Some(hwnd), TIMER_THEME_FADE) };
+            }
             if wparam.0 == SIZE_MINIMIZED {
                 // SAFETY: Minimizing hides the window to the system tray.
                 let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
@@ -4369,8 +4422,12 @@ unsafe extern "system" fn wnd_proc(
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_SIDEBAR_ANIM);
                 let _ = KillTimer(Some(hwnd), TIMER_TOGGLE_ANIM);
+                let _ = KillTimer(Some(hwnd), TIMER_THEME_FADE);
             }
             if let Some(st) = window_state_mut(hwnd) {
+                if let Some(mut fade) = st.theme_fade.take() {
+                    fade.cancel();
+                }
                 st.tooltip.destroy();
                 if !st.title_icon.0.is_null() {
                     // SAFETY: Frees our 20x20 title-bar icon loaded via `LoadImageW`.
@@ -5191,6 +5248,7 @@ pub fn run_app() -> Result<(), String> {
         focused_edit: None,
         dropdowns,
         tooltip,
+        theme_fade: None,
         restore_cursor_checked: false,
         immediate_first_checked: false,
         restore_knob_t: 0.0,
@@ -5239,8 +5297,17 @@ pub fn run_app() -> Result<(), String> {
         );
     }
 
-    // SAFETY: Shows and paints the initial flat workspace window.
-    let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
+    // SAFETY: Shows the main window and forces a complete atomic initial paint of the
+    // main chrome and every child control so zero uninitialized desktop pixels ever bleed through.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = RedrawWindow(
+            Some(hwnd),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        );
+    }
 
     let mut msg = MSG::default();
     loop {
