@@ -9,27 +9,32 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, DEFAULT_GUI_FONT, GetStockObject, HBRUSH};
+use windows::Win32::Graphics::Gdi::{
+    CreateSolidBrush, DEFAULT_GUI_FONT, DeleteObject, FillRect, GetStockObject, HBRUSH, HDC,
+    HGDIOBJ, InvalidateRect, SetBkColor, SetTextColor,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL,
-    CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, GetMessageW,
-    GetWindowLongPtrW, GetWindowTextW, HMENU, IDC_ARROW, IDC_CROSS, IDI_APPLICATION, LB_ADDSTRING,
-    LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE, LWA_ALPHA, LoadCursorW, LoadIconW,
-    MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
-    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_SYSKEYDOWN,
-    WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_LAYERED,
-    WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
-    WS_VSCROLL, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT,
+    CB_SETCURSEL, CBN_SELCHANGE, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
+    DefWindowProcW, DestroyWindow, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY,
+    GWLP_USERDATA, GetClientRect, GetMessageW, GetWindowLongPtrW, GetWindowTextW, HMENU, IDC_ARROW,
+    IDC_CROSS, IDI_APPLICATION, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL,
+    LBN_SELCHANGE, LWA_ALPHA, LoadCursorW, LoadIconW, MSG, PBT_APMRESUMEAUTOMATIC,
+    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SIZE,
+    WM_SYSKEYDOWN, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD,
+    WS_EX_LAYERED, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::PCWSTR;
 
@@ -50,7 +55,7 @@ use crate::tray::{
 };
 
 use super::capture::{CaptureResult, evaluate_capture_key};
-use super::model::{SAMPLE_MODES, SAMPLE_PROFILES};
+use super::model::{SAMPLE_MODES, ThemeMode};
 
 /// Posted by the hotkey forwarder thread when a registered global hotkey fires.
 /// Distinct from `crate::tray::WM_TRAY_ICON` (`WM_APP + 1`).
@@ -78,6 +83,11 @@ const ID_BTN_REMOVE: usize = 1019;
 const ID_BTN_TOGGLE_ACTION: usize = 1020;
 const ID_BTN_CAPTURE: usize = 1021;
 const ID_BTN_PICK_POS: usize = 1022;
+const ID_BTN_NEW_PROF: usize = 1023;
+const ID_BTN_DEL_PROF: usize = 1024;
+const ID_BTN_EXPORT: usize = 1025;
+const ID_BTN_IMPORT: usize = 1026;
+const ID_BTN_THEME: usize = 1027;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
@@ -88,6 +98,7 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct AppWindowState {
     controller: AppController,
+    profile_cb: HWND,
     list_hwnd: HWND,
     key_combo: HWND,
     chk_ctrl: HWND,
@@ -99,11 +110,16 @@ struct AppWindowState {
     status_hwnd: HWND,
     log_hwnd: HWND,
     toggle_log_hwnd: HWND,
+    theme_btn_hwnd: HWND,
     log_visible: bool,
     allow_exit: bool,
     last_actions: Vec<String>,
+    last_profiles: Vec<String>,
     last_phase: Option<Phase>,
     last_picked_target: Option<MonitorTarget>,
+    theme: ThemeMode,
+    bg_brush: HBRUSH,
+    ctrl_bg_brush: HBRUSH,
     tray: Option<TrayIcon>,
     hotkey_thread: Option<HotkeyThreadHandle>,
 }
@@ -222,6 +238,55 @@ fn show_error(st: &mut AppWindowState, msg: String) {
 }
 
 fn sync_ui(state: &mut AppWindowState) {
+    let profile_names: Vec<String> = state
+        .controller
+        .profiles()
+        .profiles
+        .iter()
+        .map(|p| p.name.clone())
+        .collect();
+    if state.last_profiles != profile_names {
+        // SAFETY: `state.profile_cb` is a valid COMBOBOX control.
+        let _ = unsafe {
+            SendMessageW(
+                state.profile_cb,
+                CB_RESETCONTENT,
+                Some(WPARAM(0)),
+                Some(LPARAM(0)),
+            )
+        };
+        for name in &profile_names {
+            let s = wide(name);
+            // SAFETY: `state.profile_cb` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
+            let _ = unsafe {
+                SendMessageW(
+                    state.profile_cb,
+                    CB_ADDSTRING,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(s.as_ptr() as isize)),
+                )
+            };
+        }
+        state.last_profiles = profile_names;
+    }
+    if let Some(active_pos) = state
+        .controller
+        .profiles()
+        .profiles
+        .iter()
+        .position(|p| p.id == state.controller.profiles().active_profile_id)
+    {
+        // SAFETY: Selects the active profile index in the live COMBOBOX.
+        let _ = unsafe {
+            SendMessageW(
+                state.profile_cb,
+                CB_SETCURSEL,
+                Some(WPARAM(active_pos)),
+                Some(LPARAM(0)),
+            )
+        };
+    }
+
     let snap = state.controller.snapshot();
     if state.last_actions != snap.actions {
         let prev_sel = selected_list_index(state.list_hwnd);
@@ -408,7 +473,7 @@ fn open_capture_window(owner: HWND) {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         lpfnWndProc: Some(capture_wnd_proc),
         hInstance: hinstance,
-        hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as *mut _),
+        hbrBackground: HBRUSH((windows::Win32::Graphics::Gdi::COLOR_BTNFACE.0 + 1) as *mut _),
         lpszClassName: PCWSTR(class_name.as_ptr()),
         ..Default::default()
     };
@@ -538,7 +603,7 @@ fn open_picker_overlay(owner: HWND) {
         lpfnWndProc: Some(picker_wnd_proc),
         hInstance: hinstance,
         hCursor: cursor,
-        hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as *mut _),
+        hbrBackground: HBRUSH((windows::Win32::Graphics::Gdi::COLOR_BTNFACE.0 + 1) as *mut _),
         lpszClassName: PCWSTR(class_name.as_ptr()),
         ..Default::default()
     };
@@ -575,6 +640,27 @@ fn open_picker_overlay(owner: HWND) {
     let _ = unsafe { SetFocus(Some(overlay)) };
 }
 
+fn apply_theme(st: &mut AppWindowState, hwnd: HWND) {
+    let palette = st.theme.palette();
+    if !st.bg_brush.0.is_null() {
+        // SAFETY: Deletes our previously created solid background brush.
+        let _ = unsafe { DeleteObject(HGDIOBJ(st.bg_brush.0)) };
+    }
+    if !st.ctrl_bg_brush.0.is_null() {
+        // SAFETY: Deletes our previously created control background brush.
+        let _ = unsafe { DeleteObject(HGDIOBJ(st.ctrl_bg_brush.0)) };
+    }
+    // SAFETY: Creates new solid brushes for the active theme palette.
+    st.bg_brush = unsafe { CreateSolidBrush(COLORREF(palette.bg_rgb)) };
+    // SAFETY: Creates new solid control background brush.
+    st.ctrl_bg_brush = unsafe { CreateSolidBrush(COLORREF(palette.control_bg_rgb)) };
+    let label = wide(st.theme.label());
+    // SAFETY: Updates the theme toggle button label.
+    let _ = unsafe { SetWindowTextW(st.theme_btn_hwnd, PCWSTR(label.as_ptr())) };
+    // SAFETY: Requests repaint of the main window and child controls.
+    let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -587,6 +673,64 @@ unsafe extern "system" fn wnd_proc(
             let notify = ((wparam.0 >> 16) & 0xFFFF) as u32;
             if let Some(st) = window_state_mut(hwnd) {
                 match cmd {
+                    ID_PROFILE_COMBO if notify == CBN_SELCHANGE => {
+                        // SAFETY: Reads selected index from live profile COMBOBOX.
+                        let sel = unsafe {
+                            SendMessageW(
+                                st.profile_cb,
+                                CB_GETCURSEL,
+                                Some(WPARAM(0)),
+                                Some(LPARAM(0)),
+                            )
+                        }
+                        .0;
+                        if sel >= 0
+                            && let Some(prof) = st.controller.profiles().profiles.get(sel as usize)
+                        {
+                            let id = prof.id.clone();
+                            if let Err(err) = st.controller.select_profile(&id) {
+                                show_error(st, err.to_string());
+                            } else {
+                                sync_ui(st);
+                            }
+                        }
+                    }
+                    ID_BTN_NEW_PROF => {
+                        let next_n = st.controller.profiles().profiles.len() + 1;
+                        let name = format!("Profile {next_n}");
+                        if let Err(err) = st.controller.create_profile(&name) {
+                            show_error(st, err.to_string());
+                        } else {
+                            sync_ui(st);
+                        }
+                    }
+                    ID_BTN_DEL_PROF => {
+                        if let Err(err) = st.controller.delete_active_profile() {
+                            show_error(st, err.to_string());
+                        } else {
+                            sync_ui(st);
+                        }
+                    }
+                    ID_BTN_EXPORT => {
+                        let path = st.controller.default_export_path();
+                        if let Err(err) = st.controller.export_active_profile_to_path(&path) {
+                            show_error(st, err.to_string());
+                        } else {
+                            sync_ui(st);
+                        }
+                    }
+                    ID_BTN_IMPORT => {
+                        let path = st.controller.default_export_path();
+                        if let Err(err) = st.controller.import_profile_from_file(&path) {
+                            show_error(st, err.to_string());
+                        } else {
+                            sync_ui(st);
+                        }
+                    }
+                    ID_BTN_THEME => {
+                        st.theme = st.theme.toggle();
+                        apply_theme(st, hwnd);
+                    }
                     ID_ACTION_LIST if notify == LBN_SELCHANGE => {
                         if let Some(idx) = selected_list_index(st.list_hwnd) {
                             load_action_into_editor(st, idx);
@@ -784,6 +928,45 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
+        WM_ERASEBKGND => {
+            if let Some(st) = window_state_mut(hwnd) {
+                let hdc = HDC(wparam.0 as *mut _);
+                let mut rect = RECT::default();
+                // SAFETY: `hwnd` is valid and `rect` is a writable stack `RECT`.
+                let _ = unsafe { GetClientRect(hwnd, &mut rect) };
+                // SAFETY: Fills client area with our live theme background brush.
+                let _ = unsafe { FillRect(hdc, &rect, st.bg_brush) };
+                return LRESULT(1);
+            }
+            // SAFETY: Delegates to default handler if state is unavailable.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_CTLCOLORSTATIC => {
+            if let Some(st) = window_state_mut(hwnd) {
+                let hdc = HDC(wparam.0 as *mut _);
+                let pal = st.theme.palette();
+                // SAFETY: Sets text and background colors on the provided child DC.
+                unsafe { SetTextColor(hdc, COLORREF(pal.fg_rgb)) };
+                // SAFETY: Sets background color matching main window background.
+                unsafe { SetBkColor(hdc, COLORREF(pal.bg_rgb)) };
+                return LRESULT(st.bg_brush.0 as isize);
+            }
+            // SAFETY: Delegates to default handler if state is unavailable.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+            if let Some(st) = window_state_mut(hwnd) {
+                let hdc = HDC(wparam.0 as *mut _);
+                let pal = st.theme.palette();
+                // SAFETY: Sets text and background colors on the provided child DC.
+                unsafe { SetTextColor(hdc, COLORREF(pal.fg_rgb)) };
+                // SAFETY: Sets background color matching control background.
+                unsafe { SetBkColor(hdc, COLORREF(pal.control_bg_rgb)) };
+                return LRESULT(st.ctrl_bg_brush.0 as isize);
+            }
+            // SAFETY: Delegates to default handler if state is unavailable.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_DESTROY => {
             if let Some(st) = window_state_mut(hwnd) {
                 if let Some(hotkeys) = st.hotkey_thread.take() {
@@ -792,6 +975,16 @@ unsafe extern "system" fn wnd_proc(
                 let _ = st.controller.shutdown(SHUTDOWN_TIMEOUT);
                 if let Some(mut tray) = st.tray.take() {
                     tray.remove();
+                }
+                if !st.bg_brush.0.is_null() {
+                    // SAFETY: Frees our theme background brush on shutdown.
+                    let _ = unsafe { DeleteObject(HGDIOBJ(st.bg_brush.0)) };
+                    st.bg_brush = HBRUSH::default();
+                }
+                if !st.ctrl_bg_brush.0.is_null() {
+                    // SAFETY: Frees our theme control brush on shutdown.
+                    let _ = unsafe { DeleteObject(HGDIOBJ(st.ctrl_bg_brush.0)) };
+                    st.ctrl_bg_brush = HBRUSH::default();
                 }
             }
             // SAFETY: Terminates the thread's `GetMessageW` loop cleanly.
@@ -825,7 +1018,7 @@ pub fn run_app() -> Result<(), String> {
         hInstance: hinstance,
         hIcon: icon,
         hCursor: cursor,
-        hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as *mut _),
+        hbrBackground: HBRUSH((windows::Win32::Graphics::Gdi::COLOR_BTNFACE.0 + 1) as *mut _),
         lpszClassName: PCWSTR(class_name.as_ptr()),
         ..Default::default()
     };
@@ -869,7 +1062,7 @@ pub fn run_app() -> Result<(), String> {
     }
     let initial_snap = controller.snapshot();
 
-    // Row 1: Profile + Mode combo boxes
+    // Row 1: Live Profile combo + CRUD + Mode combo
     create_child(
         "STATIC",
         "Profile:",
@@ -877,7 +1070,7 @@ pub fn run_app() -> Result<(), String> {
         WINDOW_EX_STYLE(0),
         16,
         18,
-        52,
+        46,
         22,
         hwnd,
         0,
@@ -889,41 +1082,68 @@ pub fn run_app() -> Result<(), String> {
         "",
         WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
-        72,
+        64,
         14,
-        180,
+        128,
         160,
         hwnd,
         ID_PROFILE_COMBO,
         hinstance,
         font,
     );
-    for p in SAMPLE_PROFILES {
-        let s = wide(p);
-        // SAFETY: `profile_cb` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
-        let _ = unsafe {
-            SendMessageW(
-                profile_cb,
-                CB_ADDSTRING,
-                Some(WPARAM(0)),
-                Some(LPARAM(s.as_ptr() as isize)),
-            )
-        };
-    }
-    // SAFETY: Selects the first profile item.
-    let _ = unsafe { SendMessageW(profile_cb, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) };
-
     create_child(
-        "STATIC",
-        "Mode:",
-        WINDOW_STYLE(0),
+        "BUTTON",
+        "New Prof",
+        WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        276,
-        18,
-        44,
-        22,
+        198,
+        13,
+        66,
+        24,
         hwnd,
-        0,
+        ID_BTN_NEW_PROF,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "Del Prof",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        268,
+        13,
+        62,
+        24,
+        hwnd,
+        ID_BTN_DEL_PROF,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "Export",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        334,
+        13,
+        54,
+        24,
+        hwnd,
+        ID_BTN_EXPORT,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "Import",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        392,
+        13,
+        54,
+        24,
+        hwnd,
+        ID_BTN_IMPORT,
         hinstance,
         font,
     );
@@ -932,9 +1152,9 @@ pub fn run_app() -> Result<(), String> {
         "",
         WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
-        324,
+        454,
         14,
-        160,
+        104,
         160,
         hwnd,
         ID_MODE_COMBO,
@@ -955,6 +1175,20 @@ pub fn run_app() -> Result<(), String> {
     }
     // SAFETY: Selects the first mode item.
     let _ = unsafe { SendMessageW(mode_cb, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) };
+    let theme_btn_hwnd = create_child(
+        "BUTTON",
+        ThemeMode::Light.label(),
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        566,
+        13,
+        62,
+        24,
+        hwnd,
+        ID_BTN_THEME,
+        hinstance,
+        font,
+    );
 
     // Row 2: Actions list box
     create_child(
@@ -1368,8 +1602,15 @@ pub fn run_app() -> Result<(), String> {
             }
         };
 
+    let pal = ThemeMode::Light.palette();
+    // SAFETY: Creates initial solid theme brushes.
+    let bg_brush = unsafe { CreateSolidBrush(COLORREF(pal.bg_rgb)) };
+    // SAFETY: Creates initial solid control theme brush.
+    let ctrl_bg_brush = unsafe { CreateSolidBrush(COLORREF(pal.control_bg_rgb)) };
+
     let mut state = Box::new(AppWindowState {
         controller,
+        profile_cb,
         list_hwnd,
         key_combo,
         chk_ctrl,
@@ -1381,11 +1622,16 @@ pub fn run_app() -> Result<(), String> {
         status_hwnd,
         log_hwnd,
         toggle_log_hwnd,
+        theme_btn_hwnd,
         log_visible: true,
         allow_exit: false,
         last_actions: Vec::new(),
+        last_profiles: Vec::new(),
         last_phase: None,
         last_picked_target: None,
+        theme: ThemeMode::Light,
+        bg_brush,
+        ctrl_bg_brush,
         tray,
         hotkey_thread,
     });

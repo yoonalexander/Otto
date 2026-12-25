@@ -56,5 +56,11 @@ Representative native Win32 window + built-in controls (Profile combo, Mode comb
 - Mixed-DPI drag across 100% / 150% / 200% monitors (PMv2 manifest queued for P4/P7 polish)
 - Interactive tray menu `Open Otto` / `Exit Otto` click verification and clean icon removal (`NIM_DELETE`)
 
+## Phases 3–6 Final Release Binary (P3-4)
+| Criterion | Measured value | Gate threshold | Status |
+|---|---|---|---|
+| Final release exe size (`target\release\Otto.exe`) | **499,200 bytes (487.5 KiB / 0.476 MiB)** | < 10 MB (hard), ≤ 8 MB (preferred) | **PASS** |
+| Automated test suite (`cargo test --all-features`) | 156 lib + 2 latency + 1 smoke passed, 4 `windows_integration` ignored | Safe, headless, zero real input | **PASS** |
+
 ## Measurements (Phase 7, with machine specs and date, in docs/BENCHMARKS.md only once measured)
 Timing error (p50/p99/max, ≥ 8 h soak); CPU and working set idle/running/minimized; startup; request, acknowledgment and cleanup latency separately (P2-4 harness, P5-3 with real hotkeys); exe size. The GUI spike (P3-0) uses the criteria in ARCHITECTURE.md §8.

@@ -42,6 +42,56 @@ impl SpikeStatus {
     }
 }
 
+/// UI theme selection. Status indicators always include text labels so Otto never relies
+/// on color alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ThemeMode {
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    pub const fn toggle(self) -> Self {
+        match self {
+            ThemeMode::Light => ThemeMode::Dark,
+            ThemeMode::Dark => ThemeMode::Light,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            ThemeMode::Light => "Light",
+            ThemeMode::Dark => "Dark",
+        }
+    }
+
+    pub const fn palette(self) -> ThemePalette {
+        match self {
+            ThemeMode::Light => ThemePalette {
+                bg_rgb: 0x00F0_F0F0,
+                fg_rgb: 0x0018_1818,
+                control_bg_rgb: 0x00FF_FFFF,
+                accent_rgb: 0x00D4_7800,
+            },
+            ThemeMode::Dark => ThemePalette {
+                bg_rgb: 0x0024_2424,
+                fg_rgb: 0x00F0_F0F0,
+                control_bg_rgb: 0x0033_3333,
+                accent_rgb: 0x00FF_B050,
+            },
+        }
+    }
+}
+
+/// Win32 COLORREF (`0x00BBGGRR`) palette for a [`ThemeMode`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemePalette {
+    pub bg_rgb: u32,
+    pub fg_rgb: u32,
+    pub control_bg_rgb: u32,
+    pub accent_rgb: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -55,5 +105,14 @@ mod tests {
         assert!(SpikeStatus::Running.label().contains("Running"));
         assert!(SpikeStatus::Paused.label().contains("Paused"));
         assert!(SpikeStatus::Running.log_entry().contains("no real input"));
+    }
+
+    #[test]
+    fn theme_mode_toggle_and_distinct_palettes() {
+        assert_eq!(ThemeMode::Light.toggle(), ThemeMode::Dark);
+        assert_eq!(ThemeMode::Dark.toggle(), ThemeMode::Light);
+        assert_eq!(ThemeMode::Light.label(), "Light");
+        assert_eq!(ThemeMode::Dark.label(), "Dark");
+        assert_ne!(ThemeMode::Light.palette(), ThemeMode::Dark.palette());
     }
 }

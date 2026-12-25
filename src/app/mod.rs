@@ -23,7 +23,8 @@ use crate::input::sink::InputSink;
 use crate::logging::{ActivityLog, LogEntry};
 use crate::profiles::{
     LoadOutcome, ProfileError, ProfileId, ProfileStore, StorageError, StorageLocation,
-    export_profile_json, import_profile_json, load_store, save_atomic,
+    export_profile_json, export_profile_to_path, import_profile_from_path, import_profile_json,
+    load_store, save_atomic,
 };
 use crate::scheduler::clock::Clock;
 
@@ -328,6 +329,93 @@ impl AppController {
 
     pub fn profiles(&self) -> &ProfileStore {
         &self.profiles
+    }
+
+    /// Default directory used for one-click Export/Import when no file dialog is shown.
+    pub fn default_export_path(&self) -> std::path::PathBuf {
+        let base = self
+            .storage
+            .as_ref()
+            .map(|s| s.dir.clone())
+            .unwrap_or_else(std::env::temp_dir);
+        let id = &self.profiles.active_profile().id.0;
+        base.join(format!("exported-{id}.json"))
+    }
+
+    /// Switches the active profile (Idle-only), syncs editable actions, and persists.
+    pub fn select_profile(&mut self, id: &ProfileId) -> Result<(), AppError> {
+        self.ensure_idle()?;
+        let actions = self
+            .profiles
+            .select_profile(id)
+            .map_err(AppError::Profile)?
+            .actions
+            .clone();
+        self.actions = actions;
+        let name = self.profiles.active_profile().name.clone();
+        self.log.info(format!("Switched to profile '{name}'."));
+        self.persist_if_enabled();
+        Ok(())
+    }
+
+    /// Creates and selects a new profile initialized with default actions (Idle-only).
+    pub fn create_profile(&mut self, name: &str) -> Result<ProfileId, AppError> {
+        self.ensure_idle()?;
+        let id = self
+            .profiles
+            .create_profile(name, default_actions())
+            .map_err(AppError::Profile)?;
+        let actions = self
+            .profiles
+            .select_profile(&id)
+            .map_err(AppError::Profile)?
+            .actions
+            .clone();
+        self.actions = actions;
+        self.log.info(format!("Created profile '{name}'."));
+        self.persist_if_enabled();
+        Ok(id)
+    }
+
+    /// Deletes the active profile (Idle-only, respects last-profile guard).
+    pub fn delete_active_profile(&mut self) -> Result<(), AppError> {
+        self.ensure_idle()?;
+        let active_id = self.profiles.active_profile_id.clone();
+        let active_name = self.profiles.active_profile().name.clone();
+        self.profiles
+            .delete_profile(&active_id)
+            .map_err(AppError::Profile)?;
+        self.actions = self.profiles.active_profile().actions.clone();
+        self.log.info(format!("Deleted profile '{active_name}'."));
+        self.persist_if_enabled();
+        Ok(())
+    }
+
+    /// Exports the active profile to `path`.
+    pub fn export_active_profile_to_path(
+        &mut self,
+        path: &std::path::Path,
+    ) -> Result<(), AppError> {
+        let mut active = self.profiles.active_profile().clone();
+        active.actions = self.actions.clone();
+        export_profile_to_path(path, &active).map_err(AppError::Storage)?;
+        self.log
+            .info(format!("Exported profile to '{}'.", path.display()));
+        Ok(())
+    }
+
+    /// Strictly imports a profile JSON file from `path` (Idle-only, never auto-starts).
+    pub fn import_profile_from_file(
+        &mut self,
+        path: &std::path::Path,
+    ) -> Result<ProfileId, AppError> {
+        self.ensure_idle()?;
+        let profile = import_profile_from_path(path).map_err(AppError::Storage)?;
+        let json = export_profile_json(&profile);
+        let id = self.import_profile_from_json(&json)?;
+        self.log
+            .info(format!("Imported profile from '{}'.", path.display()));
+        Ok(id)
     }
 
     fn persist_if_enabled(&mut self) {
@@ -1188,6 +1276,44 @@ mod tests {
         // SessionUnlock never auto-restarts.
         ctrl.handle_system_event(SystemPowerEvent::SessionUnlock);
         assert_eq!(ctrl.snapshot().phase, Phase::Idle);
+
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn profile_switching_crud_and_idle_guard() {
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        let default_id = ctrl.profiles().active_profile_id.clone();
+
+        let p2 = ctrl.create_profile("Profile 2").unwrap();
+        assert_eq!(ctrl.profiles().active_profile_id, p2);
+        assert_eq!(ctrl.profiles().profiles.len(), 2);
+
+        // Switching blocked while running.
+        ctrl.start().unwrap();
+        assert!(matches!(
+            ctrl.select_profile(&default_id).unwrap_err(),
+            AppError::EditWhileRunning {
+                phase: Phase::Running
+            }
+        ));
+        ctrl.stop();
+        wait_phase(&mut ctrl, Phase::Idle);
+
+        ctrl.select_profile(&default_id).unwrap();
+        assert_eq!(ctrl.profiles().active_profile_id, default_id);
+
+        ctrl.select_profile(&p2).unwrap();
+        ctrl.delete_active_profile().unwrap();
+        assert_eq!(ctrl.profiles().profiles.len(), 1);
+        assert_eq!(ctrl.profiles().active_profile_id, default_id);
+
+        // Deleting last remaining profile fails.
+        assert!(matches!(
+            ctrl.delete_active_profile().unwrap_err(),
+            AppError::Profile(ProfileError::CannotDeleteLastProfile)
+        ));
 
         assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
     }
