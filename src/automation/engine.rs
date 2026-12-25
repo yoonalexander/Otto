@@ -16,6 +16,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use crate::display::{FocusLossPolicy, ForegroundProvider, TargetWindowRule};
 use crate::input::held::HeldInputs;
 use crate::input::keyboard::KeyboardAction;
 use crate::input::mouse::{HeldMouseButtons, MouseAction, MouseEvent, MousePosition, MouseSink};
@@ -282,8 +283,8 @@ impl EngineResources<'_> {
     }
 }
 
-/// Optional execution limits and start behavior for an automation run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// Optional execution limits, focus protection, and start behavior for an automation run.
+#[derive(Clone, Default)]
 pub struct ExecutionOptions {
     /// Interruptible delay before the first execution begins.
     pub start_countdown: Duration,
@@ -293,10 +294,30 @@ pub struct ExecutionOptions {
     pub max_duration: Option<Duration>,
     /// When `true`, root interval actions fire immediately after countdown before waiting.
     pub immediate_first: bool,
+    /// Optional target-window focus rule checked before dispatching actions.
+    pub target_rule: Option<TargetWindowRule>,
+    /// Hook-free foreground inspector paired with `target_rule`.
+    pub foreground_provider: Option<Arc<dyn ForegroundProvider>>,
+}
+
+impl fmt::Debug for ExecutionOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExecutionOptions")
+            .field("start_countdown", &self.start_countdown)
+            .field("max_executions", &self.max_executions)
+            .field("max_duration", &self.max_duration)
+            .field("immediate_first", &self.immediate_first)
+            .field("target_rule", &self.target_rule)
+            .field(
+                "foreground_provider",
+                &self.foreground_provider.as_ref().map(|_| "<provider>"),
+            )
+            .finish()
+    }
 }
 
 /// A list of repeating keyboard/mouse actions for a run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct IntervalPlan {
     pub actions: Vec<IntervalAction>,
     pub options: ExecutionOptions,
@@ -315,7 +336,7 @@ impl IntervalPlan {
         })
     }
 
-    pub const fn with_options(mut self, options: ExecutionOptions) -> Self {
+    pub fn with_options(mut self, options: ExecutionOptions) -> Self {
         self.options = options;
         self
     }
@@ -772,6 +793,54 @@ fn engine_loop(
     }
 }
 
+enum FocusCheckOutcome {
+    Allow,
+    Skip,
+    BreakBatch,
+    Ended,
+    Shutdown(ShutdownNotice),
+}
+
+fn check_focus_guard(
+    control: &Control,
+    options: &ExecutionOptions,
+    res: &mut EngineResources<'_>,
+    cmd_rx: &Receiver<EngineCommand>,
+    event_tx: &Sender<EngineEvent>,
+    run_gen: u64,
+) -> FocusCheckOutcome {
+    let Some(rule) = options.target_rule.as_ref() else {
+        return FocusCheckOutcome::Allow;
+    };
+    if rule.is_unrestricted() {
+        return FocusCheckOutcome::Allow;
+    }
+    let Some(provider) = options.foreground_provider.as_ref() else {
+        return FocusCheckOutcome::Allow;
+    };
+    if let Some(info) = provider.foreground()
+        && rule.matches(&info)
+    {
+        return FocusCheckOutcome::Allow;
+    }
+
+    match rule.on_focus_loss {
+        FocusLossPolicy::Skip => FocusCheckOutcome::Skip,
+        FocusLossPolicy::Pause => {
+            let _ = control.request_pause(run_gen);
+            match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
+                PauseOutcome::Shutdown(exit) => FocusCheckOutcome::Shutdown(exit),
+                PauseOutcome::Ended => FocusCheckOutcome::Ended,
+                PauseOutcome::Resumed => FocusCheckOutcome::BreakBatch,
+            }
+        }
+        FocusLossPolicy::Stop => match handle_cancel(control, res, event_tx, run_gen) {
+            Some(exit) => FocusCheckOutcome::Shutdown(exit),
+            None => FocusCheckOutcome::Ended,
+        },
+    }
+}
+
 fn run_generation(
     control: &Control,
     res: &mut EngineResources<'_>,
@@ -792,7 +861,7 @@ fn run_generation(
 
     let _ = event_tx.send(EngineEvent::Started { run_gen });
 
-    let options = plan.options;
+    let options = plan.options.clone();
     if !options.start_countdown.is_zero() {
         let countdown_deadline = clock.now() + options.start_countdown;
         match control.wait_until(clock, countdown_deadline, run_gen) {
@@ -844,6 +913,13 @@ fn run_generation(
                 && clock.now() >= end
             {
                 return finish_run_cleanly(control, res, event_tx, run_gen);
+            }
+            match check_focus_guard(control, &options, res, cmd_rx, event_tx, run_gen) {
+                FocusCheckOutcome::Allow => {}
+                FocusCheckOutcome::Skip => continue,
+                FocusCheckOutcome::BreakBatch => break,
+                FocusCheckOutcome::Ended => return None,
+                FocusCheckOutcome::Shutdown(exit) => return Some(exit),
             }
             match execute_chain(
                 control,
@@ -907,6 +983,13 @@ fn run_generation(
 
         let due = scheduler.pop_due(now);
         for event in due {
+            match check_focus_guard(control, &options, res, cmd_rx, event_tx, run_gen) {
+                FocusCheckOutcome::Allow => {}
+                FocusCheckOutcome::Skip => continue,
+                FocusCheckOutcome::BreakBatch => break,
+                FocusCheckOutcome::Ended => return None,
+                FocusCheckOutcome::Shutdown(exit) => return Some(exit),
+            }
             match execute_chain(
                 control,
                 res,
@@ -2388,6 +2471,7 @@ mod tests {
             max_executions: Some(3),
             max_duration: None,
             immediate_first: false,
+            ..ExecutionOptions::default()
         });
         let g1 = engine.start(plan).unwrap();
         assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
@@ -2414,6 +2498,7 @@ mod tests {
             max_executions: None,
             max_duration: Some(Duration::from_millis(30)),
             immediate_first: false,
+            ..ExecutionOptions::default()
         });
         let _ = engine.start(plan_dur).unwrap();
         assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
@@ -2434,6 +2519,7 @@ mod tests {
             max_executions: None,
             max_duration: None,
             immediate_first: true,
+            ..ExecutionOptions::default()
         });
         let g3 = engine.start(plan_cd).unwrap();
         thread::sleep(Duration::from_millis(10));
@@ -2462,6 +2548,7 @@ mod tests {
             max_executions: Some(1),
             max_duration: None,
             immediate_first: true,
+            ..ExecutionOptions::default()
         });
         let g4 = engine.start(plan_imm).unwrap();
         assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
@@ -2654,6 +2741,173 @@ mod tests {
         assert_eq!(captured.lock().unwrap().as_slice(), &[secret]);
         assert_eq!(
             engine.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+    }
+
+    #[test]
+    fn focus_loss_skip_stop_and_pause_policies_behave_accurately() {
+        use crate::display::{ForegroundWindowInfo, MockForegroundProvider, MonitorRect};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let sample_win = |title: &str, proc_name: &str| ForegroundWindowInfo {
+            title: title.to_string(),
+            process_name: Some(proc_name.to_string()),
+            rect: MonitorRect {
+                left: 0,
+                top: 0,
+                width: 800,
+                height: 600,
+            },
+        };
+
+        struct CountKb(Arc<AtomicUsize>);
+        impl InputSink for CountKb {
+            fn dispatch(&mut self, events: &[InputEvent]) -> Result<(), DispatchError> {
+                if !events.is_empty() {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(())
+            }
+        }
+
+        // 1. Skip: 0 dispatches while unfocused; resumes once focused.
+        let count_skip = Arc::new(AtomicUsize::new(0));
+        let fg_skip = Arc::new(MockForegroundProvider::new(Some(sample_win(
+            "Browser",
+            "chrome.exe",
+        ))));
+        let engine_skip = EngineHandle::spawn(
+            Box::new(CountKb(Arc::clone(&count_skip))),
+            Box::new(MonotonicClock::new()),
+        );
+        let plan_skip = IntervalPlan::new(vec![
+            IntervalAction::keyboard(
+                0,
+                KeyboardAction::press(KeyChord::key(Key::Space)),
+                Duration::from_millis(15),
+            )
+            .unwrap(),
+        ])
+        .unwrap()
+        .with_options(ExecutionOptions {
+            target_rule: Some(TargetWindowRule {
+                title_contains: None,
+                process_name: Some("notepad.exe".to_string()),
+                on_focus_loss: FocusLossPolicy::Skip,
+            }),
+            foreground_provider: Some(fg_skip.clone()),
+            immediate_first: true,
+            ..ExecutionOptions::default()
+        });
+        let _ = engine_skip.start(plan_skip).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(count_skip.load(Ordering::SeqCst), 0);
+
+        fg_skip.set(Some(sample_win("Untitled - Notepad", "notepad.exe")));
+        let wait_start = Instant::now();
+        while count_skip.load(Ordering::SeqCst) == 0
+            && wait_start.elapsed() < Duration::from_secs(1)
+        {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(count_skip.load(Ordering::SeqCst) >= 1);
+        engine_skip.stop(engine_skip.state().run_gen);
+        assert!(wait_for_phase(
+            &engine_skip,
+            Phase::Idle,
+            Duration::from_secs(1)
+        ));
+        assert_eq!(
+            engine_skip.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+
+        // 2. Stop: unfocused cancels cleanly to Idle with 0 dispatches.
+        let count_stop = Arc::new(AtomicUsize::new(0));
+        let fg_stop = Arc::new(MockForegroundProvider::new(Some(sample_win(
+            "Other",
+            "other.exe",
+        ))));
+        let engine_stop = EngineHandle::spawn(
+            Box::new(CountKb(Arc::clone(&count_stop))),
+            Box::new(MonotonicClock::new()),
+        );
+        let plan_stop = IntervalPlan::new(vec![
+            IntervalAction::keyboard(
+                0,
+                KeyboardAction::press(KeyChord::key(Key::Space)),
+                Duration::from_millis(15),
+            )
+            .unwrap(),
+        ])
+        .unwrap()
+        .with_options(ExecutionOptions {
+            target_rule: Some(TargetWindowRule {
+                title_contains: None,
+                process_name: Some("notepad.exe".to_string()),
+                on_focus_loss: FocusLossPolicy::Stop,
+            }),
+            foreground_provider: Some(fg_stop),
+            immediate_first: true,
+            ..ExecutionOptions::default()
+        });
+        let _ = engine_stop.start(plan_stop).unwrap();
+        assert!(wait_for_phase(
+            &engine_stop,
+            Phase::Idle,
+            Duration::from_secs(1)
+        ));
+        assert_eq!(count_stop.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            engine_stop.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+
+        // 3. Pause: unfocused pauses cleanly with 0 dispatches.
+        let count_pause = Arc::new(AtomicUsize::new(0));
+        let fg_pause = Arc::new(MockForegroundProvider::new(Some(sample_win(
+            "Other",
+            "other.exe",
+        ))));
+        let engine_pause = EngineHandle::spawn(
+            Box::new(CountKb(Arc::clone(&count_pause))),
+            Box::new(MonotonicClock::new()),
+        );
+        let plan_pause = IntervalPlan::new(vec![
+            IntervalAction::keyboard(
+                0,
+                KeyboardAction::press(KeyChord::key(Key::Space)),
+                Duration::from_millis(15),
+            )
+            .unwrap(),
+        ])
+        .unwrap()
+        .with_options(ExecutionOptions {
+            target_rule: Some(TargetWindowRule {
+                title_contains: None,
+                process_name: Some("notepad.exe".to_string()),
+                on_focus_loss: FocusLossPolicy::Pause,
+            }),
+            foreground_provider: Some(fg_pause),
+            immediate_first: true,
+            ..ExecutionOptions::default()
+        });
+        let run_gen = engine_pause.start(plan_pause).unwrap();
+        assert!(wait_for_phase(
+            &engine_pause,
+            Phase::Paused,
+            Duration::from_secs(1)
+        ));
+        assert_eq!(count_pause.load(Ordering::SeqCst), 0);
+        engine_pause.stop(run_gen);
+        assert!(wait_for_phase(
+            &engine_pause,
+            Phase::Idle,
+            Duration::from_secs(1)
+        ));
+        assert_eq!(
+            engine_pause.shutdown(Duration::from_secs(1)),
             ShutdownResult::Clean
         );
     }

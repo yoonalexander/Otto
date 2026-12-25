@@ -20,7 +20,10 @@ use crate::automation::engine::{
 pub use crate::automation::engine::{
     ActionTrigger, DEFAULT_CLICK_SPACING, ExecutionOptions, MAX_CLICKS, WallClock,
 };
-use crate::display::{DisplayProvider, MonitorTarget, TopologyGuard, TopologyStatus};
+use crate::display::{
+    DisplayProvider, ForegroundProvider, MonitorTarget, TargetWindowRule, TopologyGuard,
+    TopologyStatus,
+};
 use crate::hotkeys::conflict::{
     ControlHotkeyRole, HotkeyBinding, HotkeyConflict, validate_actions_against_hotkeys,
     validate_hotkey_bindings,
@@ -543,6 +546,8 @@ pub fn parse_execution_options(
         max_executions,
         max_duration,
         immediate_first,
+        target_rule: None,
+        foreground_provider: None,
     })
 }
 
@@ -992,6 +997,8 @@ pub struct AppController {
     mode: RunMode,
     sequence_repeat: SequenceRepeat,
     execution_options: ExecutionOptions,
+    target_rule: Option<TargetWindowRule>,
+    foreground_provider: Option<Arc<dyn ForegroundProvider>>,
     schedule_plan: SchedulePlan,
     wall_clock: Arc<dyn WallClock>,
     hotkeys: Vec<HotkeyBinding>,
@@ -1040,6 +1047,8 @@ impl AppController {
             mode: RunMode::Interval,
             sequence_repeat: SequenceRepeat::Once,
             execution_options: ExecutionOptions::default(),
+            target_rule: None,
+            foreground_provider: None,
             schedule_plan: default_schedule_plan(),
             wall_clock: Arc::new(FallbackWallClock),
             hotkeys: HotkeyBinding::default_bindings(),
@@ -1119,8 +1128,8 @@ impl AppController {
         Ok(())
     }
 
-    pub fn execution_options(&self) -> ExecutionOptions {
-        self.execution_options
+    pub fn execution_options(&self) -> &ExecutionOptions {
+        &self.execution_options
     }
 
     /// Updates [`ExecutionOptions`] (Idle-only).
@@ -1128,6 +1137,22 @@ impl AppController {
         self.ensure_idle()?;
         self.execution_options = options;
         Ok(())
+    }
+
+    pub fn target_rule(&self) -> Option<&TargetWindowRule> {
+        self.target_rule.as_ref()
+    }
+
+    /// Updates the optional target-window focus rule (Idle-only).
+    pub fn set_target_rule(&mut self, rule: Option<TargetWindowRule>) -> Result<(), AppError> {
+        self.ensure_idle()?;
+        self.target_rule = rule;
+        Ok(())
+    }
+
+    /// Installs the hook-free [`ForegroundProvider`] used when a target-window rule is active.
+    pub fn set_foreground_provider(&mut self, provider: Arc<dyn ForegroundProvider>) {
+        self.foreground_provider = Some(provider);
     }
 
     pub fn schedule_plan(&self) -> &SchedulePlan {
@@ -1967,8 +1992,11 @@ impl AppController {
 
         let (run_plan, kb_actions): (RunPlan, Vec<KeyboardAction>) = match self.mode {
             RunMode::Interval => {
+                let mut opts = self.execution_options.clone();
+                opts.target_rule = self.target_rule.clone();
+                opts.foreground_provider = self.foreground_provider.clone();
                 let plan = match self.rebuild_plan() {
-                    Ok(p) => p.with_options(self.execution_options),
+                    Ok(p) => p.with_options(opts),
                     Err(err) => {
                         self.log.error(err.to_string());
                         return Err(err);
@@ -3245,10 +3273,13 @@ mod tests {
 
     #[test]
     fn parse_execution_options_validates_defaults_limits_and_flags() {
-        assert_eq!(
-            parse_execution_options("", "", "", false).unwrap(),
-            ExecutionOptions::default()
-        );
+        let def = parse_execution_options("", "", "", false).unwrap();
+        assert_eq!(def.start_countdown, Duration::ZERO);
+        assert_eq!(def.max_executions, None);
+        assert_eq!(def.max_duration, None);
+        assert!(!def.immediate_first);
+        assert!(def.target_rule.is_none());
+        assert!(def.foreground_provider.is_none());
         let opts = parse_execution_options("3", "5", "60", true).unwrap();
         assert_eq!(opts.start_countdown, Duration::from_secs(3));
         assert_eq!(opts.max_executions, Some(5));
