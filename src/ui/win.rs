@@ -45,8 +45,9 @@ use windows::core::PCWSTR;
 
 use crate::app::{
     ActionTrigger, AppController, EditableAction, EditableActionKind, MousePosMode,
-    SystemPowerEvent, duration_to_hmsms, parse_action_fields_with_interval, parse_interval_hmsms,
-    parse_mouse_action_fields_with_mode, parse_trigger_fields,
+    STANDALONE_MODIFIER_KEY_LABEL, SystemPowerEvent, duration_to_hmsms,
+    parse_action_fields_with_modifiers, parse_interval_hmsms, parse_mouse_action_fields_with_mode,
+    parse_trigger_fields,
 };
 use crate::automation::control::Phase;
 use crate::display::win::WinDisplayProvider;
@@ -136,10 +137,14 @@ struct AppWindowState {
     type_combo: HWND,
     kb_key_label: HWND,
     key_combo: HWND,
-    chk_ctrl: HWND,
-    chk_shift: HWND,
-    chk_alt: HWND,
-    chk_win: HWND,
+    ctrl_label: HWND,
+    cb_ctrl: HWND,
+    shift_label: HWND,
+    cb_shift: HWND,
+    alt_label: HWND,
+    cb_alt: HWND,
+    win_label: HWND,
+    cb_win: HWND,
     btn_capture: HWND,
     mouse_btn_label: HWND,
     mouse_btn_combo: HWND,
@@ -274,10 +279,14 @@ fn sync_editor_visibility(st: &AppWindowState) {
     for hwnd in [
         st.kb_key_label,
         st.key_combo,
-        st.chk_ctrl,
-        st.chk_shift,
-        st.chk_alt,
-        st.chk_win,
+        st.ctrl_label,
+        st.cb_ctrl,
+        st.shift_label,
+        st.cb_shift,
+        st.alt_label,
+        st.cb_alt,
+        st.win_label,
+        st.cb_win,
         st.btn_capture,
     ] {
         // SAFETY: Valid child control handle belonging to the main window.
@@ -488,25 +497,51 @@ fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
         return Ok(action.with_trigger(trigger));
     }
 
-    // SAFETY: `st.key_combo` is a valid COMBOBOX populated from `Key::ALL`.
+    // SAFETY: `st.key_combo` is a valid COMBOBOX (`0 = (Modifier only)`, `1.. = Key::ALL`).
     let sel =
         unsafe { SendMessageW(st.key_combo, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) }.0;
-    let key_label = if sel >= 0 && (sel as usize) < Key::ALL.len() {
-        Key::ALL[sel as usize].label()
+    let key_label = if sel == 0 {
+        STANDALONE_MODIFIER_KEY_LABEL
+    } else if sel > 0 && (sel as usize - 1) < Key::ALL.len() {
+        Key::ALL[sel as usize - 1].label()
     } else {
         ""
     };
-    let mut action = parse_action_fields_with_interval(
+    let mut modifiers = Vec::new();
+    for (cb, left, right) in [
+        (st.cb_ctrl, Modifier::LeftCtrl, Modifier::RightCtrl),
+        (st.cb_shift, Modifier::LeftShift, Modifier::RightShift),
+        (st.cb_alt, Modifier::LeftAlt, Modifier::RightAlt),
+        (st.cb_win, Modifier::LeftWin, Modifier::RightWin),
+    ] {
+        // SAFETY: `cb` is a valid `[Off | L | R]` COMBOBOX.
+        let m_sel = unsafe { SendMessageW(cb, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) }.0;
+        match m_sel {
+            1 => modifiers.push(left),
+            2 => modifiers.push(right),
+            _ => {}
+        }
+    }
+    let mut action = parse_action_fields_with_modifiers(
         key_label,
-        is_checked(st.chk_ctrl),
-        is_checked(st.chk_shift),
-        is_checked(st.chk_alt),
-        is_checked(st.chk_win),
+        &modifiers,
         parsed_interval,
         &get_edit_text(st.hold_edit),
     )?;
     action.interval = interval;
     Ok(action.with_trigger(trigger))
+}
+
+fn set_mod_combo(cb: HWND, has_left: bool, has_right: bool) {
+    let idx = if has_left {
+        1
+    } else if has_right {
+        2
+    } else {
+        0
+    };
+    // SAFETY: `cb` is a valid `[Off | L | R]` COMBOBOX.
+    let _ = unsafe { SendMessageW(cb, CB_SETCURSEL, Some(WPARAM(idx)), Some(LPARAM(0))) };
 }
 
 fn load_action_into_editor(st: &AppWindowState, index: usize) {
@@ -524,36 +559,67 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
                     Some(LPARAM(0)),
                 )
             };
-            if let Some(primary) = chord.primary_key()
-                && let Some(pos) = Key::ALL.iter().position(|&k| k == primary)
-            {
-                // SAFETY: `st.key_combo` is a valid COMBOBOX populated from `Key::ALL`.
+            if let Some(standalone) = chord.standalone_modifier() {
+                // SAFETY: Index 0 is `(Modifier only)`.
                 let _ = unsafe {
-                    SendMessageW(
-                        st.key_combo,
-                        CB_SETCURSEL,
-                        Some(WPARAM(pos)),
-                        Some(LPARAM(0)),
-                    )
+                    SendMessageW(st.key_combo, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0)))
                 };
+                set_mod_combo(
+                    st.cb_ctrl,
+                    standalone == Modifier::LeftCtrl,
+                    standalone == Modifier::RightCtrl,
+                );
+                set_mod_combo(
+                    st.cb_shift,
+                    standalone == Modifier::LeftShift,
+                    standalone == Modifier::RightShift,
+                );
+                set_mod_combo(
+                    st.cb_alt,
+                    standalone == Modifier::LeftAlt,
+                    standalone == Modifier::RightAlt,
+                );
+                set_mod_combo(
+                    st.cb_win,
+                    standalone == Modifier::LeftWin,
+                    standalone == Modifier::RightWin,
+                );
+            } else {
+                if let Some(primary) = chord.primary_key()
+                    && let Some(pos) = Key::ALL.iter().position(|&k| k == primary)
+                {
+                    // SAFETY: `Key::ALL[pos]` lives at combo index `pos + 1`.
+                    let _ = unsafe {
+                        SendMessageW(
+                            st.key_combo,
+                            CB_SETCURSEL,
+                            Some(WPARAM(pos + 1)),
+                            Some(LPARAM(0)),
+                        )
+                    };
+                }
+                let mods = chord.modifiers();
+                set_mod_combo(
+                    st.cb_ctrl,
+                    mods.contains(Modifier::LeftCtrl),
+                    mods.contains(Modifier::RightCtrl),
+                );
+                set_mod_combo(
+                    st.cb_shift,
+                    mods.contains(Modifier::LeftShift),
+                    mods.contains(Modifier::RightShift),
+                );
+                set_mod_combo(
+                    st.cb_alt,
+                    mods.contains(Modifier::LeftAlt),
+                    mods.contains(Modifier::RightAlt),
+                );
+                set_mod_combo(
+                    st.cb_win,
+                    mods.contains(Modifier::LeftWin),
+                    mods.contains(Modifier::RightWin),
+                );
             }
-            let mods = chord.modifiers();
-            set_checked(
-                st.chk_ctrl,
-                mods.contains(Modifier::LeftCtrl) || mods.contains(Modifier::RightCtrl),
-            );
-            set_checked(
-                st.chk_shift,
-                mods.contains(Modifier::LeftShift) || mods.contains(Modifier::RightShift),
-            );
-            set_checked(
-                st.chk_alt,
-                mods.contains(Modifier::LeftAlt) || mods.contains(Modifier::RightAlt),
-            );
-            set_checked(
-                st.chk_win,
-                mods.contains(Modifier::LeftWin) || mods.contains(Modifier::RightWin),
-            );
         }
         EditableActionKind::Mouse {
             button,
@@ -901,20 +967,20 @@ unsafe extern "system" fn capture_wnd_proc(
                             win,
                         } => {
                             if let Some(pos) = Key::ALL.iter().position(|&k| k == key) {
-                                // SAFETY: `st.key_combo` is a valid COMBOBOX.
+                                // SAFETY: `Key::ALL[pos]` lives at combo index `pos + 1`.
                                 let _ = unsafe {
                                     SendMessageW(
                                         st.key_combo,
                                         CB_SETCURSEL,
-                                        Some(WPARAM(pos)),
+                                        Some(WPARAM(pos + 1)),
                                         Some(LPARAM(0)),
                                     )
                                 };
                             }
-                            set_checked(st.chk_ctrl, ctrl);
-                            set_checked(st.chk_shift, shift);
-                            set_checked(st.chk_alt, alt);
-                            set_checked(st.chk_win, win);
+                            set_mod_combo(st.cb_ctrl, ctrl, false);
+                            set_mod_combo(st.cb_shift, shift, false);
+                            set_mod_combo(st.cb_alt, alt, false);
+                            set_mod_combo(st.cb_win, win, false);
                             st.controller
                                 .log_info(format!("Captured key: {}", key.label()));
                             sync_ui(st);
@@ -2161,7 +2227,7 @@ pub fn run_app() -> Result<(), String> {
         WINDOW_EX_STYLE(0),
         16,
         280,
-        32,
+        28,
         22,
         hwnd,
         0,
@@ -2173,15 +2239,25 @@ pub fn run_app() -> Result<(), String> {
         "",
         WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
-        52,
+        46,
         276,
-        150,
+        138,
         220,
         hwnd,
         ID_KEY_COMBO,
         hinstance,
         font,
     );
+    let solo_label = wide(STANDALONE_MODIFIER_KEY_LABEL);
+    // SAFETY: Adds `(Modifier only)` at index 0 of `key_combo`.
+    let _ = unsafe {
+        SendMessageW(
+            key_combo,
+            CB_ADDSTRING,
+            Some(WPARAM(0)),
+            Some(LPARAM(solo_label.as_ptr() as isize)),
+        )
+    };
     for key in Key::ALL {
         let s = wide(key.label());
         // SAFETY: `key_combo` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
@@ -2194,8 +2270,8 @@ pub fn run_app() -> Result<(), String> {
             )
         };
     }
-    let default_key_idx = Key::ALL.iter().position(|&k| k == Key::Space).unwrap_or(0);
-    // SAFETY: Selects `Space` by default.
+    let default_key_idx = Key::ALL.iter().position(|&k| k == Key::Space).unwrap_or(0) + 1;
+    // SAFETY: Selects `Space` by default (`+1` offset for `(Modifier only)` at index 0).
     let _ = unsafe {
         SendMessageW(
             key_combo,
@@ -2205,62 +2281,98 @@ pub fn run_app() -> Result<(), String> {
         )
     };
 
-    let chk_ctrl = create_child(
-        "BUTTON",
-        "Ctrl",
-        WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+    let make_mod_combo = |x: i32, id: usize| -> HWND {
+        let cb = create_child(
+            "COMBOBOX",
+            "",
+            WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
+            WINDOW_EX_STYLE(0),
+            x,
+            276,
+            50,
+            100,
+            hwnd,
+            id,
+            hinstance,
+            font,
+        );
+        for opt in ["Off", "L", "R"] {
+            let s = wide(opt);
+            // SAFETY: `cb` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
+            let _ = unsafe {
+                SendMessageW(
+                    cb,
+                    CB_ADDSTRING,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(s.as_ptr() as isize)),
+                )
+            };
+        }
+        // SAFETY: Defaults modifier dropdown to `Off` (index 0).
+        let _ = unsafe { SendMessageW(cb, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) };
+        cb
+    };
+
+    let ctrl_label = create_child(
+        "STATIC",
+        "Ctrl:",
+        WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        218,
-        278,
-        54,
+        192,
+        280,
+        28,
         22,
         hwnd,
-        ID_CHK_CTRL,
+        0,
         hinstance,
         font,
     );
-    let chk_shift = create_child(
-        "BUTTON",
-        "Shift",
-        WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+    let cb_ctrl = make_mod_combo(222, ID_CHK_CTRL);
+    let shift_label = create_child(
+        "STATIC",
+        "Shift:",
+        WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        276,
-        278,
-        58,
+        280,
+        280,
+        32,
         22,
         hwnd,
-        ID_CHK_SHIFT,
+        0,
         hinstance,
         font,
     );
-    let chk_alt = create_child(
-        "BUTTON",
-        "Alt",
-        WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+    let cb_shift = make_mod_combo(314, ID_CHK_SHIFT);
+    let alt_label = create_child(
+        "STATIC",
+        "Alt:",
+        WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        338,
-        278,
-        48,
+        372,
+        280,
+        24,
         22,
         hwnd,
-        ID_CHK_ALT,
+        0,
         hinstance,
         font,
     );
-    let chk_win = create_child(
-        "BUTTON",
-        "Win",
-        WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+    let cb_alt = make_mod_combo(398, ID_CHK_ALT);
+    let win_label = create_child(
+        "STATIC",
+        "Win:",
+        WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        390,
-        278,
-        52,
+        456,
+        280,
+        28,
         22,
         hwnd,
-        ID_CHK_WIN,
+        0,
         hinstance,
         font,
     );
+    let cb_win = make_mod_combo(486, ID_CHK_WIN);
 
     // Row 3b (Mouse group — overlapping same row, shown ONLY when Type == Mouse)
     let mouse_btn_label = create_child(
@@ -2974,10 +3086,14 @@ pub fn run_app() -> Result<(), String> {
         type_combo,
         kb_key_label,
         key_combo,
-        chk_ctrl,
-        chk_shift,
-        chk_alt,
-        chk_win,
+        ctrl_label,
+        cb_ctrl,
+        shift_label,
+        cb_shift,
+        alt_label,
+        cb_alt,
+        win_label,
+        cb_win,
         btn_capture,
         mouse_btn_label,
         mouse_btn_combo,

@@ -259,6 +259,48 @@ pub enum MousePosMode {
     Relative,
 }
 
+/// Label for the standalone-modifier entry at index 0 of the editor's Key dropdown.
+pub const STANDALONE_MODIFIER_KEY_LABEL: &str = "(Modifier only)";
+
+/// Parses and validates inline action-editor fields with explicit left/right modifiers
+/// and optional standalone modifier selection (`"(Modifier only)"`).
+pub fn parse_action_fields_with_modifiers(
+    key_label: &str,
+    modifiers: &[Modifier],
+    interval: Duration,
+    hold_secs: &str,
+) -> Result<EditableAction, String> {
+    if interval.is_zero() {
+        return Err("Interval must be greater than 0 ms.".to_string());
+    }
+    let trimmed_key = key_label.trim();
+    if trimmed_key.is_empty() {
+        return Err("Select a key.".to_string());
+    }
+
+    let chord = if trimmed_key.eq_ignore_ascii_case(STANDALONE_MODIFIER_KEY_LABEL) {
+        if modifiers.len() != 1 {
+            return Err("Select exactly one modifier for a standalone modifier press.".to_string());
+        }
+        KeyChord::modifier(modifiers[0])
+    } else {
+        let key = Key::ALL
+            .iter()
+            .copied()
+            .find(|k| k.label().eq_ignore_ascii_case(trimmed_key))
+            .ok_or_else(|| format!("Unknown key '{trimmed_key}'."))?;
+        KeyChord::new(modifiers, key).map_err(|e| e.to_string())?
+    };
+
+    let hold_f64: f64 = hold_secs
+        .trim()
+        .parse()
+        .map_err(|_| "Hold time must be a valid number of seconds.".to_string())?;
+    let kb = KeyboardAction::with_hold_secs_f64(chord, hold_f64).map_err(|e| e.to_string())?;
+
+    Ok(EditableAction::keyboard(true, chord, interval, kb.hold()))
+}
+
 /// Parses and validates inline action-editor fields into a keyboard [`EditableAction`]
 /// using a pre-validated [`Duration`] interval.
 pub fn parse_action_fields_with_interval(
@@ -270,19 +312,6 @@ pub fn parse_action_fields_with_interval(
     interval: Duration,
     hold_secs: &str,
 ) -> Result<EditableAction, String> {
-    if interval.is_zero() {
-        return Err("Interval must be greater than 0 ms.".to_string());
-    }
-    let trimmed_key = key_label.trim();
-    if trimmed_key.is_empty() {
-        return Err("Select a key.".to_string());
-    }
-    let key = Key::ALL
-        .iter()
-        .copied()
-        .find(|k| k.label().eq_ignore_ascii_case(trimmed_key))
-        .ok_or_else(|| format!("Unknown key '{trimmed_key}'."))?;
-
     let mut mods = Vec::new();
     if ctrl {
         mods.push(Modifier::LeftCtrl);
@@ -296,15 +325,7 @@ pub fn parse_action_fields_with_interval(
     if win {
         mods.push(Modifier::LeftWin);
     }
-    let chord = KeyChord::new(&mods, key).map_err(|e| e.to_string())?;
-
-    let hold_f64: f64 = hold_secs
-        .trim()
-        .parse()
-        .map_err(|_| "Hold time must be a valid number of seconds.".to_string())?;
-    let kb = KeyboardAction::with_hold_secs_f64(chord, hold_f64).map_err(|e| e.to_string())?;
-
-    Ok(EditableAction::keyboard(true, chord, interval, kb.hold()))
+    parse_action_fields_with_modifiers(key_label, &mods, interval, hold_secs)
 }
 
 /// Parses and validates inline action-editor fields into a keyboard [`EditableAction`].
@@ -2111,5 +2132,56 @@ mod tests {
         wait_phase(&mut ctrl, Phase::Idle);
 
         assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn standalone_modifier_and_right_side_modifier_chord_parsing() {
+        let solo = parse_action_fields_with_modifiers(
+            STANDALONE_MODIFIER_KEY_LABEL,
+            &[Modifier::RightShift],
+            Duration::from_secs(2),
+            "0",
+        )
+        .unwrap();
+        assert_eq!(
+            solo.kind,
+            EditableActionKind::Keyboard {
+                chord: KeyChord::modifier(Modifier::RightShift),
+            }
+        );
+
+        assert!(
+            parse_action_fields_with_modifiers(
+                STANDALONE_MODIFIER_KEY_LABEL,
+                &[],
+                Duration::from_secs(1),
+                "0"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_action_fields_with_modifiers(
+                STANDALONE_MODIFIER_KEY_LABEL,
+                &[Modifier::LeftCtrl, Modifier::RightShift],
+                Duration::from_secs(1),
+                "0"
+            )
+            .is_err()
+        );
+
+        let right_chord = parse_action_fields_with_modifiers(
+            "Delete",
+            &[Modifier::RightCtrl, Modifier::RightAlt],
+            Duration::from_secs(5),
+            "0",
+        )
+        .unwrap();
+        assert_eq!(
+            right_chord.kind,
+            EditableActionKind::Keyboard {
+                chord: KeyChord::new(&[Modifier::RightCtrl, Modifier::RightAlt], Key::Delete)
+                    .unwrap(),
+            }
+        );
     }
 }
