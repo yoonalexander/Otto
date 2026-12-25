@@ -26,16 +26,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY,
     GWLP_USERDATA, GetClientRect, GetMessageW, GetWindowLongPtrW, GetWindowTextW, HMENU, IDC_ARROW,
     IDC_CROSS, IDI_APPLICATION, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL,
-    LBN_SELCHANGE, LWA_ALPHA, LoadCursorW, LoadIconW, MSG, PBT_APMRESUMEAUTOMATIC,
-    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes,
-    SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT,
-    WM_SIZE, WM_SYSKEYDOWN, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WNDCLASSEXW, WS_BORDER,
-    WS_CAPTION, WS_CHILD, WS_EX_LAYERED, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    LBN_SELCHANGE, LWA_ALPHA, LoadCursorW, LoadIconW, MB_ICONINFORMATION, MB_OK, MSG, MessageBoxW,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_POWERBROADCAST,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_SYSKEYDOWN, WM_WTSSESSION_CHANGE,
+    WM_XBUTTONDOWN, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_LAYERED, WS_EX_TOPMOST,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::PCWSTR;
 
@@ -99,6 +100,7 @@ const ID_CHK_FIXED_POS: usize = 1030;
 const ID_EDIT_MOUSE_X: usize = 1031;
 const ID_EDIT_MOUSE_Y: usize = 1032;
 const ID_CHK_RESTORE_CURSOR: usize = 1033;
+const ID_BTN_RESTORE_HELP: usize = 1035;
 const ID_BTN_MOUSE_CAPTURE: usize = 1034;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
@@ -130,6 +132,7 @@ struct AppWindowState {
     mouse_y_label: HWND,
     mouse_y_edit: HWND,
     chk_restore_cursor: HWND,
+    btn_restore_help: HWND,
     btn_mouse_capture: HWND,
     btn_pick_pos: HWND,
     interval_edit: HWND,
@@ -228,6 +231,7 @@ fn sync_editor_visibility(st: &AppWindowState) {
         st.mouse_y_label,
         st.mouse_y_edit,
         st.chk_restore_cursor,
+        st.btn_restore_help,
         st.btn_mouse_capture,
         st.btn_pick_pos,
     ] {
@@ -1094,12 +1098,32 @@ unsafe extern "system" fn wnd_proc(
                             Err(err) => show_error(st, err.to_string()),
                         }
                     }
+                    ID_BTN_RESTORE_HELP => {
+                        let msg = wide(
+                            "When enabled on a Fixed Pos mouse click, Otto moves the cursor back \
+                             to its previous position after clicking.\n\n\
+                             If you physically move the mouse during the click or hold, Otto \
+                             avoids overriding your movement.\n\n\
+                             Note: This setting is saved with your profile; automatic runtime \
+                             cursor restoration is planned in a future update.",
+                        );
+                        let title = wide("Restore cursor");
+                        // SAFETY: Valid parent window handle and NUL-terminated UTF-16 strings.
+                        let _ = unsafe {
+                            MessageBoxW(
+                                Some(hwnd),
+                                PCWSTR(msg.as_ptr()),
+                                PCWSTR(title.as_ptr()),
+                                MB_OK | MB_ICONINFORMATION,
+                            )
+                        };
+                    }
                     ID_BTN_START | MENU_START => {
                         let phase = st.controller.snapshot().phase;
-                        let res = if phase == Phase::Paused {
-                            st.controller.resume()
-                        } else {
-                            st.controller.start().map(|_| ())
+                        let res = match phase {
+                            Phase::Running => st.controller.pause(),
+                            Phase::Paused => st.controller.resume(),
+                            _ => st.controller.start().map(|_| ()),
                         };
                         if let Err(err) = res {
                             show_error(st, err.to_string());
@@ -1866,10 +1890,24 @@ pub fn run_app() -> Result<(), String> {
         WINDOW_EX_STYLE(0),
         434,
         278,
-        120,
+        98,
         22,
         hwnd,
         ID_CHK_RESTORE_CURSOR,
+        hinstance,
+        font,
+    );
+    let btn_restore_help = create_child(
+        "BUTTON",
+        "ⓘ",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        536,
+        278,
+        24,
+        22,
+        hwnd,
+        ID_BTN_RESTORE_HELP,
         hinstance,
         font,
     );
@@ -1991,12 +2029,12 @@ pub fn run_app() -> Result<(), String> {
     // Row 5: Run controls + accessible status label
     create_child(
         "BUTTON",
-        "Start (F6)",
+        "Start/Pause (F8)",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         16,
         356,
-        86,
+        118,
         28,
         hwnd,
         ID_BTN_START,
@@ -2005,26 +2043,12 @@ pub fn run_app() -> Result<(), String> {
     );
     create_child(
         "BUTTON",
-        "Pause",
+        "Stop (F9)",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        110,
+        142,
         356,
-        72,
-        28,
-        hwnd,
-        ID_BTN_PAUSE,
-        hinstance,
-        font,
-    );
-    create_child(
-        "BUTTON",
-        "Stop",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        190,
-        356,
-        72,
+        82,
         28,
         hwnd,
         ID_BTN_STOP,
@@ -2036,7 +2060,7 @@ pub fn run_app() -> Result<(), String> {
         "Hide Log",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        270,
+        232,
         356,
         82,
         28,
@@ -2050,9 +2074,9 @@ pub fn run_app() -> Result<(), String> {
         &initial_snap.status_text,
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
+        324,
         362,
-        362,
-        266,
+        304,
         24,
         hwnd,
         ID_STATUS_LABEL,
@@ -2146,6 +2170,7 @@ pub fn run_app() -> Result<(), String> {
         mouse_y_label,
         mouse_y_edit,
         chk_restore_cursor,
+        btn_restore_help,
         btn_mouse_capture,
         btn_pick_pos,
         interval_edit,
