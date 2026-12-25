@@ -142,6 +142,8 @@ const MENU_PROF_DUPLICATE: usize = 3001;
 const MENU_PROF_TPL_KEEP_ACTIVE: usize = 3002;
 const MENU_PROF_TPL_CLICKER: usize = 3003;
 const MENU_PROF_TPL_REFRESH: usize = 3004;
+const ID_BTN_UNDO: usize = 1063;
+const ID_BTN_REDO: usize = 1064;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
@@ -218,6 +220,8 @@ struct AppWindowState {
     log_hwnd: HWND,
     toggle_log_hwnd: HWND,
     btn_recover: HWND,
+    btn_undo: HWND,
+    btn_redo: HWND,
     theme_btn_hwnd: HWND,
     log_visible: bool,
     allow_exit: bool,
@@ -1162,6 +1166,10 @@ fn sync_ui(state: &mut AppWindowState) {
         let _ = unsafe { EnableWindow(state.btn_recover, snap.phase == Phase::Faulted) };
         state.last_phase = Some(snap.phase);
     }
+    // SAFETY: Valid child BUTTON controls; enabled only while Idle with available history.
+    let _ = unsafe { EnableWindow(state.btn_undo, snap.phase == Phase::Idle && snap.can_undo) };
+    // SAFETY: Valid child BUTTON control; enabled only while Idle with available redo history.
+    let _ = unsafe { EnableWindow(state.btn_redo, snap.phase == Phase::Idle && snap.can_redo) };
 
     let log_text = wide(&state.controller.log_text());
     // SAFETY: `state.log_hwnd` is a valid EDIT control and `log_text` is NUL-terminated.
@@ -2060,6 +2068,14 @@ unsafe extern "system" fn wnd_proc(
                             Err(err) => show_error(st, err.to_string()),
                         }
                     }
+                    ID_BTN_UNDO => match st.controller.undo() {
+                        Ok(_) => sync_ui(st),
+                        Err(err) => show_error(st, err.to_string()),
+                    },
+                    ID_BTN_REDO => match st.controller.redo() {
+                        Ok(_) => sync_ui(st),
+                        Err(err) => show_error(st, err.to_string()),
+                    },
                     ID_BTN_REMOVE => {
                         let Some(idx) = selected_list_index(st.list_hwnd) else {
                             show_error(st, "Select an action to remove.".to_string());
@@ -2620,6 +2636,38 @@ pub fn run_app() -> Result<(), String> {
         hinstance,
         font,
     );
+    let btn_undo = create_child(
+        "BUTTON",
+        "Undo",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        416,
+        48,
+        44,
+        23,
+        hwnd,
+        ID_BTN_UNDO,
+        hinstance,
+        font,
+    );
+    // SAFETY: Disabled until an undoable edit occurs.
+    let _ = unsafe { EnableWindow(btn_undo, false) };
+    let btn_redo = create_child(
+        "BUTTON",
+        "Redo",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        464,
+        48,
+        44,
+        23,
+        hwnd,
+        ID_BTN_REDO,
+        hinstance,
+        font,
+    );
+    // SAFETY: Disabled until an edit is undone.
+    let _ = unsafe { EnableWindow(btn_redo, false) };
     create_child(
         "BUTTON",
         "Dup",
@@ -3999,6 +4047,8 @@ pub fn run_app() -> Result<(), String> {
         log_hwnd,
         toggle_log_hwnd,
         btn_recover,
+        btn_undo,
+        btn_redo,
         theme_btn_hwnd,
         log_visible: true,
         allow_exit: false,

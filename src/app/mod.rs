@@ -5,8 +5,12 @@
 //! hotkey conflicts before starting any run and recording bounded in-memory logs.
 
 use std::fmt;
+pub mod history;
+
 use std::sync::Arc;
 use std::time::Duration;
+
+use history::EditHistory;
 
 use crate::automation::control::{Control, ControlError, Phase};
 use crate::automation::engine::{
@@ -82,6 +86,8 @@ pub struct AppSnapshot {
     pub status_text: String,
     pub actions: Vec<String>,
     pub log: Vec<LogEntry>,
+    pub can_undo: bool,
+    pub can_redo: bool,
 }
 
 /// Maximum allowed length (in Unicode scalar values) for a single `TypeText` action.
@@ -940,6 +946,7 @@ pub struct AppController {
     engine: Option<EngineHandle>,
     log: ActivityLog,
     actions: Vec<EditableAction>,
+    edit_history: EditHistory<Vec<EditableAction>>,
     profiles: ProfileStore,
     storage: Option<StorageLocation>,
     persistence_read_only: bool,
@@ -986,6 +993,7 @@ impl AppController {
             )),
             log,
             actions: default_actions(),
+            edit_history: EditHistory::default_bounded(),
             profiles: ProfileStore::default_store(),
             storage: None,
             persistence_read_only: false,
@@ -1010,6 +1018,7 @@ impl AppController {
             LoadOutcome::Loaded { store } => {
                 self.actions = store.active_profile().actions.clone();
                 self.profiles = store;
+                self.edit_history.clear();
                 self.persistence_read_only = false;
                 self.log.info(format!(
                     "Loaded configuration ({mode_label} mode) from '{}'.",
@@ -1019,6 +1028,7 @@ impl AppController {
             LoadOutcome::DefaultLoaded { store, warning } => {
                 self.actions = store.active_profile().actions.clone();
                 self.profiles = store;
+                self.edit_history.clear();
                 self.persistence_read_only = false;
                 if let Some(w) = warning {
                     self.log.warn(w);
@@ -1029,12 +1039,14 @@ impl AppController {
                 }
             }
             LoadOutcome::ReadOnlyUnsupportedVersion { warning, .. } => {
+                self.edit_history.clear();
                 self.persistence_read_only = true;
                 self.log.error(warning);
             }
             LoadOutcome::RecoveredFromCorruption { store, warning, .. } => {
                 self.actions = store.active_profile().actions.clone();
                 self.profiles = store;
+                self.edit_history.clear();
                 self.persistence_read_only = false;
                 self.log.warn(warning);
             }
@@ -1131,6 +1143,7 @@ impl AppController {
             .actions
             .clone();
         self.actions = actions;
+        self.edit_history.clear();
         let name = self.profiles.active_profile().name.clone();
         self.log.info(format!("Switched to profile '{name}'."));
         self.persist_if_enabled();
@@ -1151,6 +1164,7 @@ impl AppController {
             .actions
             .clone();
         self.actions = actions;
+        self.edit_history.clear();
         self.log.info(format!("Created profile '{name}'."));
         self.persist_if_enabled();
         Ok(id)
@@ -1197,6 +1211,7 @@ impl AppController {
             .delete_profile(&active_id)
             .map_err(AppError::Profile)?;
         self.actions = self.profiles.active_profile().actions.clone();
+        self.edit_history.clear();
         self.log.info(format!("Deleted profile '{active_name}'."));
         self.persist_if_enabled();
         Ok(())
@@ -1294,6 +1309,7 @@ impl AppController {
             .select_profile(&new_id)
             .map_err(AppError::Profile)?;
         self.actions = self.profiles.active_profile().actions.clone();
+        self.edit_history.clear();
         let new_name = self.profiles.active_profile().name.clone();
         self.log
             .info(format!("Duplicated profile as '{new_name}'."));
@@ -1318,6 +1334,7 @@ impl AppController {
             .select_profile(&id)
             .map_err(AppError::Profile)?;
         self.actions = self.profiles.active_profile().actions.clone();
+        self.edit_history.clear();
         self.log
             .info(format!("Created profile '{name}' from template."));
         self.persist_if_enabled();
@@ -1389,9 +1406,44 @@ impl AppController {
         Ok(())
     }
 
+    pub fn can_undo(&self) -> bool {
+        self.edit_history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.edit_history.can_redo()
+    }
+
+    /// Restores the previous action-list snapshot while `Idle`.
+    pub fn undo(&mut self) -> Result<bool, AppError> {
+        self.ensure_idle()?;
+        let current = self.actions.clone();
+        let Some(prev) = self.edit_history.undo(current) else {
+            return Ok(false);
+        };
+        self.actions = prev;
+        self.log.info("Undid last action edit.");
+        self.persist_if_enabled();
+        Ok(true)
+    }
+
+    /// Re-applies a previously undone action-list snapshot while `Idle`.
+    pub fn redo(&mut self) -> Result<bool, AppError> {
+        self.ensure_idle()?;
+        let current = self.actions.clone();
+        let Some(next) = self.edit_history.redo(current) else {
+            return Ok(false);
+        };
+        self.actions = next;
+        self.log.info("Redid action edit.");
+        self.persist_if_enabled();
+        Ok(true)
+    }
+
     pub fn add_action(&mut self, action: EditableAction) -> Result<usize, AppError> {
         self.ensure_idle()?;
         let _ = action.to_interval_action().map_err(AppError::Validation)?;
+        self.edit_history.push_undo(self.actions.clone());
         self.actions.push(action);
         let idx = self.actions.len() - 1;
         let summary = self.actions[idx].summary();
@@ -1405,6 +1457,7 @@ impl AppController {
         if index >= self.actions.len() {
             return Err(AppError::InvalidActionIndex { index });
         }
+        self.edit_history.push_undo(self.actions.clone());
         let removed = self.actions.remove(index);
         self.log.info(format!(
             "Removed action {} ({}).",
@@ -1466,9 +1519,11 @@ impl AppController {
 
     pub fn toggle_action_enabled(&mut self, index: usize) -> Result<bool, AppError> {
         self.ensure_idle()?;
-        let Some(item) = self.actions.get_mut(index) else {
+        if index >= self.actions.len() {
             return Err(AppError::InvalidActionIndex { index });
-        };
+        }
+        self.edit_history.push_undo(self.actions.clone());
+        let item = &mut self.actions[index];
         item.enabled = !item.enabled;
         let now_enabled = item.enabled;
         let label = if now_enabled { "enabled" } else { "disabled" };
@@ -1483,6 +1538,7 @@ impl AppController {
             return Err(AppError::InvalidActionIndex { index });
         }
         let _ = action.to_interval_action().map_err(AppError::Validation)?;
+        self.edit_history.push_undo(self.actions.clone());
         let summary = action.summary();
         let prev_enabled = self.actions[index].enabled;
         self.actions[index] = EditableAction {
@@ -1503,6 +1559,7 @@ impl AppController {
             return Err(AppError::InvalidActionIndex { index });
         };
         let mut cloned = original.clone();
+        self.edit_history.push_undo(self.actions.clone());
         cloned.name = cloned
             .name
             .as_deref()
@@ -1597,6 +1654,7 @@ impl AppController {
             return Ok(0);
         }
         let target = index - 1;
+        self.edit_history.push_undo(self.actions.clone());
         self.swap_actions_and_remap(index, target);
         self.log
             .info(format!("Moved action {} up to {}.", index + 1, target + 1));
@@ -1615,6 +1673,7 @@ impl AppController {
             return Ok(index);
         }
         let target = index + 1;
+        self.edit_history.push_undo(self.actions.clone());
         self.swap_actions_and_remap(index, target);
         self.log.info(format!(
             "Moved action {} down to {}.",
@@ -2269,6 +2328,8 @@ impl AppController {
             status_text: format_status(phase),
             actions,
             log: self.log.entries(),
+            can_undo: self.edit_history.can_undo(),
+            can_redo: self.edit_history.can_redo(),
         }
     }
 
@@ -3425,6 +3486,81 @@ mod tests {
         ));
         assert!(matches!(
             ctrl.duplicate_active_profile(),
+            Err(AppError::EditWhileRunning {
+                phase: Phase::Running
+            })
+        ));
+        ctrl.stop();
+        wait_phase(&mut ctrl, Phase::Idle);
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn undo_redo_across_action_edits_clears_on_profile_switch_and_rejects_when_running() {
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        let initial_len = ctrl.actions().len();
+        assert!(!ctrl.can_undo());
+        assert!(!ctrl.can_redo());
+
+        // Add -> Undo -> Redo.
+        let idx = ctrl
+            .add_action(EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::K),
+                Duration::from_secs(2),
+                Duration::ZERO,
+            ))
+            .unwrap();
+        assert_eq!(ctrl.actions().len(), initial_len + 1);
+        assert!(ctrl.can_undo());
+        assert!(ctrl.undo().unwrap());
+        assert_eq!(ctrl.actions().len(), initial_len);
+        assert!(ctrl.can_redo());
+        assert!(ctrl.redo().unwrap());
+        assert_eq!(ctrl.actions().len(), initial_len + 1);
+
+        // Update -> Undo.
+        ctrl.update_action(
+            idx,
+            EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::L),
+                Duration::from_secs(3),
+                Duration::ZERO,
+            )
+            .with_name(Some("Renamed".to_string())),
+        )
+        .unwrap();
+        assert_eq!(ctrl.actions()[idx].name.as_deref(), Some("Renamed"));
+        assert!(!ctrl.can_redo()); // cleared by new edit
+        assert!(ctrl.undo().unwrap());
+        assert_eq!(ctrl.actions()[idx].name, None);
+
+        // Remove -> Undo.
+        ctrl.remove_action(idx).unwrap();
+        assert_eq!(ctrl.actions().len(), initial_len);
+        assert!(ctrl.undo().unwrap());
+        assert_eq!(ctrl.actions().len(), initial_len + 1);
+
+        // Profile switch clears history.
+        let p2 = ctrl.create_profile("Second").unwrap();
+        assert!(!ctrl.can_undo());
+        assert!(!ctrl.can_redo());
+        assert!(!ctrl.undo().unwrap());
+
+        // Rejected while Running.
+        let _ = ctrl.select_profile(&p2);
+        let _run_gen = ctrl.start().unwrap();
+        assert_eq!(ctrl.snapshot().phase, Phase::Running);
+        assert!(matches!(
+            ctrl.undo(),
+            Err(AppError::EditWhileRunning {
+                phase: Phase::Running
+            })
+        ));
+        assert!(matches!(
+            ctrl.redo(),
             Err(AppError::EditWhileRunning {
                 phase: Phase::Running
             })
