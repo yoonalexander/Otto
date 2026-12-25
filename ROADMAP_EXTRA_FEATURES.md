@@ -71,10 +71,14 @@ Complete the existing product before adding new features:
 | Text typing (Unicode) | Enter predefined text via `KEYEVENTF_UNICODE` (no clipboard; **never logged**). | High | **Implemented (B4)** |
 | Multimedia keys | Volume Mute/Down/Up and Media Next/Prev/Play-Pause (`113` keys + `8` modifiers). | High | **Implemented (B5)** |
 | Individual action testing | Execute a single selected action once without starting the full profile. | High | **Implemented (B6)** |
-| Customizable global hotkeys | Rebind Start/Pause and Emergency Stop directly in Settings. | High | v0.3.0 |
-| Action duplication | Duplicate an existing action instead of recreating it. | High | v0.3.0 |
-| Action reordering | Move actions up/down (or drag-and-drop) without breaking dependencies. | High | v0.3.0 |
-| Profile duplication | Clone an existing profile into a new one. | Medium | v0.3.0 |
+| Customizable global hotkeys | Rebind Start/Pause and Emergency Stop live via Hotkeys dialog (with rollback on failure). | High | **Implemented (C4)** |
+| Action duplication | Duplicate an existing action with chain target remapping. | High | **Implemented (C1)** |
+| Action reordering | Move actions up/down without breaking `Before`/`After` chains. | High | **Implemented (C1)** |
+| Named actions | Optional custom display name per action (privacy-safe for `TypeText`). | High | **Implemented (C1)** |
+| Undo / redo editing | Bounded undo/redo snapshot history (`50` steps) for profile edits. | High | **Implemented (C3)** |
+| Profile duplication | Clone an existing profile into a new one with unique copy naming. | Medium | **Implemented (C2)** |
+| Built-in profile templates | Starter templates (`Keep Active`, `Fast Left Clicker`, `Dashboard Refresh`). | Medium | **Implemented (C2)** |
+| Live execution stats | Low-overhead visible stats bar (`0%` idle/tray CPU, no `SetTimer` polling). | High | **Implemented (C5)** |
 | Profile renaming | UI control for existing `ProfileStore::rename_profile`. | Medium | **Complete (FIX-5)** |
 | Single-instance protection | Prevent two Otto processes from colliding. | High | **Complete (FIX-10)** |
 

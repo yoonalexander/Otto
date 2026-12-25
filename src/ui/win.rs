@@ -157,6 +157,7 @@ const ID_HK_STOP_ALT: usize = 1074;
 const ID_HK_STOP_WIN: usize = 1075;
 const ID_HK_APPLY: usize = 1076;
 const ID_HK_CANCEL: usize = 1077;
+const ID_STATS_LABEL: usize = 1078;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
@@ -237,6 +238,7 @@ struct AppWindowState {
     btn_redo: HWND,
     btn_start: HWND,
     btn_stop: HWND,
+    stats_hwnd: HWND,
     theme_btn_hwnd: HWND,
     log_visible: bool,
     allow_exit: bool,
@@ -1203,6 +1205,9 @@ fn sync_ui(state: &mut AppWindowState) {
     let log_text = wide(&state.controller.log_text());
     // SAFETY: `state.log_hwnd` is a valid EDIT control and `log_text` is NUL-terminated.
     let _ = unsafe { SetWindowTextW(state.log_hwnd, PCWSTR(log_text.as_ptr())) };
+    let stats_text = wide(&snap.stats.format_summary());
+    // SAFETY: `state.stats_hwnd` is a valid STATIC control and `stats_text` is NUL-terminated.
+    let _ = unsafe { SetWindowTextW(state.stats_hwnd, PCWSTR(stats_text.as_ptr())) };
 }
 
 fn window_state_mut<'a>(hwnd: HWND) -> Option<&'a mut AppWindowState> {
@@ -4337,7 +4342,7 @@ pub fn run_app() -> Result<(), String> {
         font,
     );
 
-    // Row 6: Activity log
+    // Row 6: Activity log + low-overhead stats bar (updated only inside `sync_ui`)
     let log_hwnd = create_child(
         "EDIT",
         "",
@@ -4346,9 +4351,23 @@ pub fn run_app() -> Result<(), String> {
         16,
         466,
         612,
-        186,
+        168,
         hwnd,
         ID_LOG_EDIT,
+        hinstance,
+        font,
+    );
+    let stats_hwnd = create_child(
+        "STATIC",
+        &initial_snap.stats.format_summary(),
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        16,
+        639,
+        612,
+        20,
+        hwnd,
+        ID_STATS_LABEL,
         hinstance,
         font,
     );
@@ -4457,6 +4476,7 @@ pub fn run_app() -> Result<(), String> {
         btn_redo,
         btn_start,
         btn_stop,
+        stats_hwnd,
         theme_btn_hwnd,
         log_visible: true,
         allow_exit: false,

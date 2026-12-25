@@ -8,7 +8,7 @@ use std::fmt;
 pub mod history;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use history::EditHistory;
 
@@ -77,6 +77,43 @@ pub enum SystemPowerEvent {
     SessionUnlock,
 }
 
+/// Low-overhead runtime execution statistics (never claims target-app processing).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExecutionStats {
+    /// Count of actions accepted by the OS input sink (does not imply target-app processing).
+    pub dispatched_count: u64,
+    /// Count of dispatch errors reported by the engine.
+    pub error_count: u64,
+    /// Plain-language reason for the most recent stop or fault.
+    pub last_stop_reason: Option<String>,
+    /// Monotonic timestamp when the current run started (if active).
+    pub run_started_at: Option<Instant>,
+    /// Frozen elapsed duration of the most recent completed/stopped run.
+    pub last_elapsed: Duration,
+}
+
+impl ExecutionStats {
+    /// Current elapsed duration (live while running, frozen after stop).
+    pub fn elapsed(&self) -> Duration {
+        match self.run_started_at {
+            Some(start) => start.elapsed(),
+            None => self.last_elapsed,
+        }
+    }
+
+    /// Compact one-line summary suitable for a low-overhead status bar.
+    pub fn format_summary(&self) -> String {
+        let secs = self.elapsed().as_secs();
+        let mins = secs / 60;
+        let rem_secs = secs % 60;
+        let reason = self.last_stop_reason.as_deref().unwrap_or("—");
+        format!(
+            "Dispatched: {} \u{00B7} Errors: {} \u{00B7} Elapsed: {:02}:{:02} \u{00B7} Last stop: {}",
+            self.dispatched_count, self.error_count, mins, rem_secs, reason
+        )
+    }
+}
+
 /// Read-only snapshot handed to the UI layer for rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppSnapshot {
@@ -88,6 +125,7 @@ pub struct AppSnapshot {
     pub log: Vec<LogEntry>,
     pub can_undo: bool,
     pub can_redo: bool,
+    pub stats: ExecutionStats,
 }
 
 /// Maximum allowed length (in Unicode scalar values) for a single `TypeText` action.
@@ -958,6 +996,7 @@ pub struct AppController {
     wall_clock: Arc<dyn WallClock>,
     hotkeys: Vec<HotkeyBinding>,
     active_run_gen: Option<u64>,
+    stats: ExecutionStats,
     emergency_stop_available: bool,
     emergency_stop_reason: Option<String>,
 }
@@ -1005,6 +1044,7 @@ impl AppController {
             wall_clock: Arc::new(FallbackWallClock),
             hotkeys: HotkeyBinding::default_bindings(),
             active_run_gen: None,
+            stats: ExecutionStats::default(),
             emergency_stop_available: true,
             emergency_stop_reason: None,
         }
@@ -2325,6 +2365,11 @@ impl AppController {
             match event {
                 EngineEvent::Started { run_gen } => {
                     self.active_run_gen = Some(run_gen);
+                    self.stats.dispatched_count = 0;
+                    self.stats.error_count = 0;
+                    self.stats.last_elapsed = Duration::ZERO;
+                    self.stats.run_started_at = Some(Instant::now());
+                    self.stats.last_stop_reason = None;
                     self.log.info(format!("Run #{run_gen} started."));
                 }
                 EngineEvent::Paused { run_gen } => {
@@ -2342,9 +2387,17 @@ impl AppController {
                     if self.active_run_gen == Some(run_gen) {
                         self.active_run_gen = None;
                     }
+                    if let Some(started) = self.stats.run_started_at.take() {
+                        self.stats.last_elapsed = started.elapsed();
+                    }
+                    self.stats.last_stop_reason = Some("Stopped cleanly".to_string());
                     self.log.info(format!("Run #{run_gen} stopped cleanly."));
                 }
                 EngineEvent::Faulted { detail } => {
+                    if let Some(started) = self.stats.run_started_at.take() {
+                        self.stats.last_elapsed = started.elapsed();
+                    }
+                    self.stats.last_stop_reason = Some("Faulted".to_string());
                     self.log.error(format!("Engine fault: {detail}"));
                 }
                 EngineEvent::ShutdownComplete { clean, detail } => {
@@ -2361,6 +2414,7 @@ impl AppController {
                     run_gen,
                     action_index,
                 } => {
+                    self.stats.dispatched_count = self.stats.dispatched_count.saturating_add(1);
                     self.log.info(format!(
                         "Run #{run_gen}: dispatched action {}.",
                         action_index + 1
@@ -2371,6 +2425,7 @@ impl AppController {
                     action_index,
                     detail,
                 } => {
+                    self.stats.error_count = self.stats.error_count.saturating_add(1);
                     self.log.warn(format!(
                         "Run #{run_gen}: action {} failed: {detail}",
                         action_index + 1
@@ -2401,6 +2456,7 @@ impl AppController {
             log: self.log.entries(),
             can_undo: self.edit_history.can_undo(),
             can_redo: self.edit_history.can_redo(),
+            stats: self.stats.clone(),
         }
     }
 
@@ -3700,6 +3756,38 @@ mod tests {
         ));
         ctrl.stop();
         wait_phase(&mut ctrl, Phase::Idle);
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn execution_stats_track_dispatches_errors_and_stop_reason() {
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        assert_eq!(ctrl.snapshot().stats.dispatched_count, 0);
+        assert_eq!(ctrl.snapshot().stats.error_count, 0);
+
+        // Single-action test run dispatches once and stops cleanly.
+        let _g1 = ctrl.test_action(0).unwrap();
+        wait_phase(&mut ctrl, Phase::Idle);
+        let snap1 = ctrl.snapshot();
+        assert_eq!(snap1.stats.dispatched_count, 1);
+        assert_eq!(snap1.stats.error_count, 0);
+        assert_eq!(
+            snap1.stats.last_stop_reason.as_deref(),
+            Some("Stopped cleanly")
+        );
+        let summary = snap1.stats.format_summary();
+        assert!(summary.contains("Dispatched: 1"));
+        assert!(summary.contains("Errors: 0"));
+        assert!(summary.contains("Last stop: Stopped cleanly"));
+        assert!(!summary.to_ascii_lowercase().contains("processed"));
+
+        // Second run resets counts cleanly.
+        let _g2 = ctrl.test_action(0).unwrap();
+        wait_phase(&mut ctrl, Phase::Idle);
+        let snap2 = ctrl.snapshot();
+        assert_eq!(snap2.stats.dispatched_count, 1);
+        assert_eq!(snap2.stats.error_count, 0);
         assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
     }
 }
