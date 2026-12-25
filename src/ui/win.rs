@@ -48,7 +48,7 @@ use crate::app::{
     ActionTrigger, AppController, EditableAction, EditableActionKind, LocalDateTime, MousePosMode,
     RunMode, STANDALONE_MODIFIER_KEY_LABEL, SystemPowerEvent, WallClock, duration_to_hmsms,
     parse_action_fields_with_modifiers, parse_execution_options, parse_interval_hmsms,
-    parse_mouse_action_fields_with_mode, parse_trigger_fields,
+    parse_mouse_action_fields_with_mode, parse_scroll_action_fields, parse_trigger_fields,
 };
 use crate::automation::control::Phase;
 use crate::display::win::WinDisplayProvider;
@@ -126,6 +126,8 @@ const ID_EDIT_COUNTDOWN: usize = 1049;
 const ID_EDIT_MAX_RUNS: usize = 1050;
 const ID_EDIT_MAX_DUR: usize = 1051;
 const ID_CHK_IMMEDIATE_FIRST: usize = 1052;
+const ID_SCROLL_DIR_COMBO: usize = 1053;
+const ID_EDIT_SCROLL_AMOUNT: usize = 1054;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
@@ -168,6 +170,11 @@ struct AppWindowState {
     mouse_px_label: HWND,
     btn_mouse_capture: HWND,
     btn_pick_pos: HWND,
+    scroll_dir_label: HWND,
+    scroll_dir_combo: HWND,
+    scroll_amount_label: HWND,
+    scroll_amount_edit: HWND,
+    scroll_hint_label: HWND,
     when_combo: HWND,
     trigger_target_label: HWND,
     trigger_target_edit: HWND,
@@ -290,7 +297,7 @@ fn selected_list_index(hwnd: HWND) -> Option<usize> {
 }
 
 fn sync_editor_visibility(st: &AppWindowState) {
-    // SAFETY: `st.type_combo` is a valid COMBOBOX (`0 = Keyboard`, `1 = Mouse`).
+    // SAFETY: `st.type_combo` is a valid COMBOBOX (`0 = Keyboard`, `1 = Mouse`, `2 = Scroll`).
     let type_sel = unsafe {
         SendMessageW(
             st.type_combo,
@@ -300,9 +307,12 @@ fn sync_editor_visibility(st: &AppWindowState) {
         )
     }
     .0;
+    let is_kb = type_sel == 0;
     let is_mouse = type_sel == 1;
-    let kb_show = if is_mouse { SW_HIDE } else { SW_SHOW };
+    let is_scroll = type_sel == 2;
+    let kb_show = if is_kb { SW_SHOW } else { SW_HIDE };
     let mouse_show = if is_mouse { SW_SHOW } else { SW_HIDE };
+    let scroll_show = if is_scroll { SW_SHOW } else { SW_HIDE };
 
     for hwnd in [
         st.kb_key_label,
@@ -329,6 +339,16 @@ fn sync_editor_visibility(st: &AppWindowState) {
     ] {
         // SAFETY: Valid child control handle belonging to the main window.
         let _ = unsafe { ShowWindow(hwnd, mouse_show) };
+    }
+    for hwnd in [
+        st.scroll_dir_label,
+        st.scroll_dir_combo,
+        st.scroll_amount_label,
+        st.scroll_amount_edit,
+        st.scroll_hint_label,
+    ] {
+        // SAFETY: Valid child control handle belonging to the main window.
+        let _ = unsafe { ShowWindow(hwnd, scroll_show) };
     }
 
     // SAFETY: `st.mouse_pos_combo` is a valid COMBOBOX (`0 = Current`, `1 = Fixed`, `2 = Relative`).
@@ -523,6 +543,28 @@ fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
         )?;
         action.interval = interval;
         return Ok(action.with_trigger(trigger));
+    }
+
+    if type_sel == 2 {
+        // SAFETY: `st.scroll_dir_combo` is a valid COMBOBOX (`Up`, `Down`, `Right`, `Left`).
+        let dir_sel = unsafe {
+            SendMessageW(
+                st.scroll_dir_combo,
+                CB_GETCURSEL,
+                Some(WPARAM(0)),
+                Some(LPARAM(0)),
+            )
+        }
+        .0;
+        let dir_idx = if dir_sel >= 0 { dir_sel as usize } else { 0 };
+        let mut action = parse_scroll_action_fields(
+            dir_idx,
+            &get_edit_text(st.scroll_amount_edit),
+            parsed_interval,
+            trigger,
+        )?;
+        action.interval = interval;
+        return Ok(action);
     }
 
     // SAFETY: `st.key_combo` is a valid COMBOBOX (`0 = (Modifier only)`, `1.. = Key::ALL`).
@@ -723,6 +765,35 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
                 }
             }
             set_checked(st.chk_restore_cursor, restore_cursor);
+        }
+        EditableActionKind::Scroll { vertical, delta } => {
+            // SAFETY: Selects `Scroll` (index 2) in `st.type_combo`.
+            let _ = unsafe {
+                SendMessageW(
+                    st.type_combo,
+                    CB_SETCURSEL,
+                    Some(WPARAM(2)),
+                    Some(LPARAM(0)),
+                )
+            };
+            let dir_idx = match (vertical, delta >= 0) {
+                (true, true) => 0,
+                (true, false) => 1,
+                (false, true) => 2,
+                (false, false) => 3,
+            };
+            // SAFETY: `st.scroll_dir_combo` is a valid COMBOBOX.
+            let _ = unsafe {
+                SendMessageW(
+                    st.scroll_dir_combo,
+                    CB_SETCURSEL,
+                    Some(WPARAM(dir_idx)),
+                    Some(LPARAM(0)),
+                )
+            };
+            let amt = wide(&delta.unsigned_abs().to_string());
+            // SAFETY: `st.scroll_amount_edit` is a valid EDIT control.
+            let _ = unsafe { SetWindowTextW(st.scroll_amount_edit, PCWSTR(amt.as_ptr())) };
         }
     }
     match item.trigger {
@@ -2235,7 +2306,7 @@ pub fn run_app() -> Result<(), String> {
         hinstance,
         font,
     );
-    for label in ["Keyboard", "Mouse"] {
+    for label in ["Keyboard", "Mouse", "Scroll"] {
         let s = wide(label);
         // SAFETY: `type_combo` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
         let _ = unsafe {
@@ -2684,6 +2755,99 @@ pub fn run_app() -> Result<(), String> {
         498,
         280,
         24,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+
+    // Row 3b (Scroll group — overlapping same row, shown ONLY when Type == Scroll)
+    let scroll_dir_label = create_child(
+        "STATIC",
+        "Dir:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        16,
+        280,
+        28,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let scroll_dir_combo = create_child(
+        "COMBOBOX",
+        "",
+        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
+        WINDOW_EX_STYLE(0),
+        46,
+        276,
+        88,
+        120,
+        hwnd,
+        ID_SCROLL_DIR_COMBO,
+        hinstance,
+        font,
+    );
+    for dir_label in ["Up", "Down", "Right", "Left"] {
+        let s = wide(dir_label);
+        // SAFETY: `scroll_dir_combo` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
+        let _ = unsafe {
+            SendMessageW(
+                scroll_dir_combo,
+                CB_ADDSTRING,
+                Some(WPARAM(0)),
+                Some(LPARAM(s.as_ptr() as isize)),
+            )
+        };
+    }
+    // SAFETY: Defaults scroll direction to `Up` (index 0).
+    let _ = unsafe {
+        SendMessageW(
+            scroll_dir_combo,
+            CB_SETCURSEL,
+            Some(WPARAM(0)),
+            Some(LPARAM(0)),
+        )
+    };
+    let scroll_amount_label = create_child(
+        "STATIC",
+        "Amount:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        148,
+        280,
+        48,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let scroll_amount_edit = create_child(
+        "EDIT",
+        "120",
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        200,
+        276,
+        64,
+        24,
+        hwnd,
+        ID_EDIT_SCROLL_AMOUNT,
+        hinstance,
+        font,
+    );
+    let scroll_hint_label = create_child(
+        "STATIC",
+        "(120 = 1 notch)",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        274,
+        280,
+        120,
         22,
         hwnd,
         0,
@@ -3286,6 +3450,11 @@ pub fn run_app() -> Result<(), String> {
         mouse_px_label,
         btn_mouse_capture,
         btn_pick_pos,
+        scroll_dir_label,
+        scroll_dir_combo,
+        scroll_amount_label,
+        scroll_amount_edit,
+        scroll_hint_label,
         when_combo,
         trigger_target_label,
         trigger_target_edit,

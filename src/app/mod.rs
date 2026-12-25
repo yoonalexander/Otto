@@ -93,6 +93,10 @@ pub enum EditableActionKind {
         position: MousePosition,
         restore_cursor: bool,
     },
+    Scroll {
+        vertical: bool,
+        delta: i32,
+    },
 }
 
 impl EditableActionKind {
@@ -103,6 +107,15 @@ impl EditableActionKind {
             EditableActionKind::Mouse {
                 button, position, ..
             } => format!("{button} click at {position}"),
+            EditableActionKind::Scroll { vertical, delta } => {
+                let dir = match (*vertical, *delta >= 0) {
+                    (true, true) => "Up",
+                    (true, false) => "Down",
+                    (false, true) => "Right",
+                    (false, false) => "Left",
+                };
+                format!("Scroll {dir} ({delta})")
+            }
         }
     }
 }
@@ -156,6 +169,17 @@ impl EditableAction {
         }
     }
 
+    /// Convenience constructor for a mouse scroll action entry.
+    pub const fn scroll(enabled: bool, vertical: bool, delta: i32, interval: Duration) -> Self {
+        Self {
+            enabled,
+            kind: EditableActionKind::Scroll { vertical, delta },
+            interval,
+            hold: Duration::ZERO,
+            trigger: ActionTrigger::Interval,
+        }
+    }
+
     /// Sets the execution trigger (`Interval`, `Before`, or `After`).
     pub const fn with_trigger(mut self, trigger: ActionTrigger) -> Self {
         self.trigger = trigger;
@@ -185,6 +209,12 @@ impl EditableAction {
                 let m = MouseAction::with_hold(button, position, self.hold, restore_cursor)
                     .map_err(|e| e.to_string())?;
                 ActionTarget::Mouse(m)
+            }
+            EditableActionKind::Scroll { vertical, delta } => {
+                if delta == 0 {
+                    return Err("Scroll amount must be greater than 0.".to_string());
+                }
+                ActionTarget::MouseScroll { vertical, delta }
             }
         };
         Ok(IntervalAction {
@@ -342,6 +372,34 @@ pub fn parse_execution_options(
         max_duration,
         immediate_first,
     })
+}
+
+/// Parses a scroll action from UI fields (`direction_idx`: `0`=Up, `1`=Down, `2`=Right,
+/// `3`=Left; `amount_str`: positive integer `1..=12000`, `120` = 1 standard notch).
+pub fn parse_scroll_action_fields(
+    direction_idx: usize,
+    amount_str: &str,
+    interval: Duration,
+    trigger: ActionTrigger,
+) -> Result<EditableAction, String> {
+    if matches!(trigger, ActionTrigger::Interval) && interval.is_zero() {
+        return Err("Interval must be greater than 0 ms.".to_string());
+    }
+    let amount: i32 = amount_str
+        .trim()
+        .parse()
+        .map_err(|_| "Scroll amount must be a whole number (1–12000).".to_string())?;
+    if !(1..=12_000).contains(&amount) {
+        return Err("Scroll amount must be between 1 and 12000 (120 = 1 notch).".to_string());
+    }
+    let (vertical, delta) = match direction_idx {
+        0 => (true, amount),
+        1 => (true, -amount),
+        2 => (false, amount),
+        3 => (false, -amount),
+        _ => return Err("Invalid scroll direction.".to_string()),
+    };
+    Ok(EditableAction::scroll(true, vertical, delta, interval).with_trigger(trigger))
 }
 
 /// 3-way mouse position mode shown in the editor UI.
@@ -1055,6 +1113,10 @@ impl AppController {
                     m.hold(),
                 )
                 .with_trigger(item.trigger),
+                ActionTarget::MouseScroll { vertical, delta } => {
+                    EditableAction::scroll(true, vertical, delta, item.interval)
+                        .with_trigger(item.trigger)
+                }
             })
             .collect();
         self.plan = plan;
@@ -1366,7 +1428,7 @@ impl AppController {
                     .iter()
                     .filter_map(|a| match a.target {
                         ActionTarget::Keyboard(kb) => Some(kb),
-                        ActionTarget::Mouse(_) => None,
+                        ActionTarget::Mouse(_) | ActionTarget::MouseScroll { .. } => None,
                     })
                     .collect();
                 (RunPlan::Interval(plan), kbs)
@@ -2552,5 +2614,48 @@ mod tests {
         assert!(parse_execution_options("", "abc", "", false).is_err());
         assert!(parse_execution_options("", "", "0", false).is_err());
         assert!(parse_execution_options("", "", "-5", false).is_err());
+    }
+
+    #[test]
+    fn parse_scroll_action_fields_validates_direction_and_amount() {
+        let up =
+            parse_scroll_action_fields(0, "120", Duration::from_secs(1), ActionTrigger::Interval)
+                .unwrap();
+        assert_eq!(
+            up.kind,
+            EditableActionKind::Scroll {
+                vertical: true,
+                delta: 120
+            }
+        );
+        assert!(up.format_row(0).contains("Scroll Up (120)"));
+
+        let down =
+            parse_scroll_action_fields(1, "240", Duration::from_secs(1), ActionTrigger::Interval)
+                .unwrap();
+        assert!(down.format_row(0).contains("Scroll Down (-240)"));
+
+        let right =
+            parse_scroll_action_fields(2, "120", Duration::from_secs(1), ActionTrigger::Interval)
+                .unwrap();
+        assert!(right.format_row(0).contains("Scroll Right (120)"));
+
+        let left =
+            parse_scroll_action_fields(3, "120", Duration::from_secs(1), ActionTrigger::Interval)
+                .unwrap();
+        assert!(left.format_row(0).contains("Scroll Left (-120)"));
+
+        assert!(
+            parse_scroll_action_fields(0, "0", Duration::from_secs(1), ActionTrigger::Interval)
+                .is_err()
+        );
+        assert!(
+            parse_scroll_action_fields(0, "-120", Duration::from_secs(1), ActionTrigger::Interval)
+                .is_err()
+        );
+        assert!(
+            parse_scroll_action_fields(0, "99999", Duration::from_secs(1), ActionTrigger::Interval)
+                .is_err()
+        );
     }
 }

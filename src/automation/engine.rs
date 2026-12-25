@@ -27,11 +27,12 @@ use crate::scheduler::sequence::{SequencePlan, SequenceRunner};
 
 use super::control::{Control, ControlError, DispatchRefused, Phase, WaitOutcome};
 
-/// Either a keyboard or mouse action executed on an interval tick.
+/// Either a keyboard, mouse click, or mouse scroll action executed by the engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ActionTarget {
     Keyboard(KeyboardAction),
     Mouse(MouseAction),
+    MouseScroll { vertical: bool, delta: i32 },
 }
 
 impl ActionTarget {
@@ -39,6 +40,7 @@ impl ActionTarget {
         match self {
             ActionTarget::Keyboard(a) => a.hold(),
             ActionTarget::Mouse(a) => a.hold(),
+            ActionTarget::MouseScroll { .. } => Duration::ZERO,
         }
     }
 }
@@ -968,6 +970,16 @@ fn execute_chain(
                 .dispatch(res.mouse_sink, &events)
                 .map_err(|e| e.to_string())
         }
+        ActionTarget::MouseScroll { vertical, delta } => {
+            let ev = if vertical {
+                MouseEvent::ScrollVertical { delta }
+            } else {
+                MouseEvent::ScrollHorizontal { delta }
+            };
+            res.held_mouse
+                .dispatch(res.mouse_sink, &[ev])
+                .map_err(|e| e.to_string())
+        }
     });
 
     match press_res {
@@ -1045,6 +1057,7 @@ fn execute_chain(
             .held_mouse
             .dispatch(res.mouse_sink, &[MouseEvent::ButtonUp(mouse.button())])
             .map_err(|e| e.to_string()),
+        ActionTarget::MouseScroll { .. } => Ok(()),
     };
     if let Err(detail) = release_res {
         let _ = event_tx.send(EngineEvent::DispatchFailed {
@@ -1143,6 +1156,16 @@ fn dispatch_single_target(
                 .dispatch(res.mouse_sink, &events)
                 .map_err(|e| e.to_string())
         }
+        ActionTarget::MouseScroll { vertical, delta } => {
+            let ev = if vertical {
+                MouseEvent::ScrollVertical { delta }
+            } else {
+                MouseEvent::ScrollHorizontal { delta }
+            };
+            res.held_mouse
+                .dispatch(res.mouse_sink, &[ev])
+                .map_err(|e| e.to_string())
+        }
     });
 
     match press_res {
@@ -1219,6 +1242,7 @@ fn dispatch_single_target(
             .held_mouse
             .dispatch(res.mouse_sink, &[MouseEvent::ButtonUp(mouse.button())])
             .map_err(|e| e.to_string()),
+        ActionTarget::MouseScroll { .. } => Ok(()),
     };
     if let Err(detail) = release_res {
         let _ = event_tx.send(EngineEvent::DispatchFailed {
@@ -2331,6 +2355,67 @@ mod tests {
         }
         assert_eq!(imm_count, 1);
 
+        assert_eq!(
+            engine.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+    }
+
+    #[test]
+    fn mouse_scroll_dispatches_vertical_and_horizontal_events() {
+        let log: Arc<Mutex<Vec<MouseEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        struct LogMouseSink(Arc<Mutex<Vec<MouseEvent>>>);
+        impl MouseSink for LogMouseSink {
+            fn dispatch(&mut self, events: &[MouseEvent]) -> Result<(), DispatchError> {
+                self.0.lock().unwrap().extend_from_slice(events);
+                Ok(())
+            }
+        }
+
+        let engine = EngineHandle::spawn_with_mouse(
+            Box::new(MockInput::new()),
+            Box::new(LogMouseSink(Arc::clone(&log))),
+            Box::new(MonotonicClock::new()),
+        );
+        let actions = vec![
+            ActionTarget::MouseScroll {
+                vertical: true,
+                delta: -120,
+            },
+            ActionTarget::MouseScroll {
+                vertical: false,
+                delta: 240,
+            },
+        ];
+        let plan = SequencePlan::new(
+            vec![
+                crate::scheduler::sequence::SequenceStep {
+                    action_index: 0,
+                    delay_before: Duration::ZERO,
+                    hold: Duration::ZERO,
+                },
+                crate::scheduler::sequence::SequenceStep {
+                    action_index: 1,
+                    delay_before: Duration::ZERO,
+                    hold: Duration::ZERO,
+                },
+            ],
+            crate::scheduler::sequence::SequenceRepeat::Once,
+        )
+        .unwrap();
+        let _ = engine
+            .start_run(RunPlan::Sequence { actions, plan })
+            .unwrap();
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+
+        let events = log.lock().unwrap().clone();
+        assert_eq!(
+            events,
+            vec![
+                MouseEvent::ScrollVertical { delta: -120 },
+                MouseEvent::ScrollHorizontal { delta: 240 },
+            ]
+        );
         assert_eq!(
             engine.shutdown(Duration::from_secs(1)),
             ShutdownResult::Clean

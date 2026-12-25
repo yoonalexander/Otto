@@ -425,6 +425,12 @@ pub fn serialize_store(store: &ProfileStore) -> String {
                         "          \"restore_cursor\": {restore_cursor},\n"
                     ));
                 }
+                EditableActionKind::Scroll { vertical, delta } => {
+                    let axis = if vertical { "vertical" } else { "horizontal" };
+                    out.push_str("          \"type\": \"scroll\",\n");
+                    out.push_str(&format!("          \"axis\": \"{axis}\",\n"));
+                    out.push_str(&format!("          \"delta\": {delta},\n"));
+                }
             }
 
             match action.trigger {
@@ -595,6 +601,20 @@ pub fn parse_store(input: &str) -> Result<ProfileStore, StorageError> {
                     };
                     let restore_cursor = get_bool(a_obj, "restore_cursor")?;
                     EditableAction::mouse(enabled, button, position, restore_cursor, interval, hold)
+                }
+                "scroll" => {
+                    let axis = get_string(a_obj, "axis")?;
+                    let vertical = match axis.as_str() {
+                        "vertical" => true,
+                        "horizontal" => false,
+                        other => {
+                            return Err(StorageError::Corrupt {
+                                detail: format!("unknown scroll axis '{other}'"),
+                            });
+                        }
+                    };
+                    let delta = get_i32(a_obj, "delta")?;
+                    EditableAction::scroll(enabled, vertical, delta, interval)
                 }
                 other => {
                     return Err(StorageError::Corrupt {
@@ -1313,6 +1333,8 @@ mod tests {
                     .with_trigger(ActionTrigger::Broken {
                         deleted_target_1based: 2,
                     }),
+                    EditableAction::scroll(true, true, -120, Duration::from_secs(2)),
+                    EditableAction::scroll(false, false, 240, Duration::from_secs(3)),
                 ],
             )
             .unwrap();

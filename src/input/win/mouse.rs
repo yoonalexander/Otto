@@ -5,10 +5,10 @@
 
 use windows::Win32::Foundation::{GetLastError, POINT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
-    SendInput,
+    INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
+    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
@@ -136,6 +136,8 @@ pub fn build_mouse_input_with_cursor(
                 MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
             )
         }
+        MouseEvent::ScrollVertical { delta } => (0, 0, delta as u32, MOUSEEVENTF_WHEEL),
+        MouseEvent::ScrollHorizontal { delta } => (0, 0, delta as u32, MOUSEEVENTF_HWHEEL),
     };
 
     Ok(INPUT {
@@ -362,6 +364,20 @@ mod tests {
         let mi = unsafe { x2_up.Anonymous.mi };
         assert_eq!(mi.dwFlags, MOUSEEVENTF_XUP);
         assert_eq!(mi.mouseData, 2);
+
+        let vscroll =
+            build_mouse_input(MouseEvent::ScrollVertical { delta: -120 }, bounds()).unwrap();
+        // SAFETY: `vscroll.r#type` is `INPUT_MOUSE`, so reading `mi` is valid.
+        let mi = unsafe { vscroll.Anonymous.mi };
+        assert_eq!(mi.dwFlags, MOUSEEVENTF_WHEEL);
+        assert_eq!(mi.mouseData as i32, -120);
+
+        let hscroll =
+            build_mouse_input(MouseEvent::ScrollHorizontal { delta: 240 }, bounds()).unwrap();
+        // SAFETY: `hscroll.r#type` is `INPUT_MOUSE`, so reading `mi` is valid.
+        let mi = unsafe { hscroll.Anonymous.mi };
+        assert_eq!(mi.dwFlags, MOUSEEVENTF_HWHEEL);
+        assert_eq!(mi.mouseData as i32, 240);
     }
 
     #[test]

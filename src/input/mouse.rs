@@ -197,13 +197,15 @@ impl fmt::Display for MouseAction {
     }
 }
 
-/// A single mouse transition or move event.
+/// A single mouse transition, move, or scroll-wheel event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MouseEvent {
     ButtonDown(MouseButton),
     ButtonUp(MouseButton),
     MoveTo { x: i32, y: i32 },
     MoveRelative { dx: i32, dy: i32 },
+    ScrollVertical { delta: i32 },
+    ScrollHorizontal { delta: i32 },
 }
 
 impl fmt::Display for MouseEvent {
@@ -213,6 +215,8 @@ impl fmt::Display for MouseEvent {
             MouseEvent::ButtonUp(b) => write!(f, "{b} button up"),
             MouseEvent::MoveTo { x, y } => write!(f, "move to ({x}, {y})"),
             MouseEvent::MoveRelative { dx, dy } => write!(f, "move relative ({dx:+}, {dy:+}) px"),
+            MouseEvent::ScrollVertical { delta } => write!(f, "scroll vertical ({delta:+})"),
+            MouseEvent::ScrollHorizontal { delta } => write!(f, "scroll horizontal ({delta:+})"),
         }
     }
 }
@@ -287,7 +291,10 @@ impl HeldMouseButtons {
                         return Err(HeldMouseError::UnmatchedButtonUp(button));
                     }
                 }
-                MouseEvent::MoveTo { .. } | MouseEvent::MoveRelative { .. } => {}
+                MouseEvent::MoveTo { .. }
+                | MouseEvent::MoveRelative { .. }
+                | MouseEvent::ScrollVertical { .. }
+                | MouseEvent::ScrollHorizontal { .. } => {}
             }
         }
 
@@ -394,7 +401,10 @@ impl HeldMouseButtons {
                         self.held.remove(pos);
                     }
                 }
-                MouseEvent::MoveTo { .. } | MouseEvent::MoveRelative { .. } => {}
+                MouseEvent::MoveTo { .. }
+                | MouseEvent::MoveRelative { .. }
+                | MouseEvent::ScrollVertical { .. }
+                | MouseEvent::ScrollHorizontal { .. } => {}
             }
         }
     }
