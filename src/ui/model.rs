@@ -75,60 +75,74 @@ impl ThemeMode {
     pub const fn palette(self) -> ThemePalette {
         match self {
             ThemeMode::Light => ThemePalette {
-                sidebar_bg_rgb: rgb(0xEC, 0xEC, 0xF0),
-                bg_rgb: rgb(0xF4, 0xF4, 0xF6),
+                sidebar_bg_rgb: rgb(0xF2, 0xF2, 0xF2),
+                bg_rgb: rgb(0xFA, 0xFA, 0xFA),
                 card_bg_rgb: rgb(0xFF, 0xFF, 0xFF),
-                control_bg_rgb: rgb(0xF2, 0xF2, 0xF6),
-                control_hover_rgb: rgb(0xE6, 0xE6, 0xEE),
-                control_pressed_rgb: rgb(0xDA, 0xDA, 0xE4),
-                fg_rgb: rgb(0x14, 0x14, 0x18),
-                muted_fg_rgb: rgb(0x64, 0x64, 0x74),
-                disabled_fg_rgb: rgb(0xA2, 0xA2, 0xB0),
-                border_rgb: rgb(0xE2, 0xE2, 0xE8),
-                border_subtle_rgb: rgb(0xEA, 0xEA, 0xF0),
-                control_border_rgb: rgb(0xD4, 0xD4, 0xDE),
+                control_bg_rgb: rgb(0xEA, 0xEA, 0xEA),
+                control_hover_rgb: rgb(0xE0, 0xE0, 0xE0),
+                control_pressed_rgb: rgb(0xD4, 0xD4, 0xD4),
+                row_selected_rgb: rgb(0xE6, 0xE6, 0xE6),
+                fg_rgb: rgb(0x17, 0x17, 0x17),
+                muted_fg_rgb: rgb(0x66, 0x66, 0x66),
+                disabled_fg_rgb: rgb(0xA3, 0xA3, 0xA3),
+                border_rgb: rgb(0xE0, 0xE0, 0xE0),
+                border_subtle_rgb: rgb(0xE6, 0xE6, 0xE6),
+                control_border_rgb: rgb(0xD4, 0xD4, 0xD4),
+                primary_btn_bg_rgb: rgb(0x17, 0x17, 0x17),
+                primary_btn_hover_rgb: rgb(0x2C, 0x2C, 0x2C),
+                primary_btn_pressed_rgb: rgb(0x3A, 0x3A, 0x3A),
+                primary_btn_fg_rgb: rgb(0xFA, 0xFA, 0xFA),
                 accent_rgb: rgb(0xC8, 0x7A, 0x19),
                 accent_hover_rgb: rgb(0xD9, 0x88, 0x22),
                 accent_pressed_rgb: rgb(0xAC, 0x66, 0x10),
                 accent_fg_rgb: rgb(0xFF, 0xFF, 0xFF),
-                accent_subtle_rgb: rgb(0xFD, 0xF4, 0xE7),
-                danger_bg_rgb: rgb(0xFD, 0xF0, 0xF2),
-                danger_hover_rgb: rgb(0xFC, 0xE2, 0xE6),
-                danger_pressed_rgb: rgb(0xF8, 0xCF, 0xD5),
+                accent_subtle_rgb: rgb(0xEC, 0xEC, 0xEC),
+                danger_bg_rgb: rgb(0xF5, 0xE4, 0xE6),
+                danger_hover_rgb: rgb(0xF2, 0xD4, 0xD8),
+                danger_pressed_rgb: rgb(0xEC, 0xC0, 0xC6),
                 danger_fg_rgb: rgb(0xB8, 0x29, 0x3A),
-                danger_border_rgb: rgb(0xF0, 0xB9, 0xC1),
+                danger_border_rgb: rgb(0xE6, 0xB8, 0xBE),
                 success_dot_rgb: rgb(0x16, 0xA3, 0x64),
                 warn_dot_rgb: rgb(0xC8, 0x7A, 0x19),
                 error_dot_rgb: rgb(0xDC, 0x26, 0x38),
-                idle_dot_rgb: rgb(0x8E, 0x8E, 0x9E),
+                idle_dot_rgb: rgb(0x88, 0x88, 0x88),
+                scrollbar_thumb_rgb: rgb(0xC4, 0xC4, 0xC4),
+                scrollbar_hover_rgb: rgb(0x9E, 0x9E, 0x9E),
             },
             ThemeMode::Dark => ThemePalette {
-                sidebar_bg_rgb: rgb(0x11, 0x11, 0x14),
-                bg_rgb: rgb(0x0B, 0x0B, 0x0D),
-                card_bg_rgb: rgb(0x14, 0x14, 0x18),
-                control_bg_rgb: rgb(0x1B, 0x1B, 0x21),
-                control_hover_rgb: rgb(0x25, 0x25, 0x2E),
-                control_pressed_rgb: rgb(0x2E, 0x2E, 0x39),
-                fg_rgb: rgb(0xF0, 0xF0, 0xF4),
-                muted_fg_rgb: rgb(0x8B, 0x8B, 0x9A),
-                disabled_fg_rgb: rgb(0x4D, 0x4D, 0x5C),
-                border_rgb: rgb(0x23, 0x23, 0x29),
-                border_subtle_rgb: rgb(0x1F, 0x1F, 0x24),
-                control_border_rgb: rgb(0x2C, 0x2C, 0x35),
+                sidebar_bg_rgb: rgb(0x13, 0x13, 0x13),
+                bg_rgb: rgb(0x09, 0x09, 0x09),
+                card_bg_rgb: rgb(0x10, 0x10, 0x10),
+                control_bg_rgb: rgb(0x1A, 0x1A, 0x1A),
+                control_hover_rgb: rgb(0x23, 0x23, 0x23),
+                control_pressed_rgb: rgb(0x2B, 0x2B, 0x2B),
+                row_selected_rgb: rgb(0x22, 0x22, 0x22),
+                fg_rgb: rgb(0xE5, 0xE5, 0xE5),
+                muted_fg_rgb: rgb(0x99, 0x99, 0x99),
+                disabled_fg_rgb: rgb(0x55, 0x55, 0x55),
+                border_rgb: rgb(0x24, 0x24, 0x24),
+                border_subtle_rgb: rgb(0x1E, 0x1E, 0x1E),
+                control_border_rgb: rgb(0x28, 0x28, 0x28),
+                primary_btn_bg_rgb: rgb(0xE5, 0xE5, 0xE5),
+                primary_btn_hover_rgb: rgb(0xF5, 0xF5, 0xF5),
+                primary_btn_pressed_rgb: rgb(0xCC, 0xCC, 0xCC),
+                primary_btn_fg_rgb: rgb(0x17, 0x17, 0x17),
                 accent_rgb: rgb(0xE5, 0xA5, 0x4B),
                 accent_hover_rgb: rgb(0xF0, 0xB4, 0x5C),
                 accent_pressed_rgb: rgb(0xCC, 0x8D, 0x34),
-                accent_fg_rgb: rgb(0x12, 0x10, 0x0C),
-                accent_subtle_rgb: rgb(0x24, 0x1E, 0x15),
-                danger_bg_rgb: rgb(0x2A, 0x17, 0x1B),
-                danger_hover_rgb: rgb(0x3A, 0x1F, 0x25),
-                danger_pressed_rgb: rgb(0x4A, 0x26, 0x2D),
-                danger_fg_rgb: rgb(0xF2, 0x8B, 0x96),
-                danger_border_rgb: rgb(0x4E, 0x27, 0x30),
+                accent_fg_rgb: rgb(0x11, 0x11, 0x11),
+                accent_subtle_rgb: rgb(0x25, 0x25, 0x25),
+                danger_bg_rgb: rgb(0x26, 0x16, 0x18),
+                danger_hover_rgb: rgb(0x36, 0x1C, 0x1F),
+                danger_pressed_rgb: rgb(0x45, 0x22, 0x26),
+                danger_fg_rgb: rgb(0xE8, 0x82, 0x8C),
+                danger_border_rgb: rgb(0x42, 0x24, 0x28),
                 success_dot_rgb: rgb(0x3D, 0xD6, 0x8C),
                 warn_dot_rgb: rgb(0xE5, 0xA5, 0x4B),
-                error_dot_rgb: rgb(0xF2, 0x6D, 0x7D),
-                idle_dot_rgb: rgb(0x6E, 0x6E, 0x7E),
+                error_dot_rgb: rgb(0xE8, 0x6A, 0x76),
+                idle_dot_rgb: rgb(0x73, 0x73, 0x73),
+                scrollbar_thumb_rgb: rgb(0x3B, 0x3B, 0x3B),
+                scrollbar_hover_rgb: rgb(0x52, 0x52, 0x52),
             },
         }
     }
@@ -143,12 +157,17 @@ pub struct ThemePalette {
     pub control_bg_rgb: u32,
     pub control_hover_rgb: u32,
     pub control_pressed_rgb: u32,
+    pub row_selected_rgb: u32,
     pub fg_rgb: u32,
     pub muted_fg_rgb: u32,
     pub disabled_fg_rgb: u32,
     pub border_rgb: u32,
     pub border_subtle_rgb: u32,
     pub control_border_rgb: u32,
+    pub primary_btn_bg_rgb: u32,
+    pub primary_btn_hover_rgb: u32,
+    pub primary_btn_pressed_rgb: u32,
+    pub primary_btn_fg_rgb: u32,
     pub accent_rgb: u32,
     pub accent_hover_rgb: u32,
     pub accent_pressed_rgb: u32,
@@ -163,6 +182,35 @@ pub struct ThemePalette {
     pub warn_dot_rgb: u32,
     pub error_dot_rgb: u32,
     pub idle_dot_rgb: u32,
+    pub scrollbar_thumb_rgb: u32,
+    pub scrollbar_hover_rgb: u32,
+}
+
+/// Strips a leading `"N. "` numbering prefix from an action row's primary label.
+pub fn strip_action_number(primary: &str) -> &str {
+    if let Some((num, rest)) = primary.split_once(". ")
+        && !num.is_empty()
+        && num.bytes().all(|b| b.is_ascii_digit())
+    {
+        return rest;
+    }
+    primary
+}
+
+/// Infers a clean device/action category subtitle for flat two-line action rows.
+pub fn infer_action_category(primary: &str) -> &'static str {
+    let lower = strip_action_number(primary).to_ascii_lowercase();
+    if lower.contains("scroll") {
+        "Scroll"
+    } else if lower.contains("move ") || lower.starts_with("move") {
+        "Mouse move"
+    } else if lower.contains("click") {
+        "Mouse"
+    } else if lower.contains("type text") || lower.starts_with("type ") {
+        "Type text"
+    } else {
+        "Keyboard"
+    }
 }
 
 /// Structured view of a formatted action row string for owner-drawn list rendering.
@@ -338,6 +386,18 @@ mod tests {
                 primary: "3. Custom label",
                 meta: None,
             }
+        );
+
+        assert_eq!(strip_action_number("1. Space"), "Space");
+        assert_eq!(strip_action_number("12. Enter"), "Enter");
+        assert_eq!(strip_action_number("Custom"), "Custom");
+        assert_eq!(infer_action_category("1. Space"), "Keyboard");
+        assert_eq!(infer_action_category("2. Left click at (0, 0)"), "Mouse");
+        assert_eq!(infer_action_category("3. Scroll Up 120"), "Scroll");
+        assert_eq!(infer_action_category("4. Move to (10, 20)"), "Mouse move");
+        assert_eq!(
+            infer_action_category("5. Type text (12 chars)"),
+            "Type text"
         );
     }
 }

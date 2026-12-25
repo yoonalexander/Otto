@@ -306,7 +306,7 @@ fn paint_popup(hwnd: HWND, st: &PopupState) {
         draw_rounded_box(
             mem_dc,
             rect,
-            8.0,
+            6.0,
             st.pal.card_bg_rgb,
             Some(st.pal.control_border_rgb),
         );
@@ -335,15 +335,9 @@ fn paint_popup(hwnd: HWND, st: &PopupState) {
             let is_hovered = idx == st.hovered;
 
             if is_selected {
-                draw_rounded_box(
-                    mem_dc,
-                    row_rect,
-                    6.0,
-                    st.pal.accent_subtle_rgb,
-                    Some(st.pal.accent_rgb),
-                );
+                draw_rounded_box(mem_dc, row_rect, 4.0, st.pal.row_selected_rgb, None);
             } else if is_hovered {
-                draw_rounded_box(mem_dc, row_rect, 6.0, st.pal.control_hover_rgb, None);
+                draw_rounded_box(mem_dc, row_rect, 4.0, st.pal.control_hover_rgb, None);
             }
 
             let mut text_w = utf16_vec(label);
@@ -390,12 +384,12 @@ fn paint_popup(hwnd: HWND, st: &PopupState) {
             let thumb_y =
                 track_top + ((track_h - thumb_h) * (st.scroll_offset as i32)) / (max_s as i32);
             let thumb_rect = RECT {
-                left: rect.right - 8,
+                left: rect.right - 9,
                 top: thumb_y,
                 right: rect.right - 4,
                 bottom: thumb_y + thumb_h,
             };
-            draw_rounded_box(mem_dc, thumb_rect, 2.0, st.pal.control_border_rgb, None);
+            draw_rounded_box(mem_dc, thumb_rect, 2.5, st.pal.scrollbar_thumb_rgb, None);
         }
 
         let _ = BitBlt(hdc, 0, 0, w, h, Some(mem_dc), 0, 0, SRCCOPY);
