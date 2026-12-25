@@ -84,6 +84,9 @@ keys! {
     Period => "Period", Slash => "Slash", Backquote => "Backquote",
     LeftBracket => "Left Bracket", Backslash => "Backslash",
     RightBracket => "Right Bracket", Quote => "Quote",
+    // Multimedia keys
+    VolumeMute => "Volume Mute", VolumeDown => "Volume Down", VolumeUp => "Volume Up",
+    MediaNext => "Media Next", MediaPrev => "Media Prev", MediaPlayPause => "Media Play/Pause",
 }
 
 impl fmt::Display for Key {
@@ -400,8 +403,8 @@ mod tests {
         assert_eq!(labels.len(), Key::ALL.len());
         let keys: HashSet<_> = Key::ALL.iter().collect();
         assert_eq!(keys.len(), Key::ALL.len());
-        // letters + digits + F-keys + nav/editing + system/lock + numpad + punctuation
-        assert_eq!(Key::ALL.len(), 26 + 10 + 24 + 15 + 5 + 16 + 11);
+        // letters + digits + F-keys + nav/editing + system/lock + numpad + punctuation + multimedia
+        assert_eq!(Key::ALL.len(), 26 + 10 + 24 + 15 + 5 + 16 + 11 + 6);
     }
 
     #[test]
