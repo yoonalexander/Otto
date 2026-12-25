@@ -3138,7 +3138,7 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
         // 3. Workspace Toolbar (`m.toolbar_y..m.panes_top`)
         let tb_y = m.toolbar_y + 6;
         let _ = MoveWindow(st.status_hwnd, m.ws_x + 14, tb_y + 2, 220, 22, false);
-        let right_x = m.client_w - 14;
+        let right_x = m.ws_right - 14;
         let _ = MoveWindow(st.btn_stop, right_x - 68, tb_y, 68, 26, false);
         let _ = MoveWindow(st.btn_start, right_x - 68 - 116 - 8, tb_y, 116, 26, false);
         let _ = MoveWindow(
@@ -3182,9 +3182,9 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
             false,
         );
 
-        // 5. Right Pane: Action Settings Inspector (`m.split_x + 1..m.client_w`)
+        // 5. Right Pane: Action Settings Inspector (`m.split_x + 1..m.ws_right`)
         let ix = m.split_x + 16;
-        let iw = (m.client_w - ix - 16).max(320);
+        let iw = (m.ws_right - ix - 16).max(320);
         let _ = MoveWindow(st.inspector_hdr_hwnd, ix, hdr_y + 3, 120, 20, false);
         let ir = ix + iw;
         let _ = MoveWindow(st.btn_update, ir - 64, hdr_y, 64, 24, false);
@@ -3294,7 +3294,7 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
         move_edit_well(st.edit_max_dur, ix + 160, y5 + 18, 58, 24);
         let _ = MoveWindow(st.chk_immediate_first, ix + 230, y5 + 18, 134, 24, false);
 
-        // 6. Docked Bottom Activity Panel
+        // 6. Docked Bottom Activity Panel (inset 1px inside rounded workspace sheet)
         let _ = MoveWindow(
             st.activity_hdr_hwnd,
             m.ws_x + 14,
@@ -3305,7 +3305,7 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
         );
         let _ = MoveWindow(
             st.toggle_log_hwnd,
-            m.client_w - 36,
+            m.ws_right - 34,
             m.activity_top + 4,
             26,
             22,
@@ -3314,13 +3314,13 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
         if st.log_visible {
             let log_y = m.activity_top + ACTIVITY_HDR_H + 1;
             let log_h = (m.statusbar_y - log_y).max(24);
-            let _ = MoveWindow(st.log_hwnd, m.ws_x, log_y, m.ws_w, log_h, false);
+            let _ = MoveWindow(st.log_hwnd, m.ws_x + 1, log_y, m.ws_w - 2, log_h, false);
             let _ = ShowWindow(st.log_hwnd, SW_SHOW);
         } else {
             let _ = ShowWindow(st.log_hwnd, SW_HIDE);
         }
 
-        // 7. Bottom Status Bar
+        // 7. Bottom Status Bar (inset comfortably inside bottom rounded corners)
         let _ = MoveWindow(
             st.stats_hwnd,
             m.ws_x + 14,
@@ -4894,7 +4894,6 @@ pub fn run_app() -> Result<(), String> {
         hinstance,
         f_small,
     );
-    sidebar_statics.push(stats_hwnd.0 as isize);
     muted_statics.extend([
         breadcrumb_hwnd.0 as isize,
         profiles_hdr_hwnd.0 as isize,
