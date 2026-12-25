@@ -50,5 +50,8 @@ Statuses: planned → implemented → verified → reviewed. Currently authorize
 ## Phase 7 – Release (planned)
 Security review; ≥ 8 h soak; integration matrix; benchmarks; `cargo audit`; UI polish; icon/metadata/manifest; portable `Otto.exe`; reproducible build and release docs.
 
+## Post-v0.1.0 & Extra Features Backlog
+Proposed additional functionality, reviewed gaps/fixes (`FIX-1`–`FIX-11`), and milestone breakdown (`v0.2.0`–`v0.5.0+`) are tracked separately in [ROADMAP_EXTRA_FEATURES.md](ROADMAP_EXTRA_FEATURES.md). Nothing in that file is authorized for implementation until promoted into a work package above.
+
 ## Open questions
 None blocking P1-1.
