@@ -541,6 +541,12 @@ fn run_generation(
                         MousePosition::Fixed { x, y } => {
                             vec![MouseEvent::MoveTo { x, y }, MouseEvent::ButtonDown(button)]
                         }
+                        MousePosition::Relative { dx, dy } => {
+                            vec![
+                                MouseEvent::MoveRelative { dx, dy },
+                                MouseEvent::ButtonDown(button),
+                            ]
+                        }
                     };
                     res.held_mouse
                         .dispatch(res.mouse_sink, &events)
@@ -1079,6 +1085,60 @@ mod tests {
                 MouseEvent::MoveTo { x: -500, y: 300 },
                 MouseEvent::ButtonDown(crate::input::mouse::MouseButton::Left),
                 MouseEvent::ButtonUp(crate::input::mouse::MouseButton::Left),
+            ]
+        );
+        assert_eq!(
+            engine.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+    }
+
+    #[test]
+    fn mouse_relative_click_dispatches_move_relative_and_cleans_up() {
+        let log: Arc<Mutex<Vec<MouseEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        struct LogMouseSink(Arc<Mutex<Vec<MouseEvent>>>);
+        impl MouseSink for LogMouseSink {
+            fn dispatch(&mut self, events: &[MouseEvent]) -> Result<(), DispatchError> {
+                self.0.lock().unwrap().extend_from_slice(events);
+                Ok(())
+            }
+        }
+
+        let engine = EngineHandle::spawn_with_mouse(
+            Box::new(MockInput::new()),
+            Box::new(LogMouseSink(Arc::clone(&log))),
+            Box::new(MonotonicClock::new()),
+        );
+        let action = MouseAction::with_hold(
+            crate::input::mouse::MouseButton::Right,
+            MousePosition::Relative { dx: 0, dy: 40 },
+            Duration::from_secs(5),
+            false,
+        )
+        .unwrap();
+        let plan = IntervalPlan::new(vec![
+            IntervalAction::mouse(0, action, Duration::from_millis(10)).unwrap(),
+        ])
+        .unwrap();
+
+        let run_gen = engine.start(plan).unwrap();
+        assert!(
+            wait_for_event(&engine, Duration::from_secs(1), |e| {
+                matches!(e, EngineEvent::ActionDispatched { run_gen: g, .. } if *g == run_gen)
+            })
+            .is_some()
+        );
+
+        engine.stop(run_gen);
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+
+        let events = log.lock().unwrap().clone();
+        assert_eq!(
+            events,
+            vec![
+                MouseEvent::MoveRelative { dx: 0, dy: 40 },
+                MouseEvent::ButtonDown(crate::input::mouse::MouseButton::Right),
+                MouseEvent::ButtonUp(crate::input::mouse::MouseButton::Right),
             ]
         );
         assert_eq!(

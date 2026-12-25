@@ -17,8 +17,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU,
-    VK_RWIN, VK_SHIFT,
+    GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT,
@@ -41,8 +40,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use crate::app::{
-    AppController, EditableAction, EditableActionKind, SystemPowerEvent, parse_action_fields,
-    parse_mouse_action_fields,
+    AppController, EditableAction, EditableActionKind, MousePosMode, SystemPowerEvent,
+    duration_to_hmsms, parse_action_fields_with_interval, parse_interval_hmsms,
+    parse_mouse_action_fields_with_mode,
 };
 use crate::automation::control::Phase;
 use crate::display::win::WinDisplayProvider;
@@ -81,7 +81,10 @@ const ID_CHK_CTRL: usize = 1011;
 const ID_CHK_SHIFT: usize = 1012;
 const ID_CHK_ALT: usize = 1013;
 const ID_CHK_WIN: usize = 1014;
-const ID_EDIT_INTERVAL: usize = 1015;
+const ID_EDIT_INTERVAL_H: usize = 1015;
+const ID_EDIT_INTERVAL_M: usize = 1036;
+const ID_EDIT_INTERVAL_S: usize = 1037;
+const ID_EDIT_INTERVAL_MS: usize = 1038;
 const ID_EDIT_HOLD: usize = 1016;
 const ID_BTN_ADD: usize = 1017;
 const ID_BTN_UPDATE: usize = 1018;
@@ -96,16 +99,17 @@ const ID_BTN_IMPORT: usize = 1026;
 const ID_BTN_THEME: usize = 1027;
 const ID_TYPE_COMBO: usize = 1028;
 const ID_MOUSE_BTN_COMBO: usize = 1029;
-const ID_CHK_FIXED_POS: usize = 1030;
+const ID_MOUSE_POS_COMBO: usize = 1030;
 const ID_EDIT_MOUSE_X: usize = 1031;
 const ID_EDIT_MOUSE_Y: usize = 1032;
 const ID_CHK_RESTORE_CURSOR: usize = 1033;
 const ID_BTN_RESTORE_HELP: usize = 1035;
 const ID_BTN_MOUSE_CAPTURE: usize = 1034;
+const ID_EDIT_MOUSE_DX: usize = 1039;
+const ID_EDIT_MOUSE_DY: usize = 1040;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
-const BN_CLICKED: u32 = 0;
 const BST_CHECKED: usize = 1;
 const BST_UNCHECKED: usize = 0;
 const SIZE_MINIMIZED: usize = 1;
@@ -126,16 +130,24 @@ struct AppWindowState {
     btn_capture: HWND,
     mouse_btn_label: HWND,
     mouse_btn_combo: HWND,
-    chk_fixed_pos: HWND,
+    mouse_pos_combo: HWND,
     mouse_x_label: HWND,
     mouse_x_edit: HWND,
     mouse_y_label: HWND,
     mouse_y_edit: HWND,
     chk_restore_cursor: HWND,
     btn_restore_help: HWND,
+    mouse_dx_label: HWND,
+    mouse_dx_edit: HWND,
+    mouse_dy_label: HWND,
+    mouse_dy_edit: HWND,
+    mouse_px_label: HWND,
     btn_mouse_capture: HWND,
     btn_pick_pos: HWND,
-    interval_edit: HWND,
+    interval_h_edit: HWND,
+    interval_m_edit: HWND,
+    interval_s_edit: HWND,
+    interval_ms_edit: HWND,
     hold_edit: HWND,
     status_hwnd: HWND,
     log_hwnd: HWND,
@@ -225,13 +237,7 @@ fn sync_editor_visibility(st: &AppWindowState) {
     for hwnd in [
         st.mouse_btn_label,
         st.mouse_btn_combo,
-        st.chk_fixed_pos,
-        st.mouse_x_label,
-        st.mouse_x_edit,
-        st.mouse_y_label,
-        st.mouse_y_edit,
-        st.chk_restore_cursor,
-        st.btn_restore_help,
+        st.mouse_pos_combo,
         st.btn_mouse_capture,
         st.btn_pick_pos,
     ] {
@@ -239,16 +245,47 @@ fn sync_editor_visibility(st: &AppWindowState) {
         let _ = unsafe { ShowWindow(hwnd, mouse_show) };
     }
 
-    let fixed_enabled = is_checked(st.chk_fixed_pos);
+    // SAFETY: `st.mouse_pos_combo` is a valid COMBOBOX (`0 = Current`, `1 = Fixed`, `2 = Relative`).
+    let pos_sel = unsafe {
+        SendMessageW(
+            st.mouse_pos_combo,
+            CB_GETCURSEL,
+            Some(WPARAM(0)),
+            Some(LPARAM(0)),
+        )
+    }
+    .0;
+    let fixed_show = if is_mouse && pos_sel == 1 {
+        SW_SHOW
+    } else {
+        SW_HIDE
+    };
+    let rel_show = if is_mouse && pos_sel == 2 {
+        SW_SHOW
+    } else {
+        SW_HIDE
+    };
+
     for hwnd in [
         st.mouse_x_label,
         st.mouse_x_edit,
         st.mouse_y_label,
         st.mouse_y_edit,
         st.chk_restore_cursor,
+        st.btn_restore_help,
     ] {
         // SAFETY: Valid child control handle belonging to the main window.
-        let _ = unsafe { EnableWindow(hwnd, fixed_enabled) };
+        let _ = unsafe { ShowWindow(hwnd, fixed_show) };
+    }
+    for hwnd in [
+        st.mouse_dx_label,
+        st.mouse_dx_edit,
+        st.mouse_dy_label,
+        st.mouse_dy_edit,
+        st.mouse_px_label,
+    ] {
+        // SAFETY: Valid child control handle belonging to the main window.
+        let _ = unsafe { ShowWindow(hwnd, rel_show) };
     }
 
     // SAFETY: Redraws main window cleanly after toggling overlapping controls so neither
@@ -257,6 +294,12 @@ fn sync_editor_visibility(st: &AppWindowState) {
 }
 
 fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
+    let interval = parse_interval_hmsms(
+        &get_edit_text(st.interval_h_edit),
+        &get_edit_text(st.interval_m_edit),
+        &get_edit_text(st.interval_s_edit),
+        &get_edit_text(st.interval_ms_edit),
+    )?;
     // SAFETY: `st.type_combo` is a valid COMBOBOX (`0 = Keyboard`, `1 = Mouse`).
     let type_sel = unsafe {
         SendMessageW(
@@ -283,13 +326,36 @@ fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
         } else {
             ""
         };
-        return parse_mouse_action_fields(
+        // SAFETY: `st.mouse_pos_combo` is a valid COMBOBOX (`0 = Current`, `1 = Fixed`, `2 = Relative`).
+        let pos_sel = unsafe {
+            SendMessageW(
+                st.mouse_pos_combo,
+                CB_GETCURSEL,
+                Some(WPARAM(0)),
+                Some(LPARAM(0)),
+            )
+        }
+        .0;
+        let (mode, x_or_dx, y_or_dy) = match pos_sel {
+            1 => (
+                MousePosMode::Fixed,
+                get_edit_text(st.mouse_x_edit),
+                get_edit_text(st.mouse_y_edit),
+            ),
+            2 => (
+                MousePosMode::Relative,
+                get_edit_text(st.mouse_dx_edit),
+                get_edit_text(st.mouse_dy_edit),
+            ),
+            _ => (MousePosMode::Current, String::new(), String::new()),
+        };
+        return parse_mouse_action_fields_with_mode(
             btn_label,
-            is_checked(st.chk_fixed_pos),
-            &get_edit_text(st.mouse_x_edit),
-            &get_edit_text(st.mouse_y_edit),
+            mode,
+            &x_or_dx,
+            &y_or_dy,
             is_checked(st.chk_restore_cursor),
-            &get_edit_text(st.interval_edit),
+            interval,
             &get_edit_text(st.hold_edit),
         );
     }
@@ -302,13 +368,13 @@ fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
     } else {
         ""
     };
-    parse_action_fields(
+    parse_action_fields_with_interval(
         key_label,
         is_checked(st.chk_ctrl),
         is_checked(st.chk_shift),
         is_checked(st.chk_alt),
         is_checked(st.chk_win),
-        &get_edit_text(st.interval_edit),
+        interval,
         &get_edit_text(st.hold_edit),
     )
 }
@@ -385,9 +451,27 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
                 };
             }
             match position {
-                MousePosition::Current => set_checked(st.chk_fixed_pos, false),
+                MousePosition::Current => {
+                    // SAFETY: Selects `Current` (index 0) in `st.mouse_pos_combo`.
+                    let _ = unsafe {
+                        SendMessageW(
+                            st.mouse_pos_combo,
+                            CB_SETCURSEL,
+                            Some(WPARAM(0)),
+                            Some(LPARAM(0)),
+                        )
+                    };
+                }
                 MousePosition::Fixed { x, y } => {
-                    set_checked(st.chk_fixed_pos, true);
+                    // SAFETY: Selects `Fixed (X, Y)` (index 1) in `st.mouse_pos_combo`.
+                    let _ = unsafe {
+                        SendMessageW(
+                            st.mouse_pos_combo,
+                            CB_SETCURSEL,
+                            Some(WPARAM(1)),
+                            Some(LPARAM(0)),
+                        )
+                    };
                     let xs = wide(&x.to_string());
                     let ys = wide(&y.to_string());
                     // SAFETY: `mouse_x_edit` and `mouse_y_edit` are valid EDIT controls.
@@ -395,14 +479,41 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
                     // SAFETY: `mouse_y_edit` is a valid EDIT control.
                     let _ = unsafe { SetWindowTextW(st.mouse_y_edit, PCWSTR(ys.as_ptr())) };
                 }
+                MousePosition::Relative { dx, dy } => {
+                    // SAFETY: Selects `Relative` (index 2) in `st.mouse_pos_combo`.
+                    let _ = unsafe {
+                        SendMessageW(
+                            st.mouse_pos_combo,
+                            CB_SETCURSEL,
+                            Some(WPARAM(2)),
+                            Some(LPARAM(0)),
+                        )
+                    };
+                    let dxs = wide(&dx.to_string());
+                    let dys = wide(&dy.to_string());
+                    // SAFETY: `mouse_dx_edit` and `mouse_dy_edit` are valid EDIT controls.
+                    let _ = unsafe { SetWindowTextW(st.mouse_dx_edit, PCWSTR(dxs.as_ptr())) };
+                    // SAFETY: `mouse_dy_edit` is a valid EDIT control.
+                    let _ = unsafe { SetWindowTextW(st.mouse_dy_edit, PCWSTR(dys.as_ptr())) };
+                }
             }
             set_checked(st.chk_restore_cursor, restore_cursor);
         }
     }
-    let interval_s = wide(&format!("{}", item.interval.as_secs_f64()));
+    let (h, m, s, ms) = duration_to_hmsms(item.interval);
+    let hs = wide(&h.to_string());
+    let mins = wide(&m.to_string());
+    let secs = wide(&s.to_string());
+    let mss = wide(&ms.to_string());
+    // SAFETY: `interval_*_edit` are valid EDIT controls.
+    let _ = unsafe { SetWindowTextW(st.interval_h_edit, PCWSTR(hs.as_ptr())) };
+    // SAFETY: `interval_m_edit` is a valid EDIT control.
+    let _ = unsafe { SetWindowTextW(st.interval_m_edit, PCWSTR(mins.as_ptr())) };
+    // SAFETY: `interval_s_edit` is a valid EDIT control.
+    let _ = unsafe { SetWindowTextW(st.interval_s_edit, PCWSTR(secs.as_ptr())) };
+    // SAFETY: `interval_ms_edit` is a valid EDIT control.
+    let _ = unsafe { SetWindowTextW(st.interval_ms_edit, PCWSTR(mss.as_ptr())) };
     let hold_s = wide(&format!("{}", item.hold.as_secs_f64()));
-    // SAFETY: `interval_edit` and `hold_edit` are valid EDIT controls.
-    let _ = unsafe { SetWindowTextW(st.interval_edit, PCWSTR(interval_s.as_ptr())) };
     // SAFETY: `hold_edit` is a valid EDIT control.
     let _ = unsafe { SetWindowTextW(st.hold_edit, PCWSTR(hold_s.as_ptr())) };
     sync_editor_visibility(st);
@@ -831,7 +942,15 @@ unsafe extern "system" fn picker_wnd_proc(
                             Some(LPARAM(0)),
                         )
                     };
-                    set_checked(st.chk_fixed_pos, true);
+                    // SAFETY: Switches Position dropdown to `Fixed (X, Y)` (index 1).
+                    let _ = unsafe {
+                        SendMessageW(
+                            st.mouse_pos_combo,
+                            CB_SETCURSEL,
+                            Some(WPARAM(1)),
+                            Some(LPARAM(0)),
+                        )
+                    };
                     let xs = wide(&x.to_string());
                     let ys = wide(&y.to_string());
                     // SAFETY: `mouse_x_edit` and `mouse_y_edit` are valid EDIT controls.
@@ -1046,7 +1165,7 @@ unsafe extern "system" fn wnd_proc(
                     ID_TYPE_COMBO if notify == CBN_SELCHANGE => {
                         sync_editor_visibility(st);
                     }
-                    ID_CHK_FIXED_POS if notify == BN_CLICKED => {
+                    ID_MOUSE_POS_COMBO if notify == CBN_SELCHANGE => {
                         sync_editor_visibility(st);
                     }
                     ID_BTN_ADD => match parse_editor(st) {
@@ -1782,9 +1901,9 @@ pub fn run_app() -> Result<(), String> {
         "",
         WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
-        48,
+        44,
         276,
-        82,
+        78,
         120,
         hwnd,
         ID_MOUSE_BTN_COMBO,
@@ -1813,26 +1932,48 @@ pub fn run_app() -> Result<(), String> {
         )
     };
 
-    let chk_fixed_pos = create_child(
-        "BUTTON",
-        "Fixed Pos",
-        WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+    let mouse_pos_combo = create_child(
+        "COMBOBOX",
+        "",
+        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
-        144,
-        278,
-        82,
-        22,
+        130,
+        276,
+        100,
+        120,
         hwnd,
-        ID_CHK_FIXED_POS,
+        ID_MOUSE_POS_COMBO,
         hinstance,
         font,
     );
+    for mode_label in ["Current", "Fixed (X, Y)", "Relative"] {
+        let s = wide(mode_label);
+        // SAFETY: `mouse_pos_combo` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
+        let _ = unsafe {
+            SendMessageW(
+                mouse_pos_combo,
+                CB_ADDSTRING,
+                Some(WPARAM(0)),
+                Some(LPARAM(s.as_ptr() as isize)),
+            )
+        };
+    }
+    // SAFETY: Defaults `mouse_pos_combo` to `Current` (index 0).
+    let _ = unsafe {
+        SendMessageW(
+            mouse_pos_combo,
+            CB_SETCURSEL,
+            Some(WPARAM(0)),
+            Some(LPARAM(0)),
+        )
+    };
+
     let mouse_x_label = create_child(
         "STATIC",
         "X:",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        236,
+        240,
         280,
         16,
         22,
@@ -1846,9 +1987,9 @@ pub fn run_app() -> Result<(), String> {
         "0",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        254,
+        258,
         276,
-        68,
+        58,
         24,
         hwnd,
         ID_EDIT_MOUSE_X,
@@ -1860,7 +2001,7 @@ pub fn run_app() -> Result<(), String> {
         "Y:",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        334,
+        324,
         280,
         16,
         22,
@@ -1874,9 +2015,9 @@ pub fn run_app() -> Result<(), String> {
         "0",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        352,
+        342,
         276,
-        68,
+        58,
         24,
         hwnd,
         ID_EDIT_MOUSE_Y,
@@ -1888,9 +2029,9 @@ pub fn run_app() -> Result<(), String> {
         "Restore cursor",
         WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        434,
+        410,
         278,
-        98,
+        100,
         22,
         hwnd,
         ID_CHK_RESTORE_CURSOR,
@@ -1902,7 +2043,7 @@ pub fn run_app() -> Result<(), String> {
         "ⓘ",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        536,
+        514,
         278,
         24,
         22,
@@ -1912,32 +2053,201 @@ pub fn run_app() -> Result<(), String> {
         font,
     );
 
-    // Row 4: Interval / Hold + CRUD buttons
-    create_child(
+    let mouse_dx_label = create_child(
         "STATIC",
-        "Interval (s):",
+        "dX (right+):",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        16,
-        318,
-        74,
+        238,
+        280,
+        68,
         22,
         hwnd,
         0,
         hinstance,
         font,
     );
-    let interval_edit = create_child(
+    let mouse_dx_edit = create_child(
+        "EDIT",
+        "0",
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        308,
+        276,
+        52,
+        24,
+        hwnd,
+        ID_EDIT_MOUSE_DX,
+        hinstance,
+        font,
+    );
+    let mouse_dy_label = create_child(
+        "STATIC",
+        "dY (down+):",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        368,
+        280,
+        70,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let mouse_dy_edit = create_child(
+        "EDIT",
+        "0",
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        440,
+        276,
+        52,
+        24,
+        hwnd,
+        ID_EDIT_MOUSE_DY,
+        hinstance,
+        font,
+    );
+    let mouse_px_label = create_child(
+        "STATIC",
+        "px",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        498,
+        280,
+        24,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+
+    // Row 4: Interval (H / M / S / MS) + Hold + CRUD buttons
+    create_child(
+        "STATIC",
+        "Interval:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        16,
+        318,
+        48,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let interval_h_edit = create_child(
+        "EDIT",
+        "0",
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        66,
+        314,
+        34,
+        24,
+        hwnd,
+        ID_EDIT_INTERVAL_H,
+        hinstance,
+        font,
+    );
+    create_child(
+        "STATIC",
+        "h",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        103,
+        318,
+        12,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let interval_m_edit = create_child(
+        "EDIT",
+        "0",
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        118,
+        314,
+        34,
+        24,
+        hwnd,
+        ID_EDIT_INTERVAL_M,
+        hinstance,
+        font,
+    );
+    create_child(
+        "STATIC",
+        "m",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        155,
+        318,
+        14,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let interval_s_edit = create_child(
         "EDIT",
         "10",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        92,
+        172,
         314,
-        64,
+        36,
         24,
         hwnd,
-        ID_EDIT_INTERVAL,
+        ID_EDIT_INTERVAL_S,
+        hinstance,
+        font,
+    );
+    create_child(
+        "STATIC",
+        "s",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        211,
+        318,
+        12,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let interval_ms_edit = create_child(
+        "EDIT",
+        "0",
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        226,
+        314,
+        42,
+        24,
+        hwnd,
+        ID_EDIT_INTERVAL_MS,
+        hinstance,
+        font,
+    );
+    create_child(
+        "STATIC",
+        "ms",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        271,
+        318,
+        22,
+        22,
+        hwnd,
+        0,
         hinstance,
         font,
     );
@@ -1946,9 +2256,9 @@ pub fn run_app() -> Result<(), String> {
         "Hold (s):",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        168,
+        300,
         318,
-        54,
+        50,
         22,
         hwnd,
         0,
@@ -1960,9 +2270,9 @@ pub fn run_app() -> Result<(), String> {
         "0",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        224,
+        352,
         314,
-        60,
+        46,
         24,
         hwnd,
         ID_EDIT_HOLD,
@@ -1974,9 +2284,9 @@ pub fn run_app() -> Result<(), String> {
         "Add",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        298,
+        408,
         312,
-        72,
+        50,
         26,
         hwnd,
         ID_BTN_ADD,
@@ -1988,9 +2298,9 @@ pub fn run_app() -> Result<(), String> {
         "Update",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        378,
+        462,
         312,
-        76,
+        56,
         26,
         hwnd,
         ID_BTN_UPDATE,
@@ -2002,9 +2312,9 @@ pub fn run_app() -> Result<(), String> {
         "Remove",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        462,
+        522,
         312,
-        78,
+        56,
         26,
         hwnd,
         ID_BTN_REMOVE,
@@ -2016,9 +2326,9 @@ pub fn run_app() -> Result<(), String> {
         "On/Off",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        548,
+        582,
         312,
-        80,
+        48,
         26,
         hwnd,
         ID_BTN_TOGGLE_ACTION,
@@ -2164,16 +2474,24 @@ pub fn run_app() -> Result<(), String> {
         btn_capture,
         mouse_btn_label,
         mouse_btn_combo,
-        chk_fixed_pos,
+        mouse_pos_combo,
         mouse_x_label,
         mouse_x_edit,
         mouse_y_label,
         mouse_y_edit,
         chk_restore_cursor,
         btn_restore_help,
+        mouse_dx_label,
+        mouse_dx_edit,
+        mouse_dy_label,
+        mouse_dy_edit,
+        mouse_px_label,
         btn_mouse_capture,
         btn_pick_pos,
-        interval_edit,
+        interval_h_edit,
+        interval_m_edit,
+        interval_s_edit,
+        interval_ms_edit,
         hold_edit,
         status_hwnd,
         log_hwnd,

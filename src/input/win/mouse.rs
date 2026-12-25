@@ -92,9 +92,14 @@ pub fn query_cursor_pos() -> Result<(i32, i32), u32> {
 }
 
 /// Builds a Win32 mouse `INPUT` structure for a single [`MouseEvent`].
-pub fn build_mouse_input(
+///
+/// For [`MouseEvent::MoveRelative`], converts `(cur_x + dx, cur_y + dy)` into exact
+/// virtual-desktop absolute coordinates so Windows mouse acceleration cannot distort the
+/// offset.
+pub fn build_mouse_input_with_cursor(
     event: MouseEvent,
     bounds: VirtualDesktopBounds,
+    current_pos: Option<(i32, i32)>,
 ) -> Result<INPUT, BoundsError> {
     let (dx, dy, mouse_data, dw_flags) = match event {
         MouseEvent::ButtonDown(MouseButton::Left) => (0, 0, 0, MOUSEEVENTF_LEFTDOWN),
@@ -109,6 +114,18 @@ pub fn build_mouse_input(
         MouseEvent::ButtonUp(MouseButton::X2) => (0, 0, u32::from(XBUTTON2), MOUSEEVENTF_XUP),
         MouseEvent::MoveTo { x, y } => {
             let norm = normalize_virtual_desktop(x, y, bounds)?;
+            (
+                norm.dx,
+                norm.dy,
+                0,
+                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            )
+        }
+        MouseEvent::MoveRelative { dx, dy } => {
+            let (cur_x, cur_y) = current_pos.unwrap_or((0, 0));
+            let target_x = cur_x.saturating_add(dx);
+            let target_y = cur_y.saturating_add(dy);
+            let norm = normalize_virtual_desktop(target_x, target_y, bounds)?;
             (
                 norm.dx,
                 norm.dy,
@@ -133,6 +150,14 @@ pub fn build_mouse_input(
     })
 }
 
+/// Builds a Win32 mouse `INPUT` structure for a single [`MouseEvent`].
+pub fn build_mouse_input(
+    event: MouseEvent,
+    bounds: VirtualDesktopBounds,
+) -> Result<INPUT, BoundsError> {
+    build_mouse_input_with_cursor(event, bounds, None)
+}
+
 /// Win32 `SendInput` implementation of [`MouseSink`].
 ///
 /// Queries virtual-desktop bounds only when a batch contains [`MouseEvent::MoveTo`], so
@@ -153,10 +178,17 @@ impl MouseSink for WinMouseSink {
         if events.is_empty() {
             return Ok(());
         }
-        let bounds = if events
+        let needs_bounds = events.iter().any(|e| {
+            matches!(
+                e,
+                MouseEvent::MoveTo { .. } | MouseEvent::MoveRelative { .. }
+            )
+        });
+        let needs_cursor = events
             .iter()
-            .any(|e| matches!(e, MouseEvent::MoveTo { .. }))
-        {
+            .any(|e| matches!(e, MouseEvent::MoveRelative { .. }));
+
+        let bounds = if needs_bounds {
             query_virtual_desktop_bounds().map_err(|err| DispatchError::Failed {
                 detail: err.to_string(),
             })?
@@ -169,13 +201,21 @@ impl MouseSink for WinMouseSink {
                 height: 1,
             }
         };
-        dispatch_mouse_with(events, bounds, &mut OsMouseSendInput)
+        let current_pos = if needs_cursor {
+            Some(query_cursor_pos().map_err(|code| DispatchError::Failed {
+                detail: format!("GetCursorPos failed for relative move (Win32 error {code})"),
+            })?)
+        } else {
+            None
+        };
+        dispatch_mouse_with(events, bounds, current_pos, &mut OsMouseSendInput)
     }
 }
 
 fn dispatch_mouse_with(
     events: &[MouseEvent],
     bounds: VirtualDesktopBounds,
+    current_pos: Option<(i32, i32)>,
     sender: &mut impl RawMouseSendInput,
 ) -> Result<(), DispatchError> {
     if events.is_empty() {
@@ -184,8 +224,10 @@ fn dispatch_mouse_with(
 
     let mut inputs = Vec::with_capacity(events.len());
     for &event in events {
-        let input = build_mouse_input(event, bounds).map_err(|err| DispatchError::Failed {
-            detail: err.to_string(),
+        let input = build_mouse_input_with_cursor(event, bounds, current_pos).map_err(|err| {
+            DispatchError::Failed {
+                detail: err.to_string(),
+            }
         })?;
         inputs.push(input);
     }
@@ -320,12 +362,40 @@ mod tests {
     }
 
     #[test]
+    fn move_relative_normalizes_cursor_plus_delta() {
+        let b = VirtualDesktopBounds {
+            left: 0,
+            top: 0,
+            width: 1001,
+            height: 1001,
+        };
+        let input = build_mouse_input_with_cursor(
+            MouseEvent::MoveRelative { dx: 100, dy: -50 },
+            b,
+            Some((400, 550)),
+        )
+        .unwrap();
+        let expected = normalize_virtual_desktop(500, 500, b).unwrap();
+        // SAFETY: `input.r#type` is `INPUT_MOUSE`, so reading `mi` is valid.
+        let mi = unsafe { input.Anonymous.mi };
+        assert_eq!(mi.dx, expected.dx);
+        assert_eq!(mi.dy, expected.dy);
+        assert_eq!(
+            mi.dwFlags,
+            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
+        );
+    }
+
+    #[test]
     fn empty_batch_succeeds_without_calling_send_input() {
         let mut sender = ScriptedMouseSender::new(MouseSendOutcome {
             sent: 0,
             last_error: Some(5),
         });
-        assert_eq!(dispatch_mouse_with(&[], bounds(), &mut sender), Ok(()));
+        assert_eq!(
+            dispatch_mouse_with(&[], bounds(), None, &mut sender),
+            Ok(())
+        );
         assert_eq!(sender.calls, 0);
     }
 
@@ -337,7 +407,10 @@ mod tests {
             sent: batch.len(),
             last_error: None,
         });
-        assert_eq!(dispatch_mouse_with(&batch, bounds(), &mut full), Ok(()));
+        assert_eq!(
+            dispatch_mouse_with(&batch, bounds(), None, &mut full),
+            Ok(())
+        );
         assert_eq!(full.calls, 1);
         assert_eq!(full.last_len, batch.len());
 
@@ -345,7 +418,7 @@ mod tests {
             sent: 0,
             last_error: Some(5),
         });
-        let err = dispatch_mouse_with(&batch, bounds(), &mut zero).unwrap_err();
+        let err = dispatch_mouse_with(&batch, bounds(), None, &mut zero).unwrap_err();
         assert!(matches!(err, DispatchError::Failed { .. }));
         assert!(err.to_string().contains("Win32 error 5"));
         assert_eq!(zero.calls, 1);
@@ -354,7 +427,7 @@ mod tests {
             sent: 1,
             last_error: None,
         });
-        let err = dispatch_mouse_with(&batch, bounds(), &mut partial).unwrap_err();
+        let err = dispatch_mouse_with(&batch, bounds(), None, &mut partial).unwrap_err();
         assert!(matches!(err, DispatchError::Partial { accepted: 1, .. }));
         assert_eq!(partial.calls, 1);
 
@@ -362,7 +435,7 @@ mod tests {
             sent: batch.len() + 3,
             last_error: None,
         });
-        let err = dispatch_mouse_with(&batch, bounds(), &mut invalid).unwrap_err();
+        let err = dispatch_mouse_with(&batch, bounds(), None, &mut invalid).unwrap_err();
         assert!(matches!(err, DispatchError::Partial { accepted, .. } if accepted > batch.len()));
         assert_eq!(invalid.calls, 1);
     }

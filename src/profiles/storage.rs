@@ -398,6 +398,11 @@ pub fn serialize_store(store: &ProfileStore) -> String {
                                 ",\n          \"position\": {{\"x\": {x}, \"y\": {y}}},\n"
                             ));
                         }
+                        MousePosition::Relative { dx, dy } => {
+                            out.push_str(&format!(
+                                ",\n          \"position\": {{\"dx\": {dx}, \"dy\": {dy}}},\n"
+                            ));
+                        }
                     }
                     out.push_str(&format!(
                         "          \"restore_cursor\": {restore_cursor},\n"
@@ -524,15 +529,20 @@ pub fn parse_store(input: &str) -> Result<ProfileStore, StorageError> {
                     let position = match get_field(a_obj, "position")? {
                         JsonValue::String(s) if s == "current" => MousePosition::Current,
                         JsonValue::Object(pos_obj) => {
-                            let x = get_i32(pos_obj, "x")?;
-                            let y = get_i32(pos_obj, "y")?;
-                            MousePosition::Fixed { x, y }
+                            if pos_obj.iter().any(|(k, _)| k == "dx") {
+                                let dx = get_i32(pos_obj, "dx")?;
+                                let dy = get_i32(pos_obj, "dy")?;
+                                MousePosition::Relative { dx, dy }
+                            } else {
+                                let x = get_i32(pos_obj, "x")?;
+                                let y = get_i32(pos_obj, "y")?;
+                                MousePosition::Fixed { x, y }
+                            }
                         }
                         _ => {
                             return Err(StorageError::Corrupt {
-                                detail:
-                                    "'position' must be \"current\" or {\"x\": i32, \"y\": i32}"
-                                        .to_string(),
+                                detail: "'position' must be \"current\", {\"x\": i32, \"y\": i32}, or {\"dx\": i32, \"dy\": i32}"
+                                    .to_string(),
                             });
                         }
                     };
@@ -1167,6 +1177,14 @@ mod tests {
                         MousePosition::Fixed { x: 10, y: 20 },
                         false,
                         Duration::from_secs(4),
+                        Duration::ZERO,
+                    ),
+                    EditableAction::mouse(
+                        true,
+                        MouseButton::Left,
+                        MousePosition::Relative { dx: 0, dy: 40 },
+                        false,
+                        Duration::from_secs(1),
                         Duration::ZERO,
                     ),
                 ],

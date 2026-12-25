@@ -164,16 +164,28 @@ impl EditableAction {
     }
 }
 
-/// Parses and validates inline action-editor fields into a keyboard [`EditableAction`].
-pub fn parse_action_fields(
+/// 3-way mouse position mode shown in the editor UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MousePosMode {
+    Current,
+    Fixed,
+    Relative,
+}
+
+/// Parses and validates inline action-editor fields into a keyboard [`EditableAction`]
+/// using a pre-validated [`Duration`] interval.
+pub fn parse_action_fields_with_interval(
     key_label: &str,
     ctrl: bool,
     shift: bool,
     alt: bool,
     win: bool,
-    interval_secs: &str,
+    interval: Duration,
     hold_secs: &str,
 ) -> Result<EditableAction, String> {
+    if interval.is_zero() {
+        return Err("Interval must be greater than 0 ms.".to_string());
+    }
     let trimmed_key = key_label.trim();
     if trimmed_key.is_empty() {
         return Err("Select a key.".to_string());
@@ -199,7 +211,6 @@ pub fn parse_action_fields(
     }
     let chord = KeyChord::new(&mods, key).map_err(|e| e.to_string())?;
 
-    let interval = parse_interval_secs(interval_secs)?;
     let hold_f64: f64 = hold_secs
         .trim()
         .parse()
@@ -207,6 +218,87 @@ pub fn parse_action_fields(
     let kb = KeyboardAction::with_hold_secs_f64(chord, hold_f64).map_err(|e| e.to_string())?;
 
     Ok(EditableAction::keyboard(true, chord, interval, kb.hold()))
+}
+
+/// Parses and validates inline action-editor fields into a keyboard [`EditableAction`].
+pub fn parse_action_fields(
+    key_label: &str,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    win: bool,
+    interval_secs: &str,
+    hold_secs: &str,
+) -> Result<EditableAction, String> {
+    let interval = parse_interval_secs(interval_secs)?;
+    parse_action_fields_with_interval(key_label, ctrl, shift, alt, win, interval, hold_secs)
+}
+
+/// Parses and validates inline mouse action-editor fields using a pre-validated [`Duration`]
+/// interval and 3-way [`MousePosMode`].
+#[allow(clippy::too_many_arguments)]
+pub fn parse_mouse_action_fields_with_mode(
+    button_label: &str,
+    mode: MousePosMode,
+    x_or_dx_str: &str,
+    y_or_dy_str: &str,
+    restore_cursor: bool,
+    interval: Duration,
+    hold_secs: &str,
+) -> Result<EditableAction, String> {
+    if interval.is_zero() {
+        return Err("Interval must be greater than 0 ms.".to_string());
+    }
+    let trimmed_btn = button_label.trim();
+    let button = MouseButton::parse_label(trimmed_btn)
+        .ok_or_else(|| format!("Unknown mouse button '{trimmed_btn}'."))?;
+
+    let position = match mode {
+        MousePosMode::Current => MousePosition::Current,
+        MousePosMode::Fixed => {
+            let x: i32 = x_or_dx_str
+                .trim()
+                .parse()
+                .map_err(|_| "Mouse X coordinate must be a valid integer.".to_string())?;
+            let y: i32 = y_or_dy_str
+                .trim()
+                .parse()
+                .map_err(|_| "Mouse Y coordinate must be a valid integer.".to_string())?;
+            MousePosition::Fixed { x, y }
+        }
+        MousePosMode::Relative => {
+            let dx: i32 = x_or_dx_str
+                .trim()
+                .parse()
+                .map_err(|_| "Mouse dX offset must be a valid integer.".to_string())?;
+            let dy: i32 = y_or_dy_str
+                .trim()
+                .parse()
+                .map_err(|_| "Mouse dY offset must be a valid integer.".to_string())?;
+            MousePosition::Relative { dx, dy }
+        }
+    };
+
+    let restore = match mode {
+        MousePosMode::Fixed => restore_cursor,
+        MousePosMode::Current | MousePosMode::Relative => false,
+    };
+
+    let hold_f64: f64 = hold_secs
+        .trim()
+        .parse()
+        .map_err(|_| "Hold time must be a valid number of seconds.".to_string())?;
+    let mouse = MouseAction::with_hold_secs_f64(button, position, hold_f64, restore)
+        .map_err(|e| e.to_string())?;
+
+    Ok(EditableAction::mouse(
+        true,
+        button,
+        position,
+        restore,
+        interval,
+        mouse.hold(),
+    ))
 }
 
 /// Parses and validates inline mouse action-editor fields into a mouse [`EditableAction`].
@@ -219,40 +311,75 @@ pub fn parse_mouse_action_fields(
     interval_secs: &str,
     hold_secs: &str,
 ) -> Result<EditableAction, String> {
-    let trimmed_btn = button_label.trim();
-    let button = MouseButton::parse_label(trimmed_btn)
-        .ok_or_else(|| format!("Unknown mouse button '{trimmed_btn}'."))?;
-
-    let position = if fixed_pos {
-        let x: i32 = x_str
-            .trim()
-            .parse()
-            .map_err(|_| "Mouse X coordinate must be a valid integer.".to_string())?;
-        let y: i32 = y_str
-            .trim()
-            .parse()
-            .map_err(|_| "Mouse Y coordinate must be a valid integer.".to_string())?;
-        MousePosition::Fixed { x, y }
-    } else {
-        MousePosition::Current
-    };
-
     let interval = parse_interval_secs(interval_secs)?;
-    let hold_f64: f64 = hold_secs
-        .trim()
-        .parse()
-        .map_err(|_| "Hold time must be a valid number of seconds.".to_string())?;
-    let mouse = MouseAction::with_hold_secs_f64(button, position, hold_f64, restore_cursor)
-        .map_err(|e| e.to_string())?;
-
-    Ok(EditableAction::mouse(
-        true,
-        button,
-        position,
+    let mode = if fixed_pos {
+        MousePosMode::Fixed
+    } else {
+        MousePosMode::Current
+    };
+    parse_mouse_action_fields_with_mode(
+        button_label,
+        mode,
+        x_str,
+        y_str,
         restore_cursor,
         interval,
-        mouse.hold(),
-    ))
+        hold_secs,
+    )
+}
+
+/// Parses non-negative integer `(hours, minutes, seconds, milliseconds)` into a strictly
+/// positive [`Duration`]. Empty fields are treated as `0`.
+pub fn parse_interval_hmsms(
+    hours: &str,
+    mins: &str,
+    secs: &str,
+    ms: &str,
+) -> Result<Duration, String> {
+    fn parse_part(raw: &str, label: &str) -> Result<u64, String> {
+        let t = raw.trim();
+        if t.is_empty() {
+            return Ok(0);
+        }
+        t.parse::<u64>()
+            .map_err(|_| format!("{label} must be a whole number (0 or greater)."))
+    }
+
+    let h = parse_part(hours, "Hours")?;
+    let m = parse_part(mins, "Minutes")?;
+    let s = parse_part(secs, "Seconds")?;
+    let millis = parse_part(ms, "Milliseconds")?;
+
+    let h_ms = h
+        .checked_mul(3_600_000)
+        .ok_or_else(|| "Interval is too large.".to_string())?;
+    let m_ms = m
+        .checked_mul(60_000)
+        .ok_or_else(|| "Interval is too large.".to_string())?;
+    let s_ms = s
+        .checked_mul(1_000)
+        .ok_or_else(|| "Interval is too large.".to_string())?;
+    let total_ms = h_ms
+        .checked_add(m_ms)
+        .and_then(|v| v.checked_add(s_ms))
+        .and_then(|v| v.checked_add(millis))
+        .ok_or_else(|| "Interval is too large.".to_string())?;
+    if total_ms == 0 {
+        return Err("Interval must be greater than 0 ms.".to_string());
+    }
+    Ok(Duration::from_millis(total_ms))
+}
+
+/// Decomposes a [`Duration`] into `(hours, minutes, seconds, milliseconds)`.
+pub fn duration_to_hmsms(d: Duration) -> (u64, u64, u64, u64) {
+    let total_ms = d.as_millis() as u64;
+    let h = total_ms / 3_600_000;
+    let rem = total_ms % 3_600_000;
+    let m = rem / 60_000;
+    let rem = rem % 60_000;
+    let s = rem / 1_000;
+    let ms = rem % 1_000;
+    (h, m, s, ms)
 }
 
 fn parse_interval_secs(interval_secs: &str) -> Result<Duration, String> {
@@ -1232,7 +1359,7 @@ mod tests {
             EditableActionKind::Mouse {
                 button: MouseButton::Right,
                 position: MousePosition::Current,
-                restore_cursor: true,
+                restore_cursor: false,
             }
         );
         assert_eq!(current.interval, Duration::from_secs(5));
@@ -1284,6 +1411,44 @@ mod tests {
         ));
         let x2 = parse_mouse_action_fields("X2", false, "", "", false, "2", "0").unwrap();
         assert_eq!(x2.kind, m5.kind);
+    }
+
+    #[test]
+    fn interval_hmsms_parse_and_round_trip() {
+        assert_eq!(
+            parse_interval_hmsms("0", "0", "10", "0").unwrap(),
+            Duration::from_secs(10)
+        );
+        assert_eq!(duration_to_hmsms(Duration::from_secs(10)), (0, 0, 10, 0));
+
+        let d = parse_interval_hmsms("1", "2", "3", "450").unwrap();
+        assert_eq!(d, Duration::from_millis(3_723_450));
+        assert_eq!(duration_to_hmsms(d), (1, 2, 3, 450));
+
+        assert!(parse_interval_hmsms("0", "0", "0", "0").is_err());
+        assert!(parse_interval_hmsms("", "", "", "").is_err());
+        assert!(parse_interval_hmsms("-1", "0", "0", "0").is_err());
+        assert!(parse_interval_hmsms("0", "abc", "0", "0").is_err());
+
+        let rel = parse_mouse_action_fields_with_mode(
+            "Left",
+            MousePosMode::Relative,
+            "-12",
+            "40",
+            true,
+            Duration::from_millis(500),
+            "0",
+        )
+        .unwrap();
+        assert_eq!(
+            rel.kind,
+            EditableActionKind::Mouse {
+                button: MouseButton::Left,
+                position: MousePosition::Relative { dx: -12, dy: 40 },
+                restore_cursor: false,
+            }
+        );
+        assert!(rel.format_row(0).contains("relative (-12, +40) px"));
     }
 
     #[test]

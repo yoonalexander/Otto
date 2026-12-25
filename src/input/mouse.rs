@@ -65,12 +65,15 @@ impl fmt::Display for MouseButton {
 ///
 /// Fixed coordinates are in virtual-desktop pixels and may be negative on multi-monitor
 /// layouts where a secondary monitor sits left of or above the primary display.
+/// Relative coordinates are signed pixel offsets from the current cursor position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MousePosition {
     /// Click at the cursor's current location without moving it.
     Current,
     /// Move to virtual-desktop pixel `(x, y)` before clicking.
     Fixed { x: i32, y: i32 },
+    /// Move by `(dx, dy)` pixels relative to the current cursor position before clicking.
+    Relative { dx: i32, dy: i32 },
 }
 
 impl fmt::Display for MousePosition {
@@ -78,6 +81,7 @@ impl fmt::Display for MousePosition {
         match self {
             MousePosition::Current => f.write_str("current position"),
             MousePosition::Fixed { x, y } => write!(f, "({x}, {y})"),
+            MousePosition::Relative { dx, dy } => write!(f, "relative ({dx:+}, {dy:+}) px"),
         }
     }
 }
@@ -193,12 +197,13 @@ impl fmt::Display for MouseAction {
     }
 }
 
-/// A single mouse transition or absolute move event.
+/// A single mouse transition or move event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MouseEvent {
     ButtonDown(MouseButton),
     ButtonUp(MouseButton),
     MoveTo { x: i32, y: i32 },
+    MoveRelative { dx: i32, dy: i32 },
 }
 
 impl fmt::Display for MouseEvent {
@@ -207,6 +212,7 @@ impl fmt::Display for MouseEvent {
             MouseEvent::ButtonDown(b) => write!(f, "{b} button down"),
             MouseEvent::ButtonUp(b) => write!(f, "{b} button up"),
             MouseEvent::MoveTo { x, y } => write!(f, "move to ({x}, {y})"),
+            MouseEvent::MoveRelative { dx, dy } => write!(f, "move relative ({dx:+}, {dy:+}) px"),
         }
     }
 }
@@ -281,7 +287,7 @@ impl HeldMouseButtons {
                         return Err(HeldMouseError::UnmatchedButtonUp(button));
                     }
                 }
-                MouseEvent::MoveTo { .. } => {}
+                MouseEvent::MoveTo { .. } | MouseEvent::MoveRelative { .. } => {}
             }
         }
 
@@ -388,7 +394,7 @@ impl HeldMouseButtons {
                         self.held.remove(pos);
                     }
                 }
-                MouseEvent::MoveTo { .. } => {}
+                MouseEvent::MoveTo { .. } | MouseEvent::MoveRelative { .. } => {}
             }
         }
     }
