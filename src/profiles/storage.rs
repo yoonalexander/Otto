@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::app::{EditableAction, EditableActionKind};
+use crate::app::{ActionTrigger, EditableAction, EditableActionKind};
 use crate::input::key::{Key, KeyChord, Modifier};
 use crate::input::mouse::{MouseButton, MousePosition};
 
@@ -410,6 +410,29 @@ pub fn serialize_store(store: &ProfileStore) -> String {
                 }
             }
 
+            match action.trigger {
+                ActionTrigger::Interval => {}
+                ActionTrigger::Before {
+                    target_index,
+                    delay,
+                } => {
+                    out.push_str(&format!(
+                        "          \"trigger\": {{\"kind\": \"before\", \"target\": {}, \"delay_ms\": {}}},\n",
+                        target_index + 1,
+                        delay.as_millis() as u64
+                    ));
+                }
+                ActionTrigger::After {
+                    target_index,
+                    delay,
+                } => {
+                    out.push_str(&format!(
+                        "          \"trigger\": {{\"kind\": \"after\", \"target\": {}, \"delay_ms\": {}}},\n",
+                        target_index + 1,
+                        delay.as_millis() as u64
+                    ));
+                }
+            }
             out.push_str(&format!("          \"interval_ms\": {interval_ms},\n"));
             out.push_str(&format!("          \"hold_ms\": {hold_ms}\n"));
             out.push_str("        }");
@@ -556,7 +579,47 @@ pub fn parse_store(input: &str) -> Result<ProfileStore, StorageError> {
                 }
             };
 
-            actions.push(action);
+            let trigger = match a_obj.iter().find(|(k, _)| k == "trigger") {
+                None => ActionTrigger::Interval,
+                Some((_, JsonValue::String(s))) if s == "interval" => ActionTrigger::Interval,
+                Some((_, JsonValue::Object(t_obj))) => {
+                    let kind = get_string(t_obj, "kind")?;
+                    let target_num = get_u64(t_obj, "target")?;
+                    if target_num == 0 {
+                        return Err(StorageError::Corrupt {
+                            detail: "trigger 'target' must be >= 1".to_string(),
+                        });
+                    }
+                    let delay_ms = get_u64(t_obj, "delay_ms")?;
+                    let target_index =
+                        usize::try_from(target_num - 1).map_err(|_| StorageError::Corrupt {
+                            detail: "trigger 'target' out of range".to_string(),
+                        })?;
+                    let delay = Duration::from_millis(delay_ms);
+                    match kind.as_str() {
+                        "before" => ActionTrigger::Before {
+                            target_index,
+                            delay,
+                        },
+                        "after" => ActionTrigger::After {
+                            target_index,
+                            delay,
+                        },
+                        other => {
+                            return Err(StorageError::Corrupt {
+                                detail: format!("unknown trigger kind '{other}'"),
+                            });
+                        }
+                    }
+                }
+                _ => {
+                    return Err(StorageError::Corrupt {
+                        detail: "'trigger' must be \"interval\" or an object".to_string(),
+                    });
+                }
+            };
+
+            actions.push(action.with_trigger(trigger));
         }
 
         profiles.push(Profile { id, name, actions });
@@ -1187,6 +1250,26 @@ mod tests {
                         Duration::from_secs(1),
                         Duration::ZERO,
                     ),
+                    EditableAction::keyboard(
+                        true,
+                        KeyChord::key(Key::Enter),
+                        Duration::ZERO,
+                        Duration::ZERO,
+                    )
+                    .with_trigger(ActionTrigger::After {
+                        target_index: 0,
+                        delay: Duration::from_millis(150),
+                    }),
+                    EditableAction::keyboard(
+                        true,
+                        KeyChord::key(Key::Tab),
+                        Duration::ZERO,
+                        Duration::ZERO,
+                    )
+                    .with_trigger(ActionTrigger::Before {
+                        target_index: 0,
+                        delay: Duration::from_millis(50),
+                    }),
                 ],
             )
             .unwrap();

@@ -40,9 +40,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use crate::app::{
-    AppController, EditableAction, EditableActionKind, MousePosMode, SystemPowerEvent,
-    duration_to_hmsms, parse_action_fields_with_interval, parse_interval_hmsms,
-    parse_mouse_action_fields_with_mode,
+    ActionTrigger, AppController, EditableAction, EditableActionKind, MousePosMode,
+    SystemPowerEvent, duration_to_hmsms, parse_action_fields_with_interval, parse_interval_hmsms,
+    parse_mouse_action_fields_with_mode, parse_trigger_fields,
 };
 use crate::automation::control::Phase;
 use crate::display::win::WinDisplayProvider;
@@ -107,6 +107,9 @@ const ID_BTN_RESTORE_HELP: usize = 1035;
 const ID_BTN_MOUSE_CAPTURE: usize = 1034;
 const ID_EDIT_MOUSE_DX: usize = 1039;
 const ID_EDIT_MOUSE_DY: usize = 1040;
+const ID_WHEN_COMBO: usize = 1041;
+const ID_EDIT_TRIGGER_TARGET: usize = 1042;
+const ID_EDIT_TRIGGER_DELAY: usize = 1043;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
@@ -144,10 +147,20 @@ struct AppWindowState {
     mouse_px_label: HWND,
     btn_mouse_capture: HWND,
     btn_pick_pos: HWND,
+    when_combo: HWND,
+    trigger_target_label: HWND,
+    trigger_target_edit: HWND,
+    trigger_delay_label: HWND,
+    trigger_delay_edit: HWND,
+    interval_label: HWND,
     interval_h_edit: HWND,
+    interval_h_unit: HWND,
     interval_m_edit: HWND,
+    interval_m_unit: HWND,
     interval_s_edit: HWND,
+    interval_s_unit: HWND,
     interval_ms_edit: HWND,
+    interval_ms_unit: HWND,
     hold_edit: HWND,
     status_hwnd: HWND,
     log_hwnd: HWND,
@@ -288,18 +301,87 @@ fn sync_editor_visibility(st: &AppWindowState) {
         let _ = unsafe { ShowWindow(hwnd, rel_show) };
     }
 
+    // SAFETY: `st.when_combo` is a valid COMBOBOX (`0 = On interval`, `1 = Before #`, `2 = After #`).
+    let when_sel = unsafe {
+        SendMessageW(
+            st.when_combo,
+            CB_GETCURSEL,
+            Some(WPARAM(0)),
+            Some(LPARAM(0)),
+        )
+    }
+    .0;
+    let is_interval = when_sel <= 0;
+    let interval_show = if is_interval { SW_SHOW } else { SW_HIDE };
+    let trigger_show = if is_interval { SW_HIDE } else { SW_SHOW };
+
+    for hwnd in [
+        st.trigger_target_label,
+        st.trigger_target_edit,
+        st.trigger_delay_label,
+        st.trigger_delay_edit,
+    ] {
+        // SAFETY: Valid child control handle belonging to the main window.
+        let _ = unsafe { ShowWindow(hwnd, trigger_show) };
+    }
+    for hwnd in [
+        st.interval_label,
+        st.interval_h_edit,
+        st.interval_h_unit,
+        st.interval_m_edit,
+        st.interval_m_unit,
+        st.interval_s_edit,
+        st.interval_s_unit,
+        st.interval_ms_edit,
+        st.interval_ms_unit,
+    ] {
+        // SAFETY: Valid child control handle belonging to the main window.
+        let _ = unsafe { ShowWindow(hwnd, interval_show) };
+    }
+
     // SAFETY: Redraws main window cleanly after toggling overlapping controls so neither
     // Light nor Dark mode leaves visual artifacts.
     let _ = unsafe { InvalidateRect(Some(st.main_hwnd), None, true) };
 }
 
 fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
-    let interval = parse_interval_hmsms(
-        &get_edit_text(st.interval_h_edit),
-        &get_edit_text(st.interval_m_edit),
-        &get_edit_text(st.interval_s_edit),
-        &get_edit_text(st.interval_ms_edit),
+    // SAFETY: `st.when_combo` is a valid COMBOBOX (`0 = On interval`, `1 = Before #`, `2 = After #`).
+    let when_sel = unsafe {
+        SendMessageW(
+            st.when_combo,
+            CB_GETCURSEL,
+            Some(WPARAM(0)),
+            Some(LPARAM(0)),
+        )
+    }
+    .0;
+    let mode_idx = if when_sel >= 0 { when_sel as usize } else { 0 };
+    let trigger = parse_trigger_fields(
+        mode_idx,
+        &get_edit_text(st.trigger_target_edit),
+        &get_edit_text(st.trigger_delay_edit),
     )?;
+    let interval = if matches!(trigger, ActionTrigger::Interval) {
+        parse_interval_hmsms(
+            &get_edit_text(st.interval_h_edit),
+            &get_edit_text(st.interval_m_edit),
+            &get_edit_text(st.interval_s_edit),
+            &get_edit_text(st.interval_ms_edit),
+        )?
+    } else {
+        parse_interval_hmsms(
+            &get_edit_text(st.interval_h_edit),
+            &get_edit_text(st.interval_m_edit),
+            &get_edit_text(st.interval_s_edit),
+            &get_edit_text(st.interval_ms_edit),
+        )
+        .unwrap_or(Duration::ZERO)
+    };
+    let parsed_interval = if matches!(trigger, ActionTrigger::Interval) {
+        interval
+    } else {
+        Duration::from_secs(1)
+    };
     // SAFETY: `st.type_combo` is a valid COMBOBOX (`0 = Keyboard`, `1 = Mouse`).
     let type_sel = unsafe {
         SendMessageW(
@@ -357,15 +439,17 @@ fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
             }
             _ => (MousePosMode::Current, String::new(), String::new()),
         };
-        return parse_mouse_action_fields_with_mode(
+        let mut action = parse_mouse_action_fields_with_mode(
             btn_label,
             mode,
             &x_or_dx,
             &y_or_dy,
             is_checked(st.chk_restore_cursor),
-            interval,
+            parsed_interval,
             &get_edit_text(st.hold_edit),
-        );
+        )?;
+        action.interval = interval;
+        return Ok(action.with_trigger(trigger));
     }
 
     // SAFETY: `st.key_combo` is a valid COMBOBOX populated from `Key::ALL`.
@@ -376,15 +460,17 @@ fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
     } else {
         ""
     };
-    parse_action_fields_with_interval(
+    let mut action = parse_action_fields_with_interval(
         key_label,
         is_checked(st.chk_ctrl),
         is_checked(st.chk_shift),
         is_checked(st.chk_alt),
         is_checked(st.chk_win),
-        interval,
+        parsed_interval,
         &get_edit_text(st.hold_edit),
-    )
+    )?;
+    action.interval = interval;
+    Ok(action.with_trigger(trigger))
 }
 
 fn load_action_into_editor(st: &AppWindowState, index: usize) {
@@ -507,6 +593,59 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
                 }
             }
             set_checked(st.chk_restore_cursor, restore_cursor);
+        }
+    }
+    match item.trigger {
+        ActionTrigger::Interval => {
+            // SAFETY: Selects `On interval` (index 0) in `st.when_combo`.
+            let _ = unsafe {
+                SendMessageW(
+                    st.when_combo,
+                    CB_SETCURSEL,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(0)),
+                )
+            };
+        }
+        ActionTrigger::Before {
+            target_index,
+            delay,
+        } => {
+            // SAFETY: Selects `Before #` (index 1) in `st.when_combo`.
+            let _ = unsafe {
+                SendMessageW(
+                    st.when_combo,
+                    CB_SETCURSEL,
+                    Some(WPARAM(1)),
+                    Some(LPARAM(0)),
+                )
+            };
+            let ts = wide(&(target_index + 1).to_string());
+            let ds = wide(&(delay.as_millis() as u64).to_string());
+            // SAFETY: `trigger_target_edit` and `trigger_delay_edit` are valid EDIT controls.
+            let _ = unsafe { SetWindowTextW(st.trigger_target_edit, PCWSTR(ts.as_ptr())) };
+            // SAFETY: `trigger_delay_edit` is a valid EDIT control.
+            let _ = unsafe { SetWindowTextW(st.trigger_delay_edit, PCWSTR(ds.as_ptr())) };
+        }
+        ActionTrigger::After {
+            target_index,
+            delay,
+        } => {
+            // SAFETY: Selects `After #` (index 2) in `st.when_combo`.
+            let _ = unsafe {
+                SendMessageW(
+                    st.when_combo,
+                    CB_SETCURSEL,
+                    Some(WPARAM(2)),
+                    Some(LPARAM(0)),
+                )
+            };
+            let ts = wide(&(target_index + 1).to_string());
+            let ds = wide(&(delay.as_millis() as u64).to_string());
+            // SAFETY: `trigger_target_edit` and `trigger_delay_edit` are valid EDIT controls.
+            let _ = unsafe { SetWindowTextW(st.trigger_target_edit, PCWSTR(ts.as_ptr())) };
+            // SAFETY: `trigger_delay_edit` is a valid EDIT control.
+            let _ = unsafe { SetWindowTextW(st.trigger_delay_edit, PCWSTR(ds.as_ptr())) };
         }
     }
     let (h, m, s, ms) = duration_to_hmsms(item.interval);
@@ -1177,6 +1316,9 @@ unsafe extern "system" fn wnd_proc(
                     ID_MOUSE_POS_COMBO if notify == CBN_SELCHANGE => {
                         sync_editor_visibility(st);
                     }
+                    ID_WHEN_COMBO if notify == CBN_SELCHANGE => {
+                        sync_editor_visibility(st);
+                    }
                     ID_BTN_ADD => match parse_editor(st) {
                         Ok(action) => match st.controller.add_action(action) {
                             Ok(_) => sync_ui(st),
@@ -1511,7 +1653,7 @@ pub fn run_app() -> Result<(), String> {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             660,
-            640,
+            676,
             None,
             None,
             Some(hinstance),
@@ -2133,14 +2275,115 @@ pub fn run_app() -> Result<(), String> {
         font,
     );
 
-    // Row 4: Interval (H / M / S / MS) + Hold + CRUD buttons
+    // Row 3c: When (Interval vs Before/After Action #)
     create_child(
+        "STATIC",
+        "When:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        16,
+        318,
+        38,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let when_combo = create_child(
+        "COMBOBOX",
+        "",
+        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
+        WINDOW_EX_STYLE(0),
+        56,
+        314,
+        100,
+        120,
+        hwnd,
+        ID_WHEN_COMBO,
+        hinstance,
+        font,
+    );
+    for label in ["On interval", "Before #", "After #"] {
+        let s = wide(label);
+        // SAFETY: `when_combo` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
+        let _ = unsafe {
+            SendMessageW(
+                when_combo,
+                CB_ADDSTRING,
+                Some(WPARAM(0)),
+                Some(LPARAM(s.as_ptr() as isize)),
+            )
+        };
+    }
+    // SAFETY: Defaults `when_combo` to `On interval` (index 0).
+    let _ = unsafe { SendMessageW(when_combo, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) };
+
+    let trigger_target_label = create_child(
+        "STATIC",
+        "#",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        166,
+        318,
+        14,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let trigger_target_edit = create_child(
+        "EDIT",
+        "1",
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        182,
+        314,
+        42,
+        24,
+        hwnd,
+        ID_EDIT_TRIGGER_TARGET,
+        hinstance,
+        font,
+    );
+    let trigger_delay_label = create_child(
+        "STATIC",
+        "Delay (ms):",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        236,
+        318,
+        72,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let trigger_delay_edit = create_child(
+        "EDIT",
+        "0",
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        310,
+        314,
+        64,
+        24,
+        hwnd,
+        ID_EDIT_TRIGGER_DELAY,
+        hinstance,
+        font,
+    );
+
+    // Row 4: Interval (H / M / S / MS) + Hold + CRUD buttons
+    let interval_label = create_child(
         "STATIC",
         "Interval:",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         16,
-        318,
+        354,
         48,
         22,
         hwnd,
@@ -2154,7 +2397,7 @@ pub fn run_app() -> Result<(), String> {
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         66,
-        314,
+        350,
         34,
         24,
         hwnd,
@@ -2162,13 +2405,13 @@ pub fn run_app() -> Result<(), String> {
         hinstance,
         font,
     );
-    create_child(
+    let interval_h_unit = create_child(
         "STATIC",
         "h",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         103,
-        318,
+        354,
         12,
         22,
         hwnd,
@@ -2182,7 +2425,7 @@ pub fn run_app() -> Result<(), String> {
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         118,
-        314,
+        350,
         34,
         24,
         hwnd,
@@ -2190,13 +2433,13 @@ pub fn run_app() -> Result<(), String> {
         hinstance,
         font,
     );
-    create_child(
+    let interval_m_unit = create_child(
         "STATIC",
         "m",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         155,
-        318,
+        354,
         14,
         22,
         hwnd,
@@ -2210,7 +2453,7 @@ pub fn run_app() -> Result<(), String> {
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         172,
-        314,
+        350,
         36,
         24,
         hwnd,
@@ -2218,13 +2461,13 @@ pub fn run_app() -> Result<(), String> {
         hinstance,
         font,
     );
-    create_child(
+    let interval_s_unit = create_child(
         "STATIC",
         "s",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         211,
-        318,
+        354,
         12,
         22,
         hwnd,
@@ -2238,7 +2481,7 @@ pub fn run_app() -> Result<(), String> {
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         226,
-        314,
+        350,
         42,
         24,
         hwnd,
@@ -2246,13 +2489,13 @@ pub fn run_app() -> Result<(), String> {
         hinstance,
         font,
     );
-    create_child(
+    let interval_ms_unit = create_child(
         "STATIC",
         "ms",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         271,
-        318,
+        354,
         22,
         22,
         hwnd,
@@ -2266,7 +2509,7 @@ pub fn run_app() -> Result<(), String> {
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         300,
-        318,
+        354,
         50,
         22,
         hwnd,
@@ -2280,7 +2523,7 @@ pub fn run_app() -> Result<(), String> {
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         352,
-        314,
+        350,
         46,
         24,
         hwnd,
@@ -2294,7 +2537,7 @@ pub fn run_app() -> Result<(), String> {
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         408,
-        312,
+        348,
         50,
         26,
         hwnd,
@@ -2308,7 +2551,7 @@ pub fn run_app() -> Result<(), String> {
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         462,
-        312,
+        348,
         56,
         26,
         hwnd,
@@ -2322,7 +2565,7 @@ pub fn run_app() -> Result<(), String> {
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         522,
-        312,
+        348,
         56,
         26,
         hwnd,
@@ -2336,7 +2579,7 @@ pub fn run_app() -> Result<(), String> {
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         582,
-        312,
+        348,
         48,
         26,
         hwnd,
@@ -2352,7 +2595,7 @@ pub fn run_app() -> Result<(), String> {
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         16,
-        356,
+        392,
         118,
         28,
         hwnd,
@@ -2366,7 +2609,7 @@ pub fn run_app() -> Result<(), String> {
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         142,
-        356,
+        392,
         82,
         28,
         hwnd,
@@ -2380,7 +2623,7 @@ pub fn run_app() -> Result<(), String> {
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         232,
-        356,
+        392,
         82,
         28,
         hwnd,
@@ -2394,7 +2637,7 @@ pub fn run_app() -> Result<(), String> {
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         324,
-        362,
+        398,
         304,
         24,
         hwnd,
@@ -2410,7 +2653,7 @@ pub fn run_app() -> Result<(), String> {
         WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32) | WS_BORDER | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
         16,
-        396,
+        432,
         612,
         186,
         hwnd,
@@ -2497,10 +2740,20 @@ pub fn run_app() -> Result<(), String> {
         mouse_px_label,
         btn_mouse_capture,
         btn_pick_pos,
+        when_combo,
+        trigger_target_label,
+        trigger_target_edit,
+        trigger_delay_label,
+        trigger_delay_edit,
+        interval_label,
         interval_h_edit,
+        interval_h_unit,
         interval_m_edit,
+        interval_m_unit,
         interval_s_edit,
+        interval_s_unit,
         interval_ms_edit,
+        interval_ms_unit,
         hold_edit,
         status_hwnd,
         log_hwnd,

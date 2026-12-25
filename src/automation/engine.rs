@@ -41,11 +41,92 @@ impl ActionTarget {
     }
 }
 
-/// A validated keyboard or mouse action paired with its repeating interval.
+/// Execution trigger for an action inside an [`IntervalPlan`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ActionTrigger {
+    /// Fires on its own repeating interval.
+    #[default]
+    Interval,
+    /// Fires immediately before `target_index` (0-based in the plan), after `delay`.
+    Before {
+        target_index: usize,
+        delay: Duration,
+    },
+    /// Fires immediately after `target_index` (0-based in the plan), after `delay`.
+    After {
+        target_index: usize,
+        delay: Duration,
+    },
+}
+
+/// Validates that all `Before`/`After` triggers reference in-bounds targets, have no
+/// self-reference, and form no cycles.
+pub fn validate_triggers(triggers: &[ActionTrigger]) -> Result<(), String> {
+    let len = triggers.len();
+    for (idx, trigger) in triggers.iter().enumerate() {
+        let target = match *trigger {
+            ActionTrigger::Interval => continue,
+            ActionTrigger::Before { target_index, .. }
+            | ActionTrigger::After { target_index, .. } => target_index,
+        };
+        if target >= len {
+            return Err(format!(
+                "Action {} references missing Action {}.",
+                idx + 1,
+                target + 1
+            ));
+        }
+        if target == idx {
+            return Err(format!(
+                "Action {} cannot run before/after itself.",
+                idx + 1
+            ));
+        }
+    }
+
+    // 0 = unvisited, 1 = visiting, 2 = visited
+    let mut state = vec![0u8; len];
+    for start in 0..len {
+        if state[start] != 0 {
+            continue;
+        }
+        let mut cur = start;
+        let mut path = Vec::new();
+        loop {
+            match state[cur] {
+                1 => {
+                    return Err(format!(
+                        "Action chaining contains a cycle involving Action {}.",
+                        cur + 1
+                    ));
+                }
+                2 => break,
+                _ => {
+                    state[cur] = 1;
+                    path.push(cur);
+                    match triggers[cur] {
+                        ActionTrigger::Interval => break,
+                        ActionTrigger::Before { target_index, .. }
+                        | ActionTrigger::After { target_index, .. } => {
+                            cur = target_index;
+                        }
+                    }
+                }
+            }
+        }
+        for node in path {
+            state[node] = 2;
+        }
+    }
+    Ok(())
+}
+
+/// A validated keyboard or mouse action paired with its repeating interval and trigger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct IntervalAction {
     pub target: ActionTarget,
     pub interval: Duration,
+    pub trigger: ActionTrigger,
 }
 
 impl IntervalAction {
@@ -67,6 +148,7 @@ impl IntervalAction {
         Ok(Self {
             target: ActionTarget::Keyboard(action),
             interval,
+            trigger: ActionTrigger::Interval,
         })
     }
 
@@ -79,7 +161,14 @@ impl IntervalAction {
         Ok(Self {
             target: ActionTarget::Mouse(action),
             interval,
+            trigger: ActionTrigger::Interval,
         })
+    }
+
+    /// Attaches a [`ActionTrigger`] (such as `Before` or `After`).
+    pub const fn with_trigger(mut self, trigger: ActionTrigger) -> Self {
+        self.trigger = trigger;
+        self
     }
 }
 
@@ -123,7 +212,9 @@ pub struct IntervalPlan {
 impl IntervalPlan {
     pub fn new(actions: Vec<IntervalAction>) -> Result<Self, ScheduleError> {
         for (idx, item) in actions.iter().enumerate() {
-            let _ = IntervalSpec::new(idx, item.interval)?;
+            if matches!(item.trigger, ActionTrigger::Interval) {
+                let _ = IntervalSpec::new(idx, item.interval)?;
+            }
         }
         Ok(Self { actions })
     }
@@ -492,11 +583,15 @@ fn run_generation(
         .actions
         .iter()
         .enumerate()
+        .filter(|(_, a)| matches!(a.trigger, ActionTrigger::Interval))
         .map(|(i, a)| IntervalSpec {
             action_index: i,
             interval: a.interval,
         })
         .collect();
+    if specs.is_empty() {
+        return handle_cancel(control, res, event_tx, run_gen);
+    }
     let mut scheduler = match IntervalScheduler::new(clock.now(), &specs) {
         Ok(s) => s,
         Err(err) => {
@@ -528,121 +623,263 @@ fn run_generation(
 
         let due = scheduler.pop_due(clock.now());
         for event in due {
-            let item = &plan.actions[event.action_index];
-            let press_res = control.try_dispatch_with_gate(run_gen, || match item.target {
-                ActionTarget::Keyboard(kb) => res
-                    .held_kb
-                    .press_chord(res.kb_sink, kb.chord())
-                    .map_err(|e| e.to_string()),
-                ActionTarget::Mouse(mouse) => {
-                    let button = mouse.button();
-                    let events: Vec<MouseEvent> = match mouse.position() {
-                        MousePosition::Current => vec![MouseEvent::ButtonDown(button)],
-                        MousePosition::Fixed { x, y } => {
-                            vec![MouseEvent::MoveTo { x, y }, MouseEvent::ButtonDown(button)]
-                        }
-                        MousePosition::Relative { dx, dy } => {
-                            vec![
-                                MouseEvent::MoveRelative { dx, dy },
-                                MouseEvent::ButtonDown(button),
-                            ]
-                        }
-                    };
-                    res.held_mouse
-                        .dispatch(res.mouse_sink, &events)
-                        .map_err(|e| e.to_string())
-                }
-            });
-
-            match press_res {
-                Ok(Ok(())) => {
-                    let _ = event_tx.send(EngineEvent::ActionDispatched {
-                        run_gen,
-                        action_index: event.action_index,
-                    });
-                }
-                Ok(Err(detail)) => {
-                    let _ = event_tx.send(EngineEvent::DispatchFailed {
-                        run_gen,
-                        action_index: event.action_index,
-                        detail,
-                    });
-                    if let Err(cleanup_err) = res.release_all() {
-                        transition_phase(control, Phase::Faulted);
-                        let _ = event_tx.send(EngineEvent::Faulted {
-                            detail: format!(
-                                "Held-input cleanup failed after dispatch error: {cleanup_err}"
-                            ),
-                        });
-                        return None;
-                    }
-                    continue;
-                }
-                Err(DispatchRefused::Shutdown) => {
-                    return Some(finish_shutdown(control, res, event_tx));
-                }
-                Err(DispatchRefused::Cancelled | DispatchRefused::Superseded) => {
-                    return handle_cancel(control, res, event_tx, run_gen);
-                }
-                Err(DispatchRefused::Paused) => {
-                    match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
-                        PauseOutcome::Shutdown(exit) => return Some(exit),
-                        PauseOutcome::Ended => return None,
-                        PauseOutcome::Resumed => break,
-                    }
-                }
-                Err(DispatchRefused::NotRunning { .. }) => {
-                    return handle_cancel(control, res, event_tx, run_gen);
-                }
+            match execute_chain(
+                control,
+                res,
+                clock,
+                cmd_rx,
+                event_tx,
+                &plan,
+                run_gen,
+                event.action_index,
+                0,
+            ) {
+                ChainOutcome::Continue => {}
+                ChainOutcome::BreakBatch => break,
+                ChainOutcome::Ended => return None,
+                ChainOutcome::Shutdown(exit) => return Some(exit),
             }
+        }
+    }
+}
 
-            let hold = item.target.hold();
-            if !hold.is_zero() {
-                let hold_deadline = clock.now() + hold;
-                match control.wait_until(clock, hold_deadline, run_gen) {
+const MAX_CHAIN_DEPTH: usize = 64;
+
+enum ChainOutcome {
+    Continue,
+    BreakBatch,
+    Ended,
+    Shutdown(ShutdownNotice),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_chain(
+    control: &Control,
+    res: &mut EngineResources<'_>,
+    clock: &dyn Clock,
+    cmd_rx: &Receiver<EngineCommand>,
+    event_tx: &Sender<EngineEvent>,
+    plan: &IntervalPlan,
+    run_gen: u64,
+    action_index: usize,
+    depth: usize,
+) -> ChainOutcome {
+    if depth >= MAX_CHAIN_DEPTH {
+        let _ = event_tx.send(EngineEvent::DispatchFailed {
+            run_gen,
+            action_index,
+            detail: "Action chain exceeded maximum depth.".to_string(),
+        });
+        return ChainOutcome::Continue;
+    }
+
+    // 1. Execute Before children in list order.
+    for (child_idx, child) in plan.actions.iter().enumerate() {
+        if let ActionTrigger::Before {
+            target_index,
+            delay,
+        } = child.trigger
+            && target_index == action_index
+        {
+            if !delay.is_zero() {
+                match control.wait_until(clock, clock.now() + delay, run_gen) {
                     WaitOutcome::Shutdown => {
-                        return Some(finish_shutdown(control, res, event_tx));
+                        return ChainOutcome::Shutdown(finish_shutdown(control, res, event_tx));
                     }
                     WaitOutcome::Cancelled | WaitOutcome::Superseded => {
-                        return handle_cancel(control, res, event_tx, run_gen);
+                        let _ = handle_cancel(control, res, event_tx, run_gen);
+                        return ChainOutcome::Ended;
                     }
                     WaitOutcome::Paused => {
-                        match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
-                            PauseOutcome::Shutdown(exit) => return Some(exit),
-                            PauseOutcome::Ended => return None,
-                            PauseOutcome::Resumed => break,
-                        }
+                        return match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
+                            PauseOutcome::Shutdown(exit) => ChainOutcome::Shutdown(exit),
+                            PauseOutcome::Ended => ChainOutcome::Ended,
+                            PauseOutcome::Resumed => ChainOutcome::BreakBatch,
+                        };
                     }
                     WaitOutcome::Deadline => {}
                 }
             }
-
-            let release_res = match item.target {
-                ActionTarget::Keyboard(kb) => res
-                    .held_kb
-                    .release_chord(res.kb_sink, kb.chord())
-                    .map_err(|e| e.to_string()),
-                ActionTarget::Mouse(mouse) => res
-                    .held_mouse
-                    .dispatch(res.mouse_sink, &[MouseEvent::ButtonUp(mouse.button())])
-                    .map_err(|e| e.to_string()),
-            };
-            if let Err(detail) = release_res {
-                let _ = event_tx.send(EngineEvent::DispatchFailed {
-                    run_gen,
-                    action_index: event.action_index,
-                    detail,
-                });
-                if let Err(cleanup_err) = res.release_all() {
-                    transition_phase(control, Phase::Faulted);
-                    let _ = event_tx.send(EngineEvent::Faulted {
-                        detail: format!("Held-input cleanup failed during release: {cleanup_err}"),
-                    });
-                    return None;
-                }
+            match execute_chain(
+                control,
+                res,
+                clock,
+                cmd_rx,
+                event_tx,
+                plan,
+                run_gen,
+                child_idx,
+                depth + 1,
+            ) {
+                ChainOutcome::Continue => {}
+                other => return other,
             }
         }
     }
+
+    // 2. Execute current action (press -> interruptible hold -> release).
+    let item = &plan.actions[action_index];
+    let press_res = control.try_dispatch_with_gate(run_gen, || match item.target {
+        ActionTarget::Keyboard(kb) => res
+            .held_kb
+            .press_chord(res.kb_sink, kb.chord())
+            .map_err(|e| e.to_string()),
+        ActionTarget::Mouse(mouse) => {
+            let button = mouse.button();
+            let events: Vec<MouseEvent> = match mouse.position() {
+                MousePosition::Current => vec![MouseEvent::ButtonDown(button)],
+                MousePosition::Fixed { x, y } => {
+                    vec![MouseEvent::MoveTo { x, y }, MouseEvent::ButtonDown(button)]
+                }
+                MousePosition::Relative { dx, dy } => {
+                    vec![
+                        MouseEvent::MoveRelative { dx, dy },
+                        MouseEvent::ButtonDown(button),
+                    ]
+                }
+            };
+            res.held_mouse
+                .dispatch(res.mouse_sink, &events)
+                .map_err(|e| e.to_string())
+        }
+    });
+
+    match press_res {
+        Ok(Ok(())) => {
+            let _ = event_tx.send(EngineEvent::ActionDispatched {
+                run_gen,
+                action_index,
+            });
+        }
+        Ok(Err(detail)) => {
+            let _ = event_tx.send(EngineEvent::DispatchFailed {
+                run_gen,
+                action_index,
+                detail,
+            });
+            if let Err(cleanup_err) = res.release_all() {
+                transition_phase(control, Phase::Faulted);
+                let _ = event_tx.send(EngineEvent::Faulted {
+                    detail: format!(
+                        "Held-input cleanup failed after dispatch error: {cleanup_err}"
+                    ),
+                });
+                return ChainOutcome::Ended;
+            }
+            return ChainOutcome::Continue;
+        }
+        Err(DispatchRefused::Shutdown) => {
+            return ChainOutcome::Shutdown(finish_shutdown(control, res, event_tx));
+        }
+        Err(DispatchRefused::Cancelled | DispatchRefused::Superseded) => {
+            let _ = handle_cancel(control, res, event_tx, run_gen);
+            return ChainOutcome::Ended;
+        }
+        Err(DispatchRefused::Paused) => {
+            return match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
+                PauseOutcome::Shutdown(exit) => ChainOutcome::Shutdown(exit),
+                PauseOutcome::Ended => ChainOutcome::Ended,
+                PauseOutcome::Resumed => ChainOutcome::BreakBatch,
+            };
+        }
+        Err(DispatchRefused::NotRunning { .. }) => {
+            let _ = handle_cancel(control, res, event_tx, run_gen);
+            return ChainOutcome::Ended;
+        }
+    }
+
+    let hold = item.target.hold();
+    if !hold.is_zero() {
+        let hold_deadline = clock.now() + hold;
+        match control.wait_until(clock, hold_deadline, run_gen) {
+            WaitOutcome::Shutdown => {
+                return ChainOutcome::Shutdown(finish_shutdown(control, res, event_tx));
+            }
+            WaitOutcome::Cancelled | WaitOutcome::Superseded => {
+                let _ = handle_cancel(control, res, event_tx, run_gen);
+                return ChainOutcome::Ended;
+            }
+            WaitOutcome::Paused => {
+                return match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
+                    PauseOutcome::Shutdown(exit) => ChainOutcome::Shutdown(exit),
+                    PauseOutcome::Ended => ChainOutcome::Ended,
+                    PauseOutcome::Resumed => ChainOutcome::BreakBatch,
+                };
+            }
+            WaitOutcome::Deadline => {}
+        }
+    }
+
+    let release_res = match item.target {
+        ActionTarget::Keyboard(kb) => res
+            .held_kb
+            .release_chord(res.kb_sink, kb.chord())
+            .map_err(|e| e.to_string()),
+        ActionTarget::Mouse(mouse) => res
+            .held_mouse
+            .dispatch(res.mouse_sink, &[MouseEvent::ButtonUp(mouse.button())])
+            .map_err(|e| e.to_string()),
+    };
+    if let Err(detail) = release_res {
+        let _ = event_tx.send(EngineEvent::DispatchFailed {
+            run_gen,
+            action_index,
+            detail,
+        });
+        if let Err(cleanup_err) = res.release_all() {
+            transition_phase(control, Phase::Faulted);
+            let _ = event_tx.send(EngineEvent::Faulted {
+                detail: format!("Held-input cleanup failed during release: {cleanup_err}"),
+            });
+            return ChainOutcome::Ended;
+        }
+    }
+
+    // 3. Execute After children in list order.
+    for (child_idx, child) in plan.actions.iter().enumerate() {
+        if let ActionTrigger::After {
+            target_index,
+            delay,
+        } = child.trigger
+            && target_index == action_index
+        {
+            if !delay.is_zero() {
+                match control.wait_until(clock, clock.now() + delay, run_gen) {
+                    WaitOutcome::Shutdown => {
+                        return ChainOutcome::Shutdown(finish_shutdown(control, res, event_tx));
+                    }
+                    WaitOutcome::Cancelled | WaitOutcome::Superseded => {
+                        let _ = handle_cancel(control, res, event_tx, run_gen);
+                        return ChainOutcome::Ended;
+                    }
+                    WaitOutcome::Paused => {
+                        return match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
+                            PauseOutcome::Shutdown(exit) => ChainOutcome::Shutdown(exit),
+                            PauseOutcome::Ended => ChainOutcome::Ended,
+                            PauseOutcome::Resumed => ChainOutcome::BreakBatch,
+                        };
+                    }
+                    WaitOutcome::Deadline => {}
+                }
+            }
+            match execute_chain(
+                control,
+                res,
+                clock,
+                cmd_rx,
+                event_tx,
+                plan,
+                run_gen,
+                child_idx,
+                depth + 1,
+            ) {
+                ChainOutcome::Continue => {}
+                other => return other,
+            }
+        }
+    }
+
+    ChainOutcome::Continue
 }
 
 enum PauseOutcome {
@@ -1141,6 +1378,72 @@ mod tests {
                 MouseEvent::ButtonUp(crate::input::mouse::MouseButton::Right),
             ]
         );
+        assert_eq!(
+            engine.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+    }
+
+    #[test]
+    fn before_and_after_chain_executes_in_exact_order() {
+        let log: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+        let engine = EngineHandle::spawn_with_mouse(
+            Box::new(MockInput::new()),
+            Box::new(NoopMouseSink),
+            Box::new(MonotonicClock::new()),
+        );
+
+        let root = IntervalAction::keyboard(
+            0,
+            KeyboardAction::press(KeyChord::key(Key::A)),
+            Duration::from_millis(20),
+        )
+        .unwrap();
+        let before = IntervalAction {
+            target: ActionTarget::Keyboard(KeyboardAction::press(KeyChord::key(Key::B))),
+            interval: Duration::ZERO,
+            trigger: ActionTrigger::Before {
+                target_index: 0,
+                delay: Duration::ZERO,
+            },
+        };
+        let after = IntervalAction {
+            target: ActionTarget::Keyboard(KeyboardAction::press(KeyChord::key(Key::C))),
+            interval: Duration::ZERO,
+            trigger: ActionTrigger::After {
+                target_index: 0,
+                delay: Duration::ZERO,
+            },
+        };
+        let nested_after = IntervalAction {
+            target: ActionTarget::Keyboard(KeyboardAction::press(KeyChord::key(Key::D))),
+            interval: Duration::ZERO,
+            trigger: ActionTrigger::After {
+                target_index: 2,
+                delay: Duration::ZERO,
+            },
+        };
+        let plan = IntervalPlan::new(vec![root, before, after, nested_after]).unwrap();
+        let run_gen = engine.start(plan).unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while log.lock().unwrap().len() < 4 && std::time::Instant::now() < deadline {
+            if let Some(EngineEvent::ActionDispatched {
+                run_gen: g,
+                action_index,
+            }) = engine.try_recv_event()
+                && g == run_gen
+            {
+                log.lock().unwrap().push(action_index);
+            } else {
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+        engine.stop(run_gen);
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+
+        let order = log.lock().unwrap().clone();
+        assert_eq!(order, vec![1, 0, 2, 3]);
         assert_eq!(
             engine.shutdown(Duration::from_secs(1)),
             ShutdownResult::Clean

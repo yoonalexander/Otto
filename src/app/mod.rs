@@ -9,8 +9,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::automation::control::{Control, ControlError, Phase};
+pub use crate::automation::engine::ActionTrigger;
 use crate::automation::engine::{
     ActionTarget, EngineEvent, EngineHandle, IntervalAction, IntervalPlan, ShutdownResult,
+    validate_triggers,
 };
 use crate::display::{DisplayProvider, MonitorTarget, TopologyGuard, TopologyStatus};
 use crate::hotkeys::conflict::{
@@ -81,6 +83,7 @@ pub struct EditableAction {
     pub kind: EditableActionKind,
     pub interval: Duration,
     pub hold: Duration,
+    pub trigger: ActionTrigger,
 }
 
 impl EditableAction {
@@ -96,6 +99,7 @@ impl EditableAction {
             kind: EditableActionKind::Keyboard { chord },
             interval,
             hold,
+            trigger: ActionTrigger::Interval,
         }
     }
 
@@ -117,7 +121,14 @@ impl EditableAction {
             },
             interval,
             hold,
+            trigger: ActionTrigger::Interval,
         }
+    }
+
+    /// Sets the execution trigger (`Interval`, `Before`, or `After`).
+    pub const fn with_trigger(mut self, trigger: ActionTrigger) -> Self {
+        self.trigger = trigger;
+        self
     }
 
     /// Short human-readable summary of the action target.
@@ -127,13 +138,13 @@ impl EditableAction {
 
     /// Converts this entry into a validated [`IntervalAction`].
     pub fn to_interval_action(&self) -> Result<IntervalAction, String> {
-        if self.interval.is_zero() {
+        if matches!(self.trigger, ActionTrigger::Interval) && self.interval.is_zero() {
             return Err("Interval must be greater than zero seconds.".to_string());
         }
-        match self.kind {
+        let target = match self.kind {
             EditableActionKind::Keyboard { chord } => {
                 let kb = KeyboardAction::with_hold(chord, self.hold).map_err(|e| e.to_string())?;
-                IntervalAction::keyboard(0, kb, self.interval).map_err(|e| e.to_string())
+                ActionTarget::Keyboard(kb)
             }
             EditableActionKind::Mouse {
                 button,
@@ -142,25 +153,94 @@ impl EditableAction {
             } => {
                 let m = MouseAction::with_hold(button, position, self.hold, restore_cursor)
                     .map_err(|e| e.to_string())?;
-                IntervalAction::mouse(0, m, self.interval).map_err(|e| e.to_string())
+                ActionTarget::Mouse(m)
             }
-        }
+        };
+        Ok(IntervalAction {
+            target,
+            interval: self.interval,
+            trigger: self.trigger,
+        })
     }
 
     /// Formats the action row with an explicit `[ON]`/`[OFF]` indicator (never color alone).
     pub fn format_row(&self, index: usize) -> String {
         let flag = if self.enabled { "[ON]" } else { "[OFF]" };
         let target = self.kind.summary();
+        let timing = match self.trigger {
+            ActionTrigger::Interval => format!("every {:?}", self.interval),
+            ActionTrigger::Before {
+                target_index,
+                delay,
+            } => {
+                if delay.is_zero() {
+                    format!("before #{}", target_index + 1)
+                } else {
+                    format!("before #{}, delay {:?}", target_index + 1, delay)
+                }
+            }
+            ActionTrigger::After {
+                target_index,
+                delay,
+            } => {
+                if delay.is_zero() {
+                    format!("after #{}", target_index + 1)
+                } else {
+                    format!("after #{}, delay {:?}", target_index + 1, delay)
+                }
+            }
+        };
         if self.hold.is_zero() {
-            format!("{flag} {}. {target} (every {:?})", index + 1, self.interval)
+            format!("{flag} {}. {target} ({timing})", index + 1)
         } else {
             format!(
-                "{flag} {}. {target} (every {:?}, hold {:?})",
+                "{flag} {}. {target} ({timing}, hold {:?})",
                 index + 1,
-                self.interval,
                 self.hold
             )
         }
+    }
+}
+
+/// Parses the UI `When` selector (`0 = On interval`, `1 = Before #`, `2 = After #`),
+/// 1-based target action number, and optional delay in milliseconds.
+pub fn parse_trigger_fields(
+    mode_idx: usize,
+    target_str: &str,
+    delay_ms_str: &str,
+) -> Result<ActionTrigger, String> {
+    match mode_idx {
+        0 => Ok(ActionTrigger::Interval),
+        1 | 2 => {
+            let target_num: usize = target_str
+                .trim()
+                .parse()
+                .map_err(|_| "Target action # must be a positive whole number.".to_string())?;
+            if target_num == 0 {
+                return Err("Target action # starts at 1.".to_string());
+            }
+            let delay_trimmed = delay_ms_str.trim();
+            let delay_ms: u64 = if delay_trimmed.is_empty() {
+                0
+            } else {
+                delay_trimmed
+                    .parse()
+                    .map_err(|_| "Delay (ms) must be a whole number (0 or greater).".to_string())?
+            };
+            let delay = Duration::from_millis(delay_ms);
+            if mode_idx == 1 {
+                Ok(ActionTrigger::Before {
+                    target_index: target_num - 1,
+                    delay,
+                })
+            } else {
+                Ok(ActionTrigger::After {
+                    target_index: target_num - 1,
+                    delay,
+                })
+            }
+        }
+        _ => Err("Invalid trigger mode.".to_string()),
     }
 }
 
@@ -741,6 +821,7 @@ impl AppController {
             .map(|item| match item.target {
                 ActionTarget::Keyboard(kb) => {
                     EditableAction::keyboard(true, kb.chord(), item.interval, kb.hold())
+                        .with_trigger(item.trigger)
                 }
                 ActionTarget::Mouse(m) => EditableAction::mouse(
                     true,
@@ -749,7 +830,8 @@ impl AppController {
                     m.restore_cursor(),
                     item.interval,
                     m.hold(),
-                ),
+                )
+                .with_trigger(item.trigger),
             })
             .collect();
         self.plan = plan;
@@ -791,6 +873,56 @@ impl AppController {
             index + 1,
             removed.summary()
         ));
+
+        // Adjust triggers referencing actions after `index`, and reset any trigger that
+        // pointed directly at the deleted action so it never silently targets another row.
+        for (i, item) in self.actions.iter_mut().enumerate() {
+            match item.trigger {
+                ActionTrigger::Interval => {}
+                ActionTrigger::Before {
+                    target_index,
+                    delay,
+                } => {
+                    if target_index == index {
+                        item.trigger = ActionTrigger::Interval;
+                        if item.interval.is_zero() {
+                            item.interval = Duration::from_secs(1);
+                        }
+                        self.log.warn(format!(
+                            "Action {} targeted removed action {}; reset to On interval.",
+                            i + 1,
+                            index + 1
+                        ));
+                    } else if target_index > index {
+                        item.trigger = ActionTrigger::Before {
+                            target_index: target_index - 1,
+                            delay,
+                        };
+                    }
+                }
+                ActionTrigger::After {
+                    target_index,
+                    delay,
+                } => {
+                    if target_index == index {
+                        item.trigger = ActionTrigger::Interval;
+                        if item.interval.is_zero() {
+                            item.interval = Duration::from_secs(1);
+                        }
+                        self.log.warn(format!(
+                            "Action {} targeted removed action {}; reset to On interval.",
+                            i + 1,
+                            index + 1
+                        ));
+                    } else if target_index > index {
+                        item.trigger = ActionTrigger::After {
+                            target_index: target_index - 1,
+                            delay,
+                        };
+                    }
+                }
+            }
+        }
         self.persist_if_enabled();
         Ok(())
     }
@@ -829,16 +961,82 @@ impl AppController {
     }
 
     fn rebuild_plan(&mut self) -> Result<IntervalPlan, AppError> {
-        let mut enabled_items = Vec::new();
+        let all_triggers: Vec<ActionTrigger> = self.actions.iter().map(|a| a.trigger).collect();
+        validate_triggers(&all_triggers).map_err(AppError::Validation)?;
+
+        // Map original action indices -> compact indices inside `enabled_items`.
+        let mut index_map: Vec<Option<usize>> = Vec::with_capacity(self.actions.len());
+        let mut next_idx = 0usize;
         for item in &self.actions {
+            if item.enabled {
+                index_map.push(Some(next_idx));
+                next_idx += 1;
+            } else {
+                index_map.push(None);
+            }
+        }
+
+        let mut enabled_items = Vec::with_capacity(next_idx);
+        let mut has_enabled_root = false;
+        for (orig_idx, item) in self.actions.iter().enumerate() {
             if !item.enabled {
                 continue;
             }
-            enabled_items.push(item.to_interval_action().map_err(AppError::Validation)?);
+            let mut action = item.to_interval_action().map_err(AppError::Validation)?;
+            action.trigger = match item.trigger {
+                ActionTrigger::Interval => {
+                    has_enabled_root = true;
+                    ActionTrigger::Interval
+                }
+                ActionTrigger::Before {
+                    target_index,
+                    delay,
+                } => {
+                    let Some(remapped) = index_map.get(target_index).copied().flatten() else {
+                        return Err(AppError::Validation(format!(
+                            "Action {} runs before disabled Action {}. Enable Action {} or change Action {}'s trigger.",
+                            orig_idx + 1,
+                            target_index + 1,
+                            target_index + 1,
+                            orig_idx + 1
+                        )));
+                    };
+                    ActionTrigger::Before {
+                        target_index: remapped,
+                        delay,
+                    }
+                }
+                ActionTrigger::After {
+                    target_index,
+                    delay,
+                } => {
+                    let Some(remapped) = index_map.get(target_index).copied().flatten() else {
+                        return Err(AppError::Validation(format!(
+                            "Action {} runs after disabled Action {}. Enable Action {} or change Action {}'s trigger.",
+                            orig_idx + 1,
+                            target_index + 1,
+                            target_index + 1,
+                            orig_idx + 1
+                        )));
+                    };
+                    ActionTrigger::After {
+                        target_index: remapped,
+                        delay,
+                    }
+                }
+            };
+            enabled_items.push(action);
         }
+
         if enabled_items.is_empty() {
             return Err(AppError::NoEnabledActions);
         }
+        if !has_enabled_root {
+            return Err(AppError::Validation(
+                "Enable at least one 'On interval' action to drive chained actions.".to_string(),
+            ));
+        }
+
         let plan =
             IntervalPlan::new(enabled_items).map_err(|e| AppError::Validation(e.to_string()))?;
         self.plan = plan.clone();
@@ -1449,6 +1647,90 @@ mod tests {
             }
         );
         assert!(rel.format_row(0).contains("relative (-12, +40) px"));
+    }
+
+    #[test]
+    fn trigger_validation_cycle_rejection_and_remove_adjustment() {
+        assert_eq!(
+            parse_trigger_fields(0, "", "").unwrap(),
+            ActionTrigger::Interval
+        );
+        assert_eq!(
+            parse_trigger_fields(1, "2", "50").unwrap(),
+            ActionTrigger::Before {
+                target_index: 1,
+                delay: Duration::from_millis(50)
+            }
+        );
+        assert_eq!(
+            parse_trigger_fields(2, "1", "").unwrap(),
+            ActionTrigger::After {
+                target_index: 0,
+                delay: Duration::ZERO
+            }
+        );
+        assert!(parse_trigger_fields(1, "0", "0").is_err());
+        assert!(parse_trigger_fields(2, "abc", "0").is_err());
+        assert!(parse_trigger_fields(1, "1", "-5").is_err());
+
+        // Self-reference rejected.
+        assert!(
+            validate_triggers(&[ActionTrigger::After {
+                target_index: 0,
+                delay: Duration::ZERO
+            }])
+            .is_err()
+        );
+        // Cycle 1 -> 2 -> 1 rejected.
+        assert!(
+            validate_triggers(&[
+                ActionTrigger::After {
+                    target_index: 1,
+                    delay: Duration::ZERO
+                },
+                ActionTrigger::Before {
+                    target_index: 0,
+                    delay: Duration::ZERO
+                },
+            ])
+            .is_err()
+        );
+
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        // Actions initially: #1 Space, #2 Enter. Add #3 after #2, #4 before #1.
+        ctrl.add_action(
+            EditableAction::keyboard(true, KeyChord::key(Key::A), Duration::ZERO, Duration::ZERO)
+                .with_trigger(ActionTrigger::After {
+                    target_index: 1,
+                    delay: Duration::from_millis(100),
+                }),
+        )
+        .unwrap();
+        ctrl.add_action(
+            EditableAction::keyboard(true, KeyChord::key(Key::B), Duration::ZERO, Duration::ZERO)
+                .with_trigger(ActionTrigger::Before {
+                    target_index: 0,
+                    delay: Duration::from_millis(50),
+                }),
+        )
+        .unwrap();
+        assert!(ctrl.snapshot().actions[2].contains("after #2"));
+        assert!(ctrl.snapshot().actions[3].contains("before #1"));
+
+        // Removing #1 resets #4 (which targeted #1) to Interval, and shifts #3's target 1 -> 0.
+        ctrl.remove_action(0).unwrap();
+        assert_eq!(
+            ctrl.actions()[1].trigger,
+            ActionTrigger::After {
+                target_index: 0,
+                delay: Duration::from_millis(100)
+            }
+        );
+        assert_eq!(ctrl.actions()[2].trigger, ActionTrigger::Interval);
+        assert!(ctrl.actions()[2].interval > Duration::ZERO);
+
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
     }
 
     #[test]
