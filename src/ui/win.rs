@@ -62,6 +62,7 @@ use crate::tray::{
 };
 
 use super::capture::{CaptureResult, evaluate_capture_key};
+use super::instance::{InstanceError, SingleInstanceGuard};
 use super::model::{SAMPLE_MODES, ThemeMode};
 
 /// Posted by the hotkey forwarder thread when a registered global hotkey fires.
@@ -1772,6 +1773,25 @@ unsafe extern "system" fn wnd_proc(
 /// Runs the native Win32 Otto main window and message loop until the user exits.
 /// Starts strictly idle (never auto-starts automation).
 pub fn run_app() -> Result<(), String> {
+    let _instance_guard = match SingleInstanceGuard::acquire_default() {
+        Ok(guard) => guard,
+        Err(InstanceError::AlreadyRunning) => {
+            let text = wide("Otto is already running. Check your system tray.");
+            let title = wide("Otto");
+            // SAFETY: Displays an informational modal message box with NUL-terminated UTF-16 strings.
+            let _ = unsafe {
+                MessageBoxW(
+                    None,
+                    PCWSTR(text.as_ptr()),
+                    PCWSTR(title.as_ptr()),
+                    MB_OK | MB_ICONINFORMATION,
+                )
+            };
+            return Ok(());
+        }
+        Err(err) => return Err(err.to_string()),
+    };
+
     // SAFETY: Queries the current module instance handle for window class registration.
     let hmodule = unsafe { GetModuleHandleW(None) }.map_err(|e| e.to_string())?;
     let hinstance = HINSTANCE(hmodule.0);
