@@ -732,7 +732,7 @@ impl AppController {
         self.emergency_stop_reason = reason.clone();
         if available {
             self.log
-                .info("Global hotkeys active (Start/Pause: F8, Emergency Stop: F9).");
+                .info("Global hotkeys active (Start/Pause: F6, Emergency Stop: F9).");
         } else {
             let detail = reason.unwrap_or_else(|| "registration failed".to_string());
             self.log.error(format!(

@@ -20,7 +20,7 @@ use crate::input::keyboard::KeyboardAction;
 /// Role of a system-wide Otto control hotkey.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ControlHotkeyRole {
-    /// Start or pause automation (default `F8`).
+    /// Start or pause automation (default `F6`).
     Toggle,
     /// Immediate emergency stop (default `F9`).
     EmergencyStop,
@@ -124,12 +124,12 @@ pub struct HotkeyBinding {
 }
 
 impl HotkeyBinding {
-    /// Default Otto control hotkeys: `F8` (Start/Pause) and `F9` (Emergency Stop).
+    /// Default Otto control hotkeys: `F6` (Start/Pause) and `F9` (Emergency Stop).
     pub fn default_bindings() -> Vec<Self> {
         vec![
             Self {
                 role: ControlHotkeyRole::Toggle,
-                key: Key::F8,
+                key: Key::F6,
                 modifiers: HotkeyModifiers::NONE,
             },
             Self {
