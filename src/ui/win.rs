@@ -12,8 +12,10 @@ use std::time::Duration;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateSolidBrush, DEFAULT_GUI_FONT, DeleteObject, FillRect, GetStockObject, HBRUSH, HDC,
-    HGDIOBJ, InvalidateRect, SetBkColor, SetTextColor,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
+    DEFAULT_GUI_FONT, DEFAULT_PITCH, DeleteObject, FF_DONTCARE, FillRect, GetStockObject, HBRUSH,
+    HDC, HFONT, HGDIOBJ, InvalidateRect, OUT_DEFAULT_PRECIS, ScreenToClient, SetBkColor,
+    SetTextColor,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{
@@ -28,20 +30,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, CB_ADDSTRING, CB_GETCURSEL,
     CB_RESETCONTENT, CB_SETCURSEL, CBN_SELCHANGE, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
     CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
-    ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, GetClientRect, GetDlgItem,
-    GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HMENU, IDC_ARROW, IDC_CROSS,
-    IDI_APPLICATION, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE,
-    LWA_ALPHA, LoadCursorW, LoadIconW, MB_ICONINFORMATION, MB_OK, MF_SEPARATOR, MF_STRING, MSG,
-    MessageBoxW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
-    TPM_LEFTALIGN, TPM_TOPALIGN, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT,
-    WM_SIZE, WM_SYSKEYDOWN, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WNDCLASSEXW, WS_BORDER,
-    WS_CAPTION, WS_CHILD, WS_EX_LAYERED, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GW_CHILD, GW_HWNDNEXT, GWLP_USERDATA, GetClientRect,
+    GetDlgItem, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HMENU,
+    IDC_ARROW, IDC_CROSS, IDI_APPLICATION, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT,
+    LB_SETCURSEL, LBN_SELCHANGE, LWA_ALPHA, LoadCursorW, LoadIconW, MB_ICONINFORMATION, MB_OK,
+    MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, MoveWindow, PBT_APMRESUMEAUTOMATIC,
+    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_TOPALIGN, TrackPopupMenu,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_POWERBROADCAST,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_SYSKEYDOWN, WM_WTSSESSION_CHANGE,
+    WM_XBUTTONDOWN, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_LAYERED, WS_EX_TOPMOST,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::PCWSTR;
 
@@ -74,7 +77,9 @@ use crate::tray::{
 
 use super::capture::{CaptureResult, evaluate_capture_key};
 use super::instance::{InstanceError, SingleInstanceGuard};
-use super::model::{SAMPLE_MODES, ThemeMode};
+use super::model::{
+    SAMPLE_MODES, ThemeMode, format_pixel_condition_badge, format_target_app_badge,
+};
 
 /// Posted by the hotkey forwarder thread when a registered global hotkey fires.
 /// Distinct from `crate::tray::WM_TRAY_ICON` (`WM_APP + 1`).
@@ -186,6 +191,8 @@ const BST_CHECKED: usize = 1;
 const BST_UNCHECKED: usize = 0;
 const SIZE_MINIMIZED: usize = 1;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+const SIDEBAR_W: i32 = 220;
+const CANVAS_X: i32 = 240;
 
 struct AppWindowState {
     controller: AppController,
@@ -261,6 +268,16 @@ struct AppWindowState {
     btn_stop: HWND,
     stats_hwnd: HWND,
     theme_btn_hwnd: HWND,
+    profile_heading_hwnd: HWND,
+    guard_target_label: HWND,
+    guard_pixel_label: HWND,
+    guard_hotkey_label: HWND,
+    sidebar_statics: Vec<isize>,
+    muted_statics: Vec<isize>,
+    font_regular: HFONT,
+    font_bold: HFONT,
+    font_heading: HFONT,
+    font_brand: HFONT,
     log_visible: bool,
     allow_exit: bool,
     last_actions: Vec<String>,
@@ -268,6 +285,8 @@ struct AppWindowState {
     last_phase: Option<Phase>,
     last_picked_target: Option<MonitorTarget>,
     theme: ThemeMode,
+    sidebar_brush: HBRUSH,
+    border_brush: HBRUSH,
     bg_brush: HBRUSH,
     ctrl_bg_brush: HBRUSH,
     tray: Option<TrayIcon>,
@@ -1229,6 +1248,29 @@ fn sync_ui(state: &mut AppWindowState) {
     let stats_text = wide(&snap.stats.format_summary());
     // SAFETY: `state.stats_hwnd` is a valid STATIC control and `stats_text` is NUL-terminated.
     let _ = unsafe { SetWindowTextW(state.stats_hwnd, PCWSTR(stats_text.as_ptr())) };
+    let heading_text = wide(&state.controller.profiles().active_profile().name);
+    // SAFETY: `state.profile_heading_hwnd` is a valid STATIC control.
+    let _ = unsafe { SetWindowTextW(state.profile_heading_hwnd, PCWSTR(heading_text.as_ptr())) };
+    let target_badge = wide(&format_target_app_badge(state.controller.target_rule()));
+    // SAFETY: `state.guard_target_label` is a valid STATIC control.
+    let _ = unsafe { SetWindowTextW(state.guard_target_label, PCWSTR(target_badge.as_ptr())) };
+    let pixel_badge = wide(&format_pixel_condition_badge(
+        state.controller.pixel_condition(),
+    ));
+    // SAFETY: `state.guard_pixel_label` is a valid STATIC control.
+    let _ = unsafe { SetWindowTextW(state.guard_pixel_label, PCWSTR(pixel_badge.as_ptr())) };
+    let hk_badge = wide(&format!(
+        "{} / {}",
+        state.controller.hotkey_label(ControlHotkeyRole::Toggle),
+        state
+            .controller
+            .hotkey_label(ControlHotkeyRole::EmergencyStop)
+    ));
+    // SAFETY: `state.guard_hotkey_label` is a valid STATIC control.
+    let _ = unsafe { SetWindowTextW(state.guard_hotkey_label, PCWSTR(hk_badge.as_ptr())) };
+    let theme_lbl = wide(&format!("Theme: {}", state.theme.label()));
+    // SAFETY: `state.theme_btn_hwnd` is a valid BUTTON control.
+    let _ = unsafe { SetWindowTextW(state.theme_btn_hwnd, PCWSTR(theme_lbl.as_ptr())) };
 }
 
 fn window_state_mut<'a>(hwnd: HWND) -> Option<&'a mut AppWindowState> {
@@ -3067,19 +3109,26 @@ fn open_picker_overlay(owner: HWND) {
 
 fn apply_theme(st: &mut AppWindowState, hwnd: HWND) {
     let palette = st.theme.palette();
-    if !st.bg_brush.0.is_null() {
-        // SAFETY: Deletes our previously created solid background brush.
-        let _ = unsafe { DeleteObject(HGDIOBJ(st.bg_brush.0)) };
-    }
-    if !st.ctrl_bg_brush.0.is_null() {
-        // SAFETY: Deletes our previously created control background brush.
-        let _ = unsafe { DeleteObject(HGDIOBJ(st.ctrl_bg_brush.0)) };
+    for brush in [
+        &mut st.sidebar_brush,
+        &mut st.border_brush,
+        &mut st.bg_brush,
+        &mut st.ctrl_bg_brush,
+    ] {
+        if !brush.0.is_null() {
+            // SAFETY: Deletes our previously created solid theme brush.
+            let _ = unsafe { DeleteObject(HGDIOBJ(brush.0)) };
+        }
     }
     // SAFETY: Creates new solid brushes for the active theme palette.
+    st.sidebar_brush = unsafe { CreateSolidBrush(COLORREF(palette.sidebar_bg_rgb)) };
+    // SAFETY: Creates new solid divider border brush.
+    st.border_brush = unsafe { CreateSolidBrush(COLORREF(palette.border_rgb)) };
+    // SAFETY: Creates new solid main canvas background brush.
     st.bg_brush = unsafe { CreateSolidBrush(COLORREF(palette.bg_rgb)) };
     // SAFETY: Creates new solid control background brush.
     st.ctrl_bg_brush = unsafe { CreateSolidBrush(COLORREF(palette.control_bg_rgb)) };
-    let label = wide(st.theme.label());
+    let label = wide(&format!("Theme: {}", st.theme.label()));
     // SAFETY: Updates the theme toggle button label.
     let _ = unsafe { SetWindowTextW(st.theme_btn_hwnd, PCWSTR(label.as_ptr())) };
     // SAFETY: Requests repaint of the main window and child controls.
@@ -3160,17 +3209,33 @@ unsafe extern "system" fn wnd_proc(
                         let _ = unsafe { GetWindowRect(anchor, &mut rect) };
                         // SAFETY: Creates a temporary popup menu destroyed before returning.
                         if let Ok(menu) = unsafe { CreatePopupMenu() } {
+                            let ren_lbl = wide("Rename Profile");
                             let dup_lbl = wide("Duplicate Profile");
+                            let del_lbl = wide("Delete Profile");
                             let t1_lbl = wide("Template: Keep Active");
                             let t2_lbl = wide("Template: Fast Left Clicker");
                             let t3_lbl = wide("Template: Dashboard Refresh");
+                            let imp_lbl = wide("Import Profile");
+                            let exp_lbl = wide("Export Profile");
                             // SAFETY: `menu` is valid and all label buffers are NUL-terminated UTF-16.
                             unsafe {
                                 let _ = AppendMenuW(
                                     menu,
                                     MF_STRING,
+                                    ID_BTN_RENAME_PROF,
+                                    PCWSTR(ren_lbl.as_ptr()),
+                                );
+                                let _ = AppendMenuW(
+                                    menu,
+                                    MF_STRING,
                                     MENU_PROF_DUPLICATE,
                                     PCWSTR(dup_lbl.as_ptr()),
+                                );
+                                let _ = AppendMenuW(
+                                    menu,
+                                    MF_STRING,
+                                    ID_BTN_DEL_PROF,
+                                    PCWSTR(del_lbl.as_ptr()),
                                 );
                                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
                                 let _ = AppendMenuW(
@@ -3190,6 +3255,19 @@ unsafe extern "system" fn wnd_proc(
                                     MF_STRING,
                                     MENU_PROF_TPL_REFRESH,
                                     PCWSTR(t3_lbl.as_ptr()),
+                                );
+                                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                                let _ = AppendMenuW(
+                                    menu,
+                                    MF_STRING,
+                                    ID_BTN_IMPORT,
+                                    PCWSTR(imp_lbl.as_ptr()),
+                                );
+                                let _ = AppendMenuW(
+                                    menu,
+                                    MF_STRING,
+                                    ID_BTN_EXPORT,
+                                    PCWSTR(exp_lbl.as_ptr()),
                                 );
                                 let _ = TrackPopupMenu(
                                     menu,
@@ -3624,8 +3702,30 @@ unsafe extern "system" fn wnd_proc(
                 let mut rect = RECT::default();
                 // SAFETY: `hwnd` is valid and `rect` is a writable stack `RECT`.
                 let _ = unsafe { GetClientRect(hwnd, &mut rect) };
-                // SAFETY: Fills client area with our live theme background brush.
-                let _ = unsafe { FillRect(hdc, &rect, st.bg_brush) };
+                let sidebar_rect = RECT {
+                    left: 0,
+                    top: 0,
+                    right: SIDEBAR_W,
+                    bottom: rect.bottom,
+                };
+                let divider_rect = RECT {
+                    left: SIDEBAR_W,
+                    top: 0,
+                    right: SIDEBAR_W + 1,
+                    bottom: rect.bottom,
+                };
+                let main_rect = RECT {
+                    left: SIDEBAR_W + 1,
+                    top: 0,
+                    right: rect.right,
+                    bottom: rect.bottom,
+                };
+                // SAFETY: Fills left sidebar, 1px vertical divider, and right main canvas.
+                unsafe {
+                    let _ = FillRect(hdc, &sidebar_rect, st.sidebar_brush);
+                    let _ = FillRect(hdc, &divider_rect, st.border_brush);
+                    let _ = FillRect(hdc, &main_rect, st.bg_brush);
+                }
                 return LRESULT(1);
             }
             // SAFETY: Delegates to default handler if state is unavailable.
@@ -3634,12 +3734,25 @@ unsafe extern "system" fn wnd_proc(
         WM_CTLCOLORSTATIC => {
             if let Some(st) = window_state_mut(hwnd) {
                 let hdc = HDC(wparam.0 as *mut _);
+                let child = lparam.0;
                 let pal = st.theme.palette();
+                let is_sidebar = st.sidebar_statics.contains(&child);
+                let is_muted = st.muted_statics.contains(&child);
+                let fg = if is_muted {
+                    pal.muted_fg_rgb
+                } else {
+                    pal.fg_rgb
+                };
+                let (bg, brush) = if is_sidebar {
+                    (pal.sidebar_bg_rgb, st.sidebar_brush)
+                } else {
+                    (pal.bg_rgb, st.bg_brush)
+                };
                 // SAFETY: Sets text and background colors on the provided child DC.
-                unsafe { SetTextColor(hdc, COLORREF(pal.fg_rgb)) };
-                // SAFETY: Sets background color matching main window background.
-                unsafe { SetBkColor(hdc, COLORREF(pal.bg_rgb)) };
-                return LRESULT(st.bg_brush.0 as isize);
+                unsafe { SetTextColor(hdc, COLORREF(fg)) };
+                // SAFETY: Sets background color matching sidebar or main canvas.
+                unsafe { SetBkColor(hdc, COLORREF(bg)) };
+                return LRESULT(brush.0 as isize);
             }
             // SAFETY: Delegates to default handler if state is unavailable.
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -3667,15 +3780,29 @@ unsafe extern "system" fn wnd_proc(
                     tray.remove();
                 }
                 let _ = st.session_guard.take();
-                if !st.bg_brush.0.is_null() {
-                    // SAFETY: Frees our theme background brush on shutdown.
-                    let _ = unsafe { DeleteObject(HGDIOBJ(st.bg_brush.0)) };
-                    st.bg_brush = HBRUSH::default();
+                for brush in [
+                    &mut st.sidebar_brush,
+                    &mut st.border_brush,
+                    &mut st.bg_brush,
+                    &mut st.ctrl_bg_brush,
+                ] {
+                    if !brush.0.is_null() {
+                        // SAFETY: Frees our theme brush on shutdown.
+                        let _ = unsafe { DeleteObject(HGDIOBJ(brush.0)) };
+                        *brush = HBRUSH::default();
+                    }
                 }
-                if !st.ctrl_bg_brush.0.is_null() {
-                    // SAFETY: Frees our theme control brush on shutdown.
-                    let _ = unsafe { DeleteObject(HGDIOBJ(st.ctrl_bg_brush.0)) };
-                    st.ctrl_bg_brush = HBRUSH::default();
+                for font in [
+                    &mut st.font_regular,
+                    &mut st.font_bold,
+                    &mut st.font_heading,
+                    &mut st.font_brand,
+                ] {
+                    if !font.0.is_null() {
+                        // SAFETY: Frees our created Segoe UI font on shutdown.
+                        let _ = unsafe { DeleteObject(HGDIOBJ(font.0)) };
+                        *font = HFONT::default();
+                    }
                 }
             }
             // SAFETY: Terminates the thread's `GetMessageW` loop cleanly.
@@ -5324,11 +5451,297 @@ pub fn run_app() -> Result<(), String> {
         }
     };
 
-    let pal = ThemeMode::Light.palette();
-    // SAFETY: Creates initial solid theme brushes.
+    let pal = ThemeMode::Dark.palette();
+    // SAFETY: Creates initial solid Dark-first theme brushes.
+    let sidebar_brush = unsafe { CreateSolidBrush(COLORREF(pal.sidebar_bg_rgb)) };
+    // SAFETY: Creates initial 1px divider border brush.
+    let border_brush = unsafe { CreateSolidBrush(COLORREF(pal.border_rgb)) };
+    // SAFETY: Creates initial main canvas background brush.
     let bg_brush = unsafe { CreateSolidBrush(COLORREF(pal.bg_rgb)) };
-    // SAFETY: Creates initial solid control theme brush.
+    // SAFETY: Creates initial control background brush.
     let ctrl_bg_brush = unsafe { CreateSolidBrush(COLORREF(pal.control_bg_rgb)) };
+
+    let segoe = wide("Segoe UI");
+    let make_font = |height: i32, weight: i32| -> HFONT {
+        // SAFETY: Creates a ClearType `Segoe UI` GDI font freed in `WM_DESTROY`.
+        unsafe {
+            CreateFontW(
+                height,
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+                PCWSTR(segoe.as_ptr()),
+            )
+        }
+    };
+    let font_regular = make_font(-13, 400);
+    let font_bold = make_font(-12, 700);
+    let font_heading = make_font(-20, 600);
+    let font_brand = make_font(-22, 700);
+
+    // Transform all previously created single-column controls into the 2-column grid
+    // (Left sidebar: 0..220, Right main canvas: 240..940).
+    let mut existing = Vec::new();
+    // SAFETY: Walks direct child windows of `hwnd` using `GW_CHILD` / `GW_HWNDNEXT`.
+    if let Ok(mut cur) = unsafe { GetWindow(hwnd, GW_CHILD) } {
+        while !cur.0.is_null() {
+            existing.push(cur);
+            match unsafe { GetWindow(cur, GW_HWNDNEXT) } {
+                Ok(next) => cur = next,
+                Err(_) => break,
+            }
+        }
+    }
+    for child in existing {
+        // SAFETY: Applies clean `Segoe UI` regular font to every existing control.
+        let _ = unsafe {
+            SendMessageW(
+                child,
+                WM_SETFONT,
+                Some(WPARAM(font_regular.0 as usize)),
+                Some(LPARAM(1)),
+            )
+        };
+        let mut wr = RECT::default();
+        // SAFETY: Reads child window bounds in screen coordinates and converts to client coords.
+        if unsafe { GetWindowRect(child, &mut wr) }.is_err() {
+            continue;
+        }
+        let mut tl = windows::Win32::Foundation::POINT {
+            x: wr.left,
+            y: wr.top,
+        };
+        let mut br = windows::Win32::Foundation::POINT {
+            x: wr.right,
+            y: wr.bottom,
+        };
+        // SAFETY: Converts screen points to `hwnd` client coordinates.
+        unsafe {
+            let _ = ScreenToClient(hwnd, &mut tl);
+            let _ = ScreenToClient(hwnd, &mut br);
+        }
+        let (x, y, w, h) = (tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+        if y < 44 {
+            // Hide legacy crowded top-bar buttons (all accessible in sidebar `More▾`).
+            // SAFETY: Hides legacy control handle.
+            let _ = unsafe { ShowWindow(child, SW_HIDE) };
+        } else if y < 72 {
+            // Actions header row: shift right onto main canvas.
+            let nx = if x > 350 { x + 312 } else { CANVAS_X };
+            // SAFETY: Moves control to new 2-column coordinate.
+            let _ = unsafe { MoveWindow(child, nx, y + 30, w, h, false) };
+        } else if (238..378).contains(&y) {
+            // Action editor rows: shift cleanly onto main canvas.
+            // SAFETY: Moves control to new 2-column coordinate.
+            let _ = unsafe { MoveWindow(child, x + 224, y + 38, w, h, false) };
+        } else if (378..418).contains(&y) {
+            // Run options strip.
+            // SAFETY: Moves control to new 2-column coordinate.
+            let _ = unsafe { MoveWindow(child, x + 224, y + 48, w, h, false) };
+        }
+    }
+
+    // Resize main window to spacious 2-column workspace (`976 x 720` outer).
+    // SAFETY: Resizes main window cleanly before first `ShowWindow`.
+    let _ = unsafe { MoveWindow(hwnd, 80, 60, 976, 720, false) };
+
+    // Left Sidebar controls (`x = 16..204`).
+    let brand_title_hwnd = create_child(
+        "STATIC",
+        "OTTO",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        16,
+        14,
+        188,
+        26,
+        hwnd,
+        0,
+        hinstance,
+        font_brand.0 as isize,
+    );
+    let brand_sub_hwnd = create_child(
+        "STATIC",
+        "Desktop automation",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        16,
+        40,
+        188,
+        18,
+        hwnd,
+        0,
+        hinstance,
+        font_regular.0 as isize,
+    );
+    let profiles_hdr_hwnd = create_child(
+        "STATIC",
+        "PROFILES",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        16,
+        74,
+        188,
+        18,
+        hwnd,
+        0,
+        hinstance,
+        font_bold.0 as isize,
+    );
+    // Position existing live `profile_cb` prominently inside the sidebar.
+    // SAFETY: Moves and shows live profile selector in sidebar.
+    unsafe {
+        let _ = MoveWindow(profile_cb, 16, 96, 188, 220, false);
+        let _ = ShowWindow(profile_cb, SW_SHOW);
+        if let Ok(b_new) = GetDlgItem(Some(hwnd), ID_BTN_NEW_PROF as i32) {
+            let _ = SetWindowTextW(b_new, PCWSTR(wide("+ New").as_ptr()));
+            let _ = MoveWindow(b_new, 16, 130, 90, 26, false);
+            let _ = ShowWindow(b_new, SW_SHOW);
+        }
+        if let Ok(b_more) = GetDlgItem(Some(hwnd), ID_BTN_PROF_MORE as i32) {
+            let _ = SetWindowTextW(b_more, PCWSTR(wide("More\u{25BE}").as_ptr()));
+            let _ = MoveWindow(b_more, 114, 130, 90, 26, false);
+            let _ = ShowWindow(b_more, SW_SHOW);
+        }
+    }
+
+    let guards_hdr_hwnd = create_child(
+        "STATIC",
+        "ACTIVE GUARDS",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        16,
+        182,
+        188,
+        18,
+        hwnd,
+        0,
+        hinstance,
+        font_bold.0 as isize,
+    );
+    let guard_target_label = create_child(
+        "STATIC",
+        &format_target_app_badge(controller.target_rule()),
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        16,
+        206,
+        188,
+        32,
+        hwnd,
+        0,
+        hinstance,
+        font_regular.0 as isize,
+    );
+    let guard_pixel_label = create_child(
+        "STATIC",
+        &format_pixel_condition_badge(controller.pixel_condition()),
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        16,
+        282,
+        188,
+        32,
+        hwnd,
+        0,
+        hinstance,
+        font_regular.0 as isize,
+    );
+    let guard_hotkey_label = create_child(
+        "STATIC",
+        &format!(
+            "{} / {}",
+            controller.hotkey_label(ControlHotkeyRole::Toggle),
+            controller.hotkey_label(ControlHotkeyRole::EmergencyStop)
+        ),
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        16,
+        358,
+        188,
+        20,
+        hwnd,
+        0,
+        hinstance,
+        font_regular.0 as isize,
+    );
+
+    // Move Guard action buttons + Theme toggle into the sidebar cleanly.
+    // SAFETY: Moves existing guard/theme buttons into the left sidebar.
+    unsafe {
+        if let Ok(b) = GetDlgItem(Some(hwnd), ID_BTN_TARGET_APP as i32) {
+            let _ = MoveWindow(b, 16, 242, 188, 26, false);
+            let _ = ShowWindow(b, SW_SHOW);
+        }
+        if let Ok(b) = GetDlgItem(Some(hwnd), ID_BTN_PIXEL_COND as i32) {
+            let _ = SetWindowTextW(b, PCWSTR(wide("Pixel Color").as_ptr()));
+            let _ = MoveWindow(b, 16, 318, 188, 26, false);
+            let _ = ShowWindow(b, SW_SHOW);
+        }
+        if let Ok(b) = GetDlgItem(Some(hwnd), ID_BTN_HOTKEYS as i32) {
+            let _ = MoveWindow(b, 16, 384, 188, 26, false);
+            let _ = ShowWindow(b, SW_SHOW);
+        }
+        let _ = MoveWindow(theme_btn_hwnd, 16, 634, 188, 28, false);
+        let _ = ShowWindow(theme_btn_hwnd, SW_SHOW);
+    }
+
+    // Right Main Canvas Top Bar (`x = 240..940`).
+    let profile_heading_hwnd = create_child(
+        "STATIC",
+        &controller.profiles().active_profile().name,
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        CANVAS_X,
+        14,
+        230,
+        28,
+        hwnd,
+        0,
+        hinstance,
+        font_heading.0 as isize,
+    );
+    // SAFETY: Positions top bar controls, action list, footer stats, and activity log cleanly.
+    unsafe {
+        let _ = MoveWindow(status_hwnd, CANVAS_X, 44, 240, 20, false);
+        let _ = MoveWindow(mode_cb, 492, 18, 130, 160, false);
+        let _ = ShowWindow(mode_cb, SW_SHOW);
+        let _ = MoveWindow(btn_start, 634, 16, 128, 32, false);
+        let _ = MoveWindow(btn_stop, 768, 16, 92, 32, false);
+        let _ = MoveWindow(btn_recover, 866, 16, 74, 32, false);
+        let _ = MoveWindow(list_hwnd, CANVAS_X, 102, 700, 164, false);
+        let _ = MoveWindow(stats_hwnd, CANVAS_X, 476, 600, 20, false);
+        let _ = MoveWindow(toggle_log_hwnd, 856, 472, 84, 24, false);
+        let _ = MoveWindow(log_hwnd, CANVAS_X, 502, 700, 160, false);
+    }
+
+    let sidebar_statics = vec![
+        brand_title_hwnd.0 as isize,
+        brand_sub_hwnd.0 as isize,
+        profiles_hdr_hwnd.0 as isize,
+        guards_hdr_hwnd.0 as isize,
+        guard_target_label.0 as isize,
+        guard_pixel_label.0 as isize,
+        guard_hotkey_label.0 as isize,
+    ];
+    let muted_statics = vec![
+        brand_sub_hwnd.0 as isize,
+        profiles_hdr_hwnd.0 as isize,
+        guards_hdr_hwnd.0 as isize,
+        guard_target_label.0 as isize,
+        guard_pixel_label.0 as isize,
+        guard_hotkey_label.0 as isize,
+        stats_hwnd.0 as isize,
+    ];
 
     let mut state = Box::new(AppWindowState {
         controller,
@@ -5404,13 +5817,25 @@ pub fn run_app() -> Result<(), String> {
         btn_stop,
         stats_hwnd,
         theme_btn_hwnd,
+        profile_heading_hwnd,
+        guard_target_label,
+        guard_pixel_label,
+        guard_hotkey_label,
+        sidebar_statics,
+        muted_statics,
+        font_regular,
+        font_bold,
+        font_heading,
+        font_brand,
         log_visible: true,
         allow_exit: false,
         last_actions: Vec::new(),
         last_profiles: Vec::new(),
         last_phase: None,
         last_picked_target: None,
-        theme: ThemeMode::Light,
+        theme: ThemeMode::Dark,
+        sidebar_brush,
+        border_brush,
         bg_brush,
         ctrl_bg_brush,
         tray,
