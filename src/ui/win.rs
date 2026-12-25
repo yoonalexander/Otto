@@ -17,7 +17,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    EnableWindow, GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU,
+    VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT,
@@ -101,6 +102,7 @@ const ID_CHK_RESTORE_CURSOR: usize = 1033;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
+const BN_CLICKED: u32 = 0;
 const BST_CHECKED: usize = 1;
 const BST_UNCHECKED: usize = 0;
 const SIZE_MINIMIZED: usize = 1;
@@ -108,19 +110,26 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct AppWindowState {
     controller: AppController,
+    main_hwnd: HWND,
     profile_cb: HWND,
     list_hwnd: HWND,
     type_combo: HWND,
+    kb_key_label: HWND,
     key_combo: HWND,
     chk_ctrl: HWND,
     chk_shift: HWND,
     chk_alt: HWND,
     chk_win: HWND,
+    btn_capture: HWND,
+    mouse_btn_label: HWND,
     mouse_btn_combo: HWND,
     chk_fixed_pos: HWND,
+    mouse_x_label: HWND,
     mouse_x_edit: HWND,
+    mouse_y_label: HWND,
     mouse_y_edit: HWND,
     chk_restore_cursor: HWND,
+    btn_pick_pos: HWND,
     interval_edit: HWND,
     hold_edit: HWND,
     status_hwnd: HWND,
@@ -179,6 +188,65 @@ fn selected_list_index(hwnd: HWND) -> Option<usize> {
     // SAFETY: `hwnd` is a valid LISTBOX control.
     let idx = unsafe { SendMessageW(hwnd, LB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) }.0;
     if idx >= 0 { Some(idx as usize) } else { None }
+}
+
+fn sync_editor_visibility(st: &AppWindowState) {
+    // SAFETY: `st.type_combo` is a valid COMBOBOX (`0 = Keyboard`, `1 = Mouse`).
+    let type_sel = unsafe {
+        SendMessageW(
+            st.type_combo,
+            CB_GETCURSEL,
+            Some(WPARAM(0)),
+            Some(LPARAM(0)),
+        )
+    }
+    .0;
+    let is_mouse = type_sel == 1;
+    let kb_show = if is_mouse { SW_HIDE } else { SW_SHOW };
+    let mouse_show = if is_mouse { SW_SHOW } else { SW_HIDE };
+
+    for hwnd in [
+        st.kb_key_label,
+        st.key_combo,
+        st.chk_ctrl,
+        st.chk_shift,
+        st.chk_alt,
+        st.chk_win,
+        st.btn_capture,
+    ] {
+        // SAFETY: Valid child control handle belonging to the main window.
+        let _ = unsafe { ShowWindow(hwnd, kb_show) };
+    }
+    for hwnd in [
+        st.mouse_btn_label,
+        st.mouse_btn_combo,
+        st.chk_fixed_pos,
+        st.mouse_x_label,
+        st.mouse_x_edit,
+        st.mouse_y_label,
+        st.mouse_y_edit,
+        st.chk_restore_cursor,
+        st.btn_pick_pos,
+    ] {
+        // SAFETY: Valid child control handle belonging to the main window.
+        let _ = unsafe { ShowWindow(hwnd, mouse_show) };
+    }
+
+    let fixed_enabled = is_checked(st.chk_fixed_pos);
+    for hwnd in [
+        st.mouse_x_label,
+        st.mouse_x_edit,
+        st.mouse_y_label,
+        st.mouse_y_edit,
+        st.chk_restore_cursor,
+    ] {
+        // SAFETY: Valid child control handle belonging to the main window.
+        let _ = unsafe { EnableWindow(hwnd, fixed_enabled) };
+    }
+
+    // SAFETY: Redraws main window cleanly after toggling overlapping controls so neither
+    // Light nor Dark mode leaves visual artifacts.
+    let _ = unsafe { InvalidateRect(Some(st.main_hwnd), None, true) };
 }
 
 fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
@@ -330,6 +398,7 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
     let _ = unsafe { SetWindowTextW(st.interval_edit, PCWSTR(interval_s.as_ptr())) };
     // SAFETY: `hold_edit` is a valid EDIT control.
     let _ = unsafe { SetWindowTextW(st.hold_edit, PCWSTR(hold_s.as_ptr())) };
+    sync_editor_visibility(st);
 }
 
 fn show_error(st: &mut AppWindowState, msg: String) {
@@ -657,6 +726,7 @@ unsafe extern "system" fn picker_wnd_proc(
                     let _ = unsafe { SetWindowTextW(st.mouse_y_edit, PCWSTR(ys.as_ptr())) };
                     st.last_picked_target = target;
                     st.controller.log_info(desc);
+                    sync_editor_visibility(st);
                     sync_ui(st);
                 }
             }
@@ -858,6 +928,12 @@ unsafe extern "system" fn wnd_proc(
                         if let Some(idx) = selected_list_index(st.list_hwnd) {
                             load_action_into_editor(st, idx);
                         }
+                    }
+                    ID_TYPE_COMBO if notify == CBN_SELCHANGE => {
+                        sync_editor_visibility(st);
+                    }
+                    ID_CHK_FIXED_POS if notify == BN_CLICKED => {
+                        sync_editor_visibility(st);
                     }
                     ID_BTN_ADD => match parse_editor(st) {
                         Ok(action) => match st.controller.add_action(action) {
@@ -1353,14 +1429,87 @@ pub fn run_app() -> Result<(), String> {
         font,
     );
 
-    // Row 3: Inline action editor (key + modifiers)
+    // Row 3: Device selector (always visible) + right-aligned contextual action button
     create_child(
+        "STATIC",
+        "Type:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        16,
+        248,
+        34,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let type_combo = create_child(
+        "COMBOBOX",
+        "",
+        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
+        WINDOW_EX_STYLE(0),
+        52,
+        244,
+        96,
+        120,
+        hwnd,
+        ID_TYPE_COMBO,
+        hinstance,
+        font,
+    );
+    for label in ["Keyboard", "Mouse"] {
+        let s = wide(label);
+        // SAFETY: `type_combo` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
+        let _ = unsafe {
+            SendMessageW(
+                type_combo,
+                CB_ADDSTRING,
+                Some(WPARAM(0)),
+                Some(LPARAM(s.as_ptr() as isize)),
+            )
+        };
+    }
+    // SAFETY: Defaults `type_combo` to `Keyboard` (index 0).
+    let _ = unsafe { SendMessageW(type_combo, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) };
+
+    let btn_capture = create_child(
+        "BUTTON",
+        "Capture",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        526,
+        242,
+        102,
+        26,
+        hwnd,
+        ID_BTN_CAPTURE,
+        hinstance,
+        font,
+    );
+    let btn_pick_pos = create_child(
+        "BUTTON",
+        "Pick Pos",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        526,
+        242,
+        102,
+        26,
+        hwnd,
+        ID_BTN_PICK_POS,
+        hinstance,
+        font,
+    );
+
+    // Row 3b (Keyboard group — shown ONLY when Type == Keyboard)
+    let kb_key_label = create_child(
         "STATIC",
         "Key:",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         16,
-        248,
+        280,
         32,
         22,
         hwnd,
@@ -1374,8 +1523,8 @@ pub fn run_app() -> Result<(), String> {
         WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
         52,
-        244,
-        140,
+        276,
+        150,
         220,
         hwnd,
         ID_KEY_COMBO,
@@ -1410,9 +1559,9 @@ pub fn run_app() -> Result<(), String> {
         "Ctrl",
         WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        208,
-        246,
-        52,
+        218,
+        278,
+        54,
         22,
         hwnd,
         ID_CHK_CTRL,
@@ -1424,9 +1573,9 @@ pub fn run_app() -> Result<(), String> {
         "Shift",
         WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        264,
-        246,
-        56,
+        276,
+        278,
+        58,
         22,
         hwnd,
         ID_CHK_SHIFT,
@@ -1438,8 +1587,8 @@ pub fn run_app() -> Result<(), String> {
         "Alt",
         WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        324,
-        246,
+        338,
+        278,
         48,
         22,
         hwnd,
@@ -1452,94 +1601,23 @@ pub fn run_app() -> Result<(), String> {
         "Win",
         WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        376,
-        246,
-        50,
+        390,
+        278,
+        52,
         22,
         hwnd,
         ID_CHK_WIN,
         hinstance,
         font,
     );
-    create_child(
-        "BUTTON",
-        "Capture",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        436,
-        242,
-        82,
-        26,
-        hwnd,
-        ID_BTN_CAPTURE,
-        hinstance,
-        font,
-    );
-    create_child(
-        "BUTTON",
-        "Pick Pos",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        526,
-        242,
-        102,
-        26,
-        hwnd,
-        ID_BTN_PICK_POS,
-        hinstance,
-        font,
-    );
 
-    // Row 3b: Mouse action editor row
-    create_child(
-        "STATIC",
-        "Type:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        16,
-        280,
-        34,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
-    let type_combo = create_child(
-        "COMBOBOX",
-        "",
-        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
-        WINDOW_EX_STYLE(0),
-        52,
-        276,
-        88,
-        120,
-        hwnd,
-        ID_TYPE_COMBO,
-        hinstance,
-        font,
-    );
-    for label in ["Keyboard", "Mouse"] {
-        let s = wide(label);
-        // SAFETY: `type_combo` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
-        let _ = unsafe {
-            SendMessageW(
-                type_combo,
-                CB_ADDSTRING,
-                Some(WPARAM(0)),
-                Some(LPARAM(s.as_ptr() as isize)),
-            )
-        };
-    }
-    // SAFETY: Defaults `type_combo` to `Keyboard` (index 0).
-    let _ = unsafe { SendMessageW(type_combo, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) };
-
-    create_child(
+    // Row 3b (Mouse group — overlapping same row, shown ONLY when Type == Mouse)
+    let mouse_btn_label = create_child(
         "STATIC",
         "Btn:",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        148,
+        16,
         280,
         28,
         22,
@@ -1553,9 +1631,9 @@ pub fn run_app() -> Result<(), String> {
         "",
         WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
-        178,
+        48,
         276,
-        76,
+        82,
         120,
         hwnd,
         ID_MOUSE_BTN_COMBO,
@@ -1589,21 +1667,21 @@ pub fn run_app() -> Result<(), String> {
         "Fixed Pos",
         WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        264,
+        144,
         278,
-        78,
+        82,
         22,
         hwnd,
         ID_CHK_FIXED_POS,
         hinstance,
         font,
     );
-    create_child(
+    let mouse_x_label = create_child(
         "STATIC",
         "X:",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        348,
+        236,
         280,
         16,
         22,
@@ -1617,21 +1695,21 @@ pub fn run_app() -> Result<(), String> {
         "0",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        366,
+        254,
         276,
-        58,
+        68,
         24,
         hwnd,
         ID_EDIT_MOUSE_X,
         hinstance,
         font,
     );
-    create_child(
+    let mouse_y_label = create_child(
         "STATIC",
         "Y:",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        432,
+        334,
         280,
         16,
         22,
@@ -1645,9 +1723,9 @@ pub fn run_app() -> Result<(), String> {
         "0",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        450,
+        352,
         276,
-        58,
+        68,
         24,
         hwnd,
         ID_EDIT_MOUSE_Y,
@@ -1656,12 +1734,12 @@ pub fn run_app() -> Result<(), String> {
     );
     let chk_restore_cursor = create_child(
         "BUTTON",
-        "Restore",
+        "Restore cursor",
         WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        518,
+        434,
         278,
-        108,
+        120,
         22,
         hwnd,
         ID_CHK_RESTORE_CURSOR,
@@ -1922,19 +2000,26 @@ pub fn run_app() -> Result<(), String> {
 
     let mut state = Box::new(AppWindowState {
         controller,
+        main_hwnd: hwnd,
         profile_cb,
         list_hwnd,
         type_combo,
+        kb_key_label,
         key_combo,
         chk_ctrl,
         chk_shift,
         chk_alt,
         chk_win,
+        btn_capture,
+        mouse_btn_label,
         mouse_btn_combo,
         chk_fixed_pos,
+        mouse_x_label,
         mouse_x_edit,
+        mouse_y_label,
         mouse_y_edit,
         chk_restore_cursor,
+        btn_pick_pos,
         interval_edit,
         hold_edit,
         status_hwnd,
@@ -1953,6 +2038,7 @@ pub fn run_app() -> Result<(), String> {
         tray,
         hotkey_thread,
     });
+    sync_editor_visibility(&state);
     sync_ui(&mut state);
 
     // SAFETY: Stores pointer to `state` (which outlives the entire message loop below) in
