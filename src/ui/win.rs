@@ -44,7 +44,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use crate::app::{
-    ActionTrigger, AppController, EditableAction, EditableActionKind, MousePosMode,
+    ActionTrigger, AppController, EditableAction, EditableActionKind, MousePosMode, RunMode,
     STANDALONE_MODIFIER_KEY_LABEL, SystemPowerEvent, duration_to_hmsms,
     parse_action_fields_with_modifiers, parse_interval_hmsms, parse_mouse_action_fields_with_mode,
     parse_trigger_fields,
@@ -133,6 +133,7 @@ struct AppWindowState {
     controller: AppController,
     main_hwnd: HWND,
     profile_cb: HWND,
+    mode_cb: HWND,
     list_hwnd: HWND,
     type_combo: HWND,
     kb_key_label: HWND,
@@ -1520,6 +1521,74 @@ unsafe extern "system" fn wnd_proc(
                             if let Err(err) = st.controller.select_profile(&id) {
                                 show_error(st, err.to_string());
                             } else {
+                                sync_ui(st);
+                            }
+                        }
+                    }
+                    ID_MODE_COMBO if notify == CBN_SELCHANGE => {
+                        // SAFETY: Reads selected index from mode COMBOBOX.
+                        let sel = unsafe {
+                            SendMessageW(st.mode_cb, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0)))
+                        }
+                        .0;
+                        match sel {
+                            0 => {
+                                if let Err(err) = st.controller.set_mode(RunMode::Interval) {
+                                    show_error(st, err.to_string());
+                                    let prev = match st.controller.mode() {
+                                        RunMode::Interval => 0,
+                                        RunMode::Sequence => 1,
+                                    };
+                                    // SAFETY: Reverts selection on error.
+                                    let _ = unsafe {
+                                        SendMessageW(
+                                            st.mode_cb,
+                                            CB_SETCURSEL,
+                                            Some(WPARAM(prev)),
+                                            Some(LPARAM(0)),
+                                        )
+                                    };
+                                } else {
+                                    sync_ui(st);
+                                }
+                            }
+                            1 => {
+                                if let Err(err) = st.controller.set_mode(RunMode::Sequence) {
+                                    show_error(st, err.to_string());
+                                    let prev = match st.controller.mode() {
+                                        RunMode::Interval => 0,
+                                        RunMode::Sequence => 1,
+                                    };
+                                    // SAFETY: Reverts selection on error.
+                                    let _ = unsafe {
+                                        SendMessageW(
+                                            st.mode_cb,
+                                            CB_SETCURSEL,
+                                            Some(WPARAM(prev)),
+                                            Some(LPARAM(0)),
+                                        )
+                                    };
+                                } else {
+                                    sync_ui(st);
+                                }
+                            }
+                            _ => {
+                                st.controller.log_info(
+                                    "Scheduled mode is coming next; staying in current mode.",
+                                );
+                                let prev = match st.controller.mode() {
+                                    RunMode::Interval => 0,
+                                    RunMode::Sequence => 1,
+                                };
+                                // SAFETY: Reverts selection to current active mode.
+                                let _ = unsafe {
+                                    SendMessageW(
+                                        st.mode_cb,
+                                        CB_SETCURSEL,
+                                        Some(WPARAM(prev)),
+                                        Some(LPARAM(0)),
+                                    )
+                                };
                                 sync_ui(st);
                             }
                         }
@@ -3082,6 +3151,7 @@ pub fn run_app() -> Result<(), String> {
         controller,
         main_hwnd: hwnd,
         profile_cb,
+        mode_cb,
         list_hwnd,
         type_combo,
         kb_key_label,

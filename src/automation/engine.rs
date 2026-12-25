@@ -22,6 +22,7 @@ use crate::input::mouse::{HeldMouseButtons, MouseAction, MouseEvent, MousePositi
 use crate::input::sink::{DispatchError, InputSink};
 use crate::scheduler::clock::Clock;
 use crate::scheduler::interval::{IntervalScheduler, IntervalSpec, ScheduleError};
+use crate::scheduler::sequence::{SequencePlan, SequenceRunner};
 
 use super::control::{Control, ControlError, DispatchRefused, Phase, WaitOutcome};
 
@@ -234,11 +235,25 @@ impl IntervalPlan {
     }
 }
 
+/// Execution plan passed to [`EngineHandle::start_run`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunPlan {
+    Interval(IntervalPlan),
+    Sequence {
+        actions: Vec<ActionTarget>,
+        plan: SequencePlan,
+    },
+}
+
 /// Commands sent to the engine thread.
 #[derive(Debug, Clone)]
 pub enum EngineCommand {
     Start {
         plan: IntervalPlan,
+        run_gen: u64,
+    },
+    StartRun {
+        plan: RunPlan,
         run_gen: u64,
     },
     Pause {
@@ -386,10 +401,16 @@ impl EngineHandle {
         self.event_rx.recv_timeout(timeout)
     }
 
-    /// Starts a new run generation. Succeeds only when `phase == Phase::Idle`.
+    /// Starts a new interval run generation. Succeeds only when `phase == Phase::Idle`.
     pub fn start(&self, plan: IntervalPlan) -> Result<u64, ControlError> {
+        self.start_run(RunPlan::Interval(plan))
+    }
+
+    /// Starts a new [`RunPlan`] generation (`Interval` or `Sequence`). Succeeds only when
+    /// `phase == Phase::Idle`.
+    pub fn start_run(&self, plan: RunPlan) -> Result<u64, ControlError> {
         let run_gen = self.control.begin_run()?;
-        let _ = self.cmd_tx.send(EngineCommand::Start { plan, run_gen });
+        let _ = self.cmd_tx.send(EngineCommand::StartRun { plan, run_gen });
         Ok(run_gen)
     }
 
@@ -540,6 +561,25 @@ fn engine_loop(
                 if let Some(exit) =
                     run_generation(control, res, clock, cmd_rx, event_tx, plan, run_gen)
                 {
+                    return exit;
+                }
+            }
+            EngineCommand::StartRun { plan, run_gen } => {
+                let exit = match plan {
+                    RunPlan::Interval(interval_plan) => run_generation(
+                        control,
+                        res,
+                        clock,
+                        cmd_rx,
+                        event_tx,
+                        interval_plan,
+                        run_gen,
+                    ),
+                    RunPlan::Sequence { actions, plan } => run_sequence_generation(
+                        control, res, clock, cmd_rx, event_tx, actions, plan, run_gen,
+                    ),
+                };
+                if let Some(exit) = exit {
                     return exit;
                 }
             }
@@ -892,6 +932,217 @@ fn execute_chain(
     ChainOutcome::Continue
 }
 
+#[allow(clippy::too_many_arguments)]
+fn dispatch_single_target(
+    control: &Control,
+    res: &mut EngineResources<'_>,
+    clock: &dyn Clock,
+    cmd_rx: &Receiver<EngineCommand>,
+    event_tx: &Sender<EngineEvent>,
+    run_gen: u64,
+    action_index: usize,
+    target: ActionTarget,
+    hold: Duration,
+) -> ChainOutcome {
+    let press_res = control.try_dispatch_with_gate(run_gen, || match target {
+        ActionTarget::Keyboard(kb) => res
+            .held_kb
+            .press_chord(res.kb_sink, kb.chord())
+            .map_err(|e| e.to_string()),
+        ActionTarget::Mouse(mouse) => {
+            let button = mouse.button();
+            let events: Vec<MouseEvent> = match mouse.position() {
+                MousePosition::Current => vec![MouseEvent::ButtonDown(button)],
+                MousePosition::Fixed { x, y } => {
+                    vec![MouseEvent::MoveTo { x, y }, MouseEvent::ButtonDown(button)]
+                }
+                MousePosition::Relative { dx, dy } => {
+                    vec![
+                        MouseEvent::MoveRelative { dx, dy },
+                        MouseEvent::ButtonDown(button),
+                    ]
+                }
+            };
+            res.held_mouse
+                .dispatch(res.mouse_sink, &events)
+                .map_err(|e| e.to_string())
+        }
+    });
+
+    match press_res {
+        Ok(Ok(())) => {
+            let _ = event_tx.send(EngineEvent::ActionDispatched {
+                run_gen,
+                action_index,
+            });
+        }
+        Ok(Err(detail)) => {
+            let _ = event_tx.send(EngineEvent::DispatchFailed {
+                run_gen,
+                action_index,
+                detail,
+            });
+            if let Err(cleanup_err) = res.release_all() {
+                transition_phase(control, Phase::Faulted);
+                let _ = event_tx.send(EngineEvent::Faulted {
+                    detail: format!(
+                        "Held-input cleanup failed after dispatch error: {cleanup_err}"
+                    ),
+                });
+                return ChainOutcome::Ended;
+            }
+            return ChainOutcome::Continue;
+        }
+        Err(DispatchRefused::Shutdown) => {
+            return ChainOutcome::Shutdown(finish_shutdown(control, res, event_tx));
+        }
+        Err(DispatchRefused::Cancelled | DispatchRefused::Superseded) => {
+            let _ = handle_cancel(control, res, event_tx, run_gen);
+            return ChainOutcome::Ended;
+        }
+        Err(DispatchRefused::Paused) => {
+            return match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
+                PauseOutcome::Shutdown(exit) => ChainOutcome::Shutdown(exit),
+                PauseOutcome::Ended => ChainOutcome::Ended,
+                PauseOutcome::Resumed => ChainOutcome::BreakBatch,
+            };
+        }
+        Err(DispatchRefused::NotRunning { .. }) => {
+            let _ = handle_cancel(control, res, event_tx, run_gen);
+            return ChainOutcome::Ended;
+        }
+    }
+
+    if !hold.is_zero() {
+        let hold_deadline = clock.now() + hold;
+        match control.wait_until(clock, hold_deadline, run_gen) {
+            WaitOutcome::Shutdown => {
+                return ChainOutcome::Shutdown(finish_shutdown(control, res, event_tx));
+            }
+            WaitOutcome::Cancelled | WaitOutcome::Superseded => {
+                let _ = handle_cancel(control, res, event_tx, run_gen);
+                return ChainOutcome::Ended;
+            }
+            WaitOutcome::Paused => {
+                return match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
+                    PauseOutcome::Shutdown(exit) => ChainOutcome::Shutdown(exit),
+                    PauseOutcome::Ended => ChainOutcome::Ended,
+                    PauseOutcome::Resumed => ChainOutcome::BreakBatch,
+                };
+            }
+            WaitOutcome::Deadline => {}
+        }
+    }
+
+    let release_res = match target {
+        ActionTarget::Keyboard(kb) => res
+            .held_kb
+            .release_chord(res.kb_sink, kb.chord())
+            .map_err(|e| e.to_string()),
+        ActionTarget::Mouse(mouse) => res
+            .held_mouse
+            .dispatch(res.mouse_sink, &[MouseEvent::ButtonUp(mouse.button())])
+            .map_err(|e| e.to_string()),
+    };
+    if let Err(detail) = release_res {
+        let _ = event_tx.send(EngineEvent::DispatchFailed {
+            run_gen,
+            action_index,
+            detail,
+        });
+        if let Err(cleanup_err) = res.release_all() {
+            transition_phase(control, Phase::Faulted);
+            let _ = event_tx.send(EngineEvent::Faulted {
+                detail: format!("Held-input cleanup failed during release: {cleanup_err}"),
+            });
+            return ChainOutcome::Ended;
+        }
+    }
+    ChainOutcome::Continue
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_sequence_generation(
+    control: &Control,
+    res: &mut EngineResources<'_>,
+    clock: &dyn Clock,
+    cmd_rx: &Receiver<EngineCommand>,
+    event_tx: &Sender<EngineEvent>,
+    actions: Vec<ActionTarget>,
+    plan: SequencePlan,
+    run_gen: u64,
+) -> Option<ShutdownNotice> {
+    let snap = control.snapshot();
+    if snap.shutdown {
+        return Some(finish_shutdown(control, res, event_tx));
+    }
+    if snap.cancelled_gen >= run_gen || snap.run_gen != run_gen {
+        return handle_cancel(control, res, event_tx, run_gen);
+    }
+
+    let _ = event_tx.send(EngineEvent::Started { run_gen });
+    let mut runner = SequenceRunner::new(plan);
+
+    while let Some(step) = runner.next_step() {
+        if !step.delay_before.is_zero() {
+            match control.wait_until(clock, clock.now() + step.delay_before, run_gen) {
+                WaitOutcome::Shutdown => return Some(finish_shutdown(control, res, event_tx)),
+                WaitOutcome::Cancelled | WaitOutcome::Superseded => {
+                    return handle_cancel(control, res, event_tx, run_gen);
+                }
+                WaitOutcome::Paused => {
+                    match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
+                        PauseOutcome::Shutdown(exit) => return Some(exit),
+                        PauseOutcome::Ended => return None,
+                        PauseOutcome::Resumed => {}
+                    }
+                }
+                WaitOutcome::Deadline => {}
+            }
+        }
+
+        let Some(&target) = actions.get(step.action_index) else {
+            let _ = event_tx.send(EngineEvent::DispatchFailed {
+                run_gen,
+                action_index: step.action_index,
+                detail: format!(
+                    "Sequence step references missing action {}",
+                    step.action_index + 1
+                ),
+            });
+            continue;
+        };
+
+        match dispatch_single_target(
+            control,
+            res,
+            clock,
+            cmd_rx,
+            event_tx,
+            run_gen,
+            step.action_index,
+            target,
+            step.hold,
+        ) {
+            ChainOutcome::Continue | ChainOutcome::BreakBatch => {}
+            ChainOutcome::Ended => return None,
+            ChainOutcome::Shutdown(exit) => return Some(exit),
+        }
+    }
+
+    // Completed finite sequence cleanly; release anything still held and return to Idle.
+    if let Err(err) = res.release_all() {
+        transition_phase(control, Phase::Faulted);
+        let _ = event_tx.send(EngineEvent::Faulted {
+            detail: format!("Held-input cleanup failed at end of sequence: {err}"),
+        });
+        return None;
+    }
+    transition_phase(control, Phase::Idle);
+    let _ = event_tx.send(EngineEvent::Stopped { run_gen });
+    None
+}
+
 enum PauseOutcome {
     Resumed,
     Ended,
@@ -941,7 +1192,10 @@ fn handle_pause(
                 return PauseOutcome::Shutdown(finish_shutdown(control, res, event_tx));
             }
             Ok(
-                EngineCommand::Pause { .. } | EngineCommand::Start { .. } | EngineCommand::Recover,
+                EngineCommand::Pause { .. }
+                | EngineCommand::Start { .. }
+                | EngineCommand::StartRun { .. }
+                | EngineCommand::Recover,
             ) => {}
         }
     }
@@ -1454,6 +1708,137 @@ mod tests {
 
         let order = log.lock().unwrap().clone();
         assert_eq!(order, vec![1, 0, 2, 3]);
+        assert_eq!(
+            engine.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+    }
+
+    #[test]
+    fn sequence_once_and_count_two_dispatch_ordered_steps_and_return_idle() {
+        use crate::scheduler::sequence::{SequenceRepeat, SequenceStep};
+
+        let log: Arc<Mutex<Vec<MouseEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        struct LogMouseSink(Arc<Mutex<Vec<MouseEvent>>>);
+        impl MouseSink for LogMouseSink {
+            fn dispatch(&mut self, events: &[MouseEvent]) -> Result<(), DispatchError> {
+                self.0.lock().unwrap().extend_from_slice(events);
+                Ok(())
+            }
+        }
+
+        let engine = EngineHandle::spawn_with_mouse(
+            Box::new(MockInput::new()),
+            Box::new(LogMouseSink(Arc::clone(&log))),
+            Box::new(MonotonicClock::new()),
+        );
+        let actions = vec![
+            ActionTarget::Keyboard(KeyboardAction::press(KeyChord::key(Key::A))),
+            ActionTarget::Mouse(MouseAction::click(
+                crate::input::mouse::MouseButton::Left,
+                MousePosition::Current,
+                false,
+            )),
+        ];
+        let steps = vec![
+            SequenceStep {
+                action_index: 0,
+                delay_before: Duration::ZERO,
+                hold: Duration::ZERO,
+            },
+            SequenceStep {
+                action_index: 1,
+                delay_before: Duration::ZERO,
+                hold: Duration::ZERO,
+            },
+        ];
+
+        // Once
+        let plan_once = SequencePlan::new(steps.clone(), SequenceRepeat::Once).unwrap();
+        let g1 = engine
+            .start_run(RunPlan::Sequence {
+                actions: actions.clone(),
+                plan: plan_once,
+            })
+            .unwrap();
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+        let mut dispatched = Vec::new();
+        while let Some(ev) = engine.try_recv_event() {
+            if let EngineEvent::ActionDispatched {
+                run_gen,
+                action_index,
+            } = ev
+                && run_gen == g1
+            {
+                dispatched.push(action_index);
+            }
+        }
+        assert_eq!(dispatched, vec![0, 1]);
+        assert_eq!(log.lock().unwrap().len(), 2); // down + up
+
+        // Count(2)
+        let plan_two = SequencePlan::new(steps, SequenceRepeat::Count(2)).unwrap();
+        let g2 = engine
+            .start_run(RunPlan::Sequence {
+                actions,
+                plan: plan_two,
+            })
+            .unwrap();
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+        let mut dispatched_two = Vec::new();
+        while let Some(ev) = engine.try_recv_event() {
+            if let EngineEvent::ActionDispatched {
+                run_gen,
+                action_index,
+            } = ev
+                && run_gen == g2
+            {
+                dispatched_two.push(action_index);
+            }
+        }
+        assert_eq!(dispatched_two, vec![0, 1, 0, 1]);
+        assert_eq!(
+            engine.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+    }
+
+    #[test]
+    fn sequence_cancel_mid_delay_stops_cleanly_with_no_stale_dispatch() {
+        use crate::scheduler::sequence::{SequenceRepeat, SequenceStep};
+
+        let engine = EngineHandle::spawn_with_mouse(
+            Box::new(MockInput::new()),
+            Box::new(NoopMouseSink),
+            Box::new(MonotonicClock::new()),
+        );
+        let actions = vec![ActionTarget::Keyboard(KeyboardAction::press(
+            KeyChord::key(Key::Space),
+        ))];
+        let plan = SequencePlan::new(
+            vec![SequenceStep {
+                action_index: 0,
+                delay_before: Duration::from_secs(5),
+                hold: Duration::ZERO,
+            }],
+            SequenceRepeat::Once,
+        )
+        .unwrap();
+
+        let run_gen = engine
+            .start_run(RunPlan::Sequence { actions, plan })
+            .unwrap();
+        thread::sleep(Duration::from_millis(10));
+        engine.stop(run_gen);
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+
+        let mut saw_dispatch = false;
+        while let Some(ev) = engine.try_recv_event() {
+            if matches!(ev, EngineEvent::ActionDispatched { .. }) {
+                saw_dispatch = true;
+            }
+        }
+        assert!(!saw_dispatch);
         assert_eq!(
             engine.shutdown(Duration::from_secs(1)),
             ShutdownResult::Clean

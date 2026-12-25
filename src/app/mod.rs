@@ -11,7 +11,7 @@ use std::time::Duration;
 use crate::automation::control::{Control, ControlError, Phase};
 pub use crate::automation::engine::ActionTrigger;
 use crate::automation::engine::{
-    ActionTarget, EngineEvent, EngineHandle, IntervalAction, IntervalPlan, ShutdownResult,
+    ActionTarget, EngineEvent, EngineHandle, IntervalAction, IntervalPlan, RunPlan, ShutdownResult,
     validate_triggers,
 };
 use crate::display::{DisplayProvider, MonitorTarget, TopologyGuard, TopologyStatus};
@@ -30,6 +30,16 @@ use crate::profiles::{
     load_store, save_atomic,
 };
 use crate::scheduler::clock::Clock;
+pub use crate::scheduler::sequence::SequenceRepeat;
+use crate::scheduler::sequence::{SequencePlan, SequenceStep};
+
+/// Active execution mode for [`AppController`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum RunMode {
+    #[default]
+    Interval,
+    Sequence,
+}
 
 /// System power or session state notification delivered by Windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -620,6 +630,8 @@ pub struct AppController {
     storage: Option<StorageLocation>,
     persistence_read_only: bool,
     plan: IntervalPlan,
+    mode: RunMode,
+    sequence_repeat: SequenceRepeat,
     hotkeys: Vec<HotkeyBinding>,
     active_run_gen: Option<u64>,
     emergency_stop_available: bool,
@@ -649,6 +661,8 @@ impl AppController {
             storage: None,
             persistence_read_only: false,
             plan: default_plan(),
+            mode: RunMode::Interval,
+            sequence_repeat: SequenceRepeat::Once,
             hotkeys: HotkeyBinding::default_bindings(),
             active_run_gen: None,
             emergency_stop_available: true,
@@ -702,6 +716,38 @@ impl AppController {
 
     pub fn profiles(&self) -> &ProfileStore {
         &self.profiles
+    }
+
+    pub fn mode(&self) -> RunMode {
+        self.mode
+    }
+
+    /// Switches execution mode (Idle-only).
+    pub fn set_mode(&mut self, mode: RunMode) -> Result<(), AppError> {
+        self.ensure_idle()?;
+        self.mode = mode;
+        let label = match mode {
+            RunMode::Interval => "Interval",
+            RunMode::Sequence => "Sequence",
+        };
+        self.log.info(format!("Mode set to {label}."));
+        Ok(())
+    }
+
+    pub fn sequence_repeat(&self) -> SequenceRepeat {
+        self.sequence_repeat
+    }
+
+    /// Updates repeat count for [`RunMode::Sequence`] (Idle-only).
+    pub fn set_sequence_repeat(&mut self, repeat: SequenceRepeat) -> Result<(), AppError> {
+        self.ensure_idle()?;
+        if matches!(repeat, SequenceRepeat::Count(0)) {
+            return Err(AppError::Validation(
+                "Repeat count must be at least 1.".to_string(),
+            ));
+        }
+        self.sequence_repeat = repeat;
+        Ok(())
     }
 
     /// Default directory used for one-click Export/Import when no file dialog is shown.
@@ -1189,23 +1235,84 @@ impl AppController {
             return Err(AppError::EmergencyStopUnavailable { detail });
         }
 
-        let plan = match self.rebuild_plan() {
-            Ok(p) => p,
-            Err(err) => {
-                self.log.error(err.to_string());
-                return Err(err);
+        let (run_plan, kb_actions): (RunPlan, Vec<KeyboardAction>) = match self.mode {
+            RunMode::Interval => {
+                let plan = match self.rebuild_plan() {
+                    Ok(p) => p,
+                    Err(err) => {
+                        self.log.error(err.to_string());
+                        return Err(err);
+                    }
+                };
+                let kbs = plan
+                    .actions
+                    .iter()
+                    .filter_map(|a| match a.target {
+                        ActionTarget::Keyboard(kb) => Some(kb),
+                        ActionTarget::Mouse(_) => None,
+                    })
+                    .collect();
+                (RunPlan::Interval(plan), kbs)
+            }
+            RunMode::Sequence => {
+                let mut actions = Vec::new();
+                let mut steps = Vec::new();
+                let mut kbs = Vec::new();
+                for item in &self.actions {
+                    if !item.enabled {
+                        continue;
+                    }
+                    let ia = match item.to_interval_action() {
+                        Ok(a) => a,
+                        Err(msg) => {
+                            let err = AppError::Validation(msg);
+                            self.log.error(err.to_string());
+                            return Err(err);
+                        }
+                    };
+                    if let ActionTarget::Keyboard(kb) = ia.target {
+                        kbs.push(kb);
+                    }
+                    let delay_before = match item.trigger {
+                        ActionTrigger::Interval => item.interval,
+                        ActionTrigger::Before { delay, .. }
+                        | ActionTrigger::After { delay, .. } => delay,
+                        ActionTrigger::Broken {
+                            deleted_target_1based,
+                        } => {
+                            let err = AppError::Validation(format!(
+                                "Action has a broken link (target #{deleted_target_1based} was deleted). Fix or disable it before starting."
+                            ));
+                            self.log.error(err.to_string());
+                            return Err(err);
+                        }
+                    };
+                    let idx = actions.len();
+                    actions.push(ia.target);
+                    steps.push(SequenceStep {
+                        action_index: idx,
+                        delay_before,
+                        hold: item.hold,
+                    });
+                }
+                if actions.is_empty() {
+                    let err = AppError::NoEnabledActions;
+                    self.log.error(err.to_string());
+                    return Err(err);
+                }
+                let plan = match SequencePlan::new(steps, self.sequence_repeat) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let err = AppError::Validation(e.to_string());
+                        self.log.error(err.to_string());
+                        return Err(err);
+                    }
+                };
+                (RunPlan::Sequence { actions, plan }, kbs)
             }
         };
 
         let mut conflicts = validate_hotkey_bindings(&self.hotkeys);
-        let kb_actions: Vec<KeyboardAction> = plan
-            .actions
-            .iter()
-            .filter_map(|a| match a.target {
-                ActionTarget::Keyboard(kb) => Some(kb),
-                ActionTarget::Mouse(_) => None,
-            })
-            .collect();
         conflicts.extend(validate_actions_against_hotkeys(&kb_actions, &self.hotkeys));
         if !conflicts.is_empty() {
             for c in &conflicts {
@@ -1217,7 +1324,7 @@ impl AppController {
         let Some(engine) = self.engine.as_ref() else {
             return Err(AppError::NoActiveRun);
         };
-        match engine.start(plan) {
+        match engine.start_run(run_plan) {
             Ok(run_gen) => {
                 self.active_run_gen = Some(run_gen);
                 self.log.info(format!("Start requested (run #{run_gen})."));
@@ -2183,5 +2290,33 @@ mod tests {
                     .unwrap(),
             }
         );
+    }
+
+    #[test]
+    fn sequence_mode_starts_and_completes_cleanly_to_idle() {
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        ctrl.set_plan(
+            IntervalPlan::new(vec![
+                IntervalAction::keyboard(
+                    0,
+                    KeyboardAction::press(KeyChord::key(Key::A)),
+                    Duration::from_millis(5),
+                )
+                .unwrap(),
+                IntervalAction::keyboard(
+                    1,
+                    KeyboardAction::press(KeyChord::key(Key::B)),
+                    Duration::from_millis(5),
+                )
+                .unwrap(),
+            ])
+            .unwrap(),
+        );
+        ctrl.set_mode(RunMode::Sequence).unwrap();
+        assert_eq!(ctrl.mode(), RunMode::Sequence);
+        let _ = ctrl.start().unwrap();
+        wait_phase(&mut ctrl, Phase::Idle);
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
     }
 }
