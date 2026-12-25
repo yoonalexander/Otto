@@ -16,6 +16,9 @@ use windows::Win32::Graphics::Gdi::{
     HGDIOBJ, InvalidateRect, SetBkColor, SetTextColor,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU,
     VK_RWIN, VK_SHIFT,
@@ -185,6 +188,31 @@ struct AppWindowState {
     ctrl_bg_brush: HBRUSH,
     tray: Option<TrayIcon>,
     hotkey_thread: Option<HotkeyThreadHandle>,
+    session_guard: Option<SessionNotificationGuard>,
+}
+
+struct SessionNotificationGuard {
+    hwnd: HWND,
+}
+
+impl SessionNotificationGuard {
+    fn register(hwnd: HWND) -> Result<Self, String> {
+        // SAFETY: `hwnd` is a valid top-level window on the UI thread; registers for
+        // `WM_WTSSESSION_CHANGE` notifications for the current session only.
+        unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) }
+            .map(|()| Self { hwnd })
+            .map_err(|e| e.to_string())
+    }
+}
+
+impl Drop for SessionNotificationGuard {
+    fn drop(&mut self) {
+        if !self.hwnd.0.is_null() {
+            // SAFETY: Unregisters the previously registered window before destruction.
+            let _ = unsafe { WTSUnRegisterSessionNotification(self.hwnd) };
+            self.hwnd = HWND::default();
+        }
+    }
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -1750,6 +1778,7 @@ unsafe extern "system" fn wnd_proc(
                 if let Some(mut tray) = st.tray.take() {
                     tray.remove();
                 }
+                let _ = st.session_guard.take();
                 if !st.bg_brush.0.is_null() {
                     // SAFETY: Frees our theme background brush on shutdown.
                     let _ = unsafe { DeleteObject(HGDIOBJ(st.bg_brush.0)) };
@@ -2880,6 +2909,15 @@ pub fn run_app() -> Result<(), String> {
     );
 
     let tray = TrayIcon::add(hwnd, 1, icon, "Otto").ok();
+    let session_guard = match SessionNotificationGuard::register(hwnd) {
+        Ok(guard) => Some(guard),
+        Err(err) => {
+            controller.log_error(format!(
+                "Session-lock auto-stop unavailable (WTSRegisterSessionNotification failed: {err})."
+            ));
+            None
+        }
+    };
 
     let (hotkey_tx, hotkey_rx) = mpsc::channel();
     let hotkey_thread =
@@ -2988,6 +3026,7 @@ pub fn run_app() -> Result<(), String> {
         ctrl_bg_brush,
         tray,
         hotkey_thread,
+        session_guard,
     });
     sync_editor_visibility(&state);
     sync_ui(&mut state);
