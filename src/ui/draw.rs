@@ -13,10 +13,10 @@ use windows::Win32::Graphics::Dwm::{
     DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
-    DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect, HBRUSH, HDC, HFONT, HGDIOBJ,
-    InvalidateRect, PAINTSTRUCT, ScreenToClient, SelectObject, SetBkMode, SetTextColor,
-    TRANSPARENT,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DT_CENTER,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject,
+    DrawTextW, EndPaint, FillRect, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT,
+    SRCCOPY, ScreenToClient, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::Graphics::GdiPlus::{
     DashCapFlat, FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC,
@@ -305,6 +305,7 @@ unsafe extern "system" fn hover_button_proc(
     };
 
     match msg {
+        WM_ERASEBKGND => return LRESULT(1),
         WM_MOUSEMOVE => {
             if !is_button_hovered(hwnd) {
                 // SAFETY: Marks hovered, registers one-shot `TME_LEAVE`, and notifies parent for tooltips.
@@ -364,6 +365,89 @@ unsafe extern "system" fn hover_button_proc(
     }
 
     // SAFETY: Forwards message to the original control WNDPROC.
+    unsafe { CallWindowProcW(orig, hwnd, msg, wparam, lparam) }
+}
+
+/// Executes `draw_fn` into an offscreen compatible memory DC and atomically blits it
+/// to `hdc` at `rc` so GDI+ owner-draw controls never tear or flash mid-frame.
+fn with_double_buffer(hdc: HDC, rc: RECT, draw_fn: impl FnOnce(HDC, RECT)) {
+    let w = (rc.right - rc.left).max(1);
+    let h = (rc.bottom - rc.top).max(1);
+    let local_rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    // SAFETY: Creates compatible memory DC and bitmap sized to `rc`, draws into `mem_dc`,
+    // blits to `hdc`, then restores previous bitmap and deletes both temporary GDI objects.
+    unsafe {
+        let mem_dc = CreateCompatibleDC(Some(hdc));
+        if mem_dc.0.is_null() {
+            draw_fn(hdc, rc);
+            return;
+        }
+        let bmp = CreateCompatibleBitmap(hdc, w, h);
+        if bmp.0.is_null() {
+            let _ = DeleteDC(mem_dc);
+            draw_fn(hdc, rc);
+            return;
+        }
+        let old_bmp = SelectObject(mem_dc, HGDIOBJ(bmp.0));
+        draw_fn(mem_dc, local_rc);
+        let _ = BitBlt(hdc, rc.left, rc.top, w, h, Some(mem_dc), 0, 0, SRCCOPY);
+        let _ = SelectObject(mem_dc, old_bmp);
+        let _ = DeleteObject(HGDIOBJ(bmp.0));
+        let _ = DeleteDC(mem_dc);
+    }
+}
+
+/// Suppresses default `WM_ERASEBKGND` on an owner-drawn static control (e.g. `status_hwnd`)
+/// so it never flashes before `WM_DRAWITEM` paints.
+pub fn install_no_erase(ctrl: HWND) {
+    if ctrl.0.is_null() {
+        return;
+    }
+    // SAFETY: Subclasses child static on UI thread; original proc restored and prop removed on `WM_NCDESTROY`.
+    unsafe {
+        let prev = SetWindowLongPtrW(ctrl, GWLP_WNDPROC, no_erase_proc as *const () as isize);
+        if prev != 0 {
+            let _ = SetPropW(
+                ctrl,
+                PCWSTR(PROP_ORIG_PROC.as_ptr()),
+                Some(HANDLE(prev as *mut _)),
+            );
+        }
+    }
+}
+
+unsafe extern "system" fn no_erase_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: Reads original WNDPROC stored by `install_no_erase`.
+    let orig_raw = unsafe { GetPropW(hwnd, PCWSTR(PROP_ORIG_PROC.as_ptr())) }.0 as usize;
+    let orig: WNDPROC = if orig_raw != 0 {
+        // SAFETY: `orig_raw` was returned by `SetWindowLongPtrW(GWLP_WNDPROC)` for this control.
+        Some(unsafe {
+            std::mem::transmute::<
+                usize,
+                unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+            >(orig_raw)
+        })
+    } else {
+        None
+    };
+    if msg == WM_ERASEBKGND {
+        return LRESULT(1);
+    }
+    if msg == WM_NCDESTROY {
+        // SAFETY: Removes our window property before destruction.
+        let _ = unsafe { RemovePropW(hwnd, PCWSTR(PROP_ORIG_PROC.as_ptr())) };
+    }
+    // SAFETY: Forwards message to original static WNDPROC.
     unsafe { CallWindowProcW(orig, hwnd, msg, wparam, lparam) }
 }
 
@@ -722,83 +806,90 @@ pub fn draw_theme_icon_button(
     hovered: bool,
 ) {
     let pressed = (dis.item_state & ODS_SELECTED) != 0;
-    fill_solid_rect(dis.hdc, dis.rc_item, pal.sidebar_bg_rgb);
-    if pressed {
-        draw_rounded_box(dis.hdc, dis.rc_item, 6.0, pal.control_pressed_rgb, None);
-    } else if hovered {
-        draw_rounded_box(dis.hdc, dis.rc_item, 6.0, pal.control_hover_rgb, None);
-    }
-    let color = if hovered || pressed {
-        pal.fg_rgb
-    } else {
-        pal.muted_fg_rgb
-    };
-    let cx = (dis.rc_item.left + dis.rc_item.right) as f32 * 0.5;
-    let cy = (dis.rc_item.top + dis.rc_item.bottom) as f32 * 0.5;
+    with_double_buffer(dis.hdc, dis.rc_item, |hdc, rc| {
+        fill_solid_rect(hdc, rc, pal.sidebar_bg_rgb);
+        if pressed {
+            draw_rounded_box(hdc, rc, 6.0, pal.control_pressed_rgb, None);
+        } else if hovered {
+            draw_rounded_box(hdc, rc, 6.0, pal.control_hover_rgb, None);
+        }
+        let color = if hovered || pressed {
+            pal.fg_rgb
+        } else {
+            pal.muted_fg_rgb
+        };
+        let cx = (rc.left + rc.right) as f32 * 0.5;
+        let cy = (rc.top + rc.bottom) as f32 * 0.5;
 
-    let mut g: *mut GpGraphics = std::ptr::null_mut();
-    // SAFETY: Draws anti-aliased Sun or Moon icon via GDI+ and deletes all handles.
-    unsafe {
-        if GdipCreateFromHDC(dis.hdc, &mut g) != Status(0) || g.is_null() {
-            return;
-        }
-        let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-        let mut pen: *mut GpPen = std::ptr::null_mut();
-        if GdipCreatePen1(colorref_to_argb(color, 0xFF), 1.4, UnitPixel, &mut pen) == Status(0)
-            && !pen.is_null()
-        {
-            let _ = GdipSetPenLineCap197819(pen, LineCapRound, LineCapRound, DashCapFlat);
-            if is_dark {
-                // Sun icon (click to switch to Light mode)
-                let _ = GdipDrawEllipse(g, pen, cx - 3.2, cy - 3.2, 6.4, 6.4);
-                for i in 0..8 {
-                    let angle = (i as f32) * std::f32::consts::FRAC_PI_4;
-                    let (sa, ca) = angle.sin_cos();
-                    let _ = GdipDrawLine(
-                        g,
-                        pen,
-                        cx + ca * 5.0,
-                        cy + sa * 5.0,
-                        cx + ca * 6.8,
-                        cy + sa * 6.8,
-                    );
-                }
-            } else {
-                // Crescent Moon icon (click to switch to Dark mode)
-                let mut brush: *mut GpSolidFill = std::ptr::null_mut();
-                if GdipCreateSolidFill(colorref_to_argb(color, 0xFF), &mut brush) == Status(0)
-                    && !brush.is_null()
-                {
-                    let _ =
-                        GdipFillEllipse(g, brush.cast::<GpBrush>(), cx - 5.5, cy - 5.5, 11.0, 11.0);
-                    let _ = GdipDeleteBrush(brush.cast::<GpBrush>());
-                }
-                let cut_bg = if pressed {
-                    pal.control_pressed_rgb
-                } else if hovered {
-                    pal.control_hover_rgb
-                } else {
-                    pal.sidebar_bg_rgb
-                };
-                let mut cut_brush: *mut GpSolidFill = std::ptr::null_mut();
-                if GdipCreateSolidFill(colorref_to_argb(cut_bg, 0xFF), &mut cut_brush) == Status(0)
-                    && !cut_brush.is_null()
-                {
-                    let _ = GdipFillEllipse(
-                        g,
-                        cut_brush.cast::<GpBrush>(),
-                        cx - 2.2,
-                        cy - 6.8,
-                        9.4,
-                        9.4,
-                    );
-                    let _ = GdipDeleteBrush(cut_brush.cast::<GpBrush>());
-                }
+        let mut g: *mut GpGraphics = std::ptr::null_mut();
+        // SAFETY: Draws anti-aliased Sun or Moon icon via GDI+ and deletes all handles.
+        unsafe {
+            if GdipCreateFromHDC(hdc, &mut g) != Status(0) || g.is_null() {
+                return;
             }
-            let _ = GdipDeletePen(pen);
+            let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+            let mut pen: *mut GpPen = std::ptr::null_mut();
+            if GdipCreatePen1(colorref_to_argb(color, 0xFF), 1.4, UnitPixel, &mut pen) == Status(0)
+                && !pen.is_null()
+            {
+                let _ = GdipSetPenLineCap197819(pen, LineCapRound, LineCapRound, DashCapFlat);
+                if is_dark {
+                    let _ = GdipDrawEllipse(g, pen, cx - 3.2, cy - 3.2, 6.4, 6.4);
+                    for i in 0..8 {
+                        let angle = (i as f32) * std::f32::consts::FRAC_PI_4;
+                        let (sa, ca) = angle.sin_cos();
+                        let _ = GdipDrawLine(
+                            g,
+                            pen,
+                            cx + ca * 5.0,
+                            cy + sa * 5.0,
+                            cx + ca * 6.8,
+                            cy + sa * 6.8,
+                        );
+                    }
+                } else {
+                    let mut brush: *mut GpSolidFill = std::ptr::null_mut();
+                    if GdipCreateSolidFill(colorref_to_argb(color, 0xFF), &mut brush) == Status(0)
+                        && !brush.is_null()
+                    {
+                        let _ = GdipFillEllipse(
+                            g,
+                            brush.cast::<GpBrush>(),
+                            cx - 5.5,
+                            cy - 5.5,
+                            11.0,
+                            11.0,
+                        );
+                        let _ = GdipDeleteBrush(brush.cast::<GpBrush>());
+                    }
+                    let cut_bg = if pressed {
+                        pal.control_pressed_rgb
+                    } else if hovered {
+                        pal.control_hover_rgb
+                    } else {
+                        pal.sidebar_bg_rgb
+                    };
+                    let mut cut_brush: *mut GpSolidFill = std::ptr::null_mut();
+                    if GdipCreateSolidFill(colorref_to_argb(cut_bg, 0xFF), &mut cut_brush)
+                        == Status(0)
+                        && !cut_brush.is_null()
+                    {
+                        let _ = GdipFillEllipse(
+                            g,
+                            cut_brush.cast::<GpBrush>(),
+                            cx - 2.2,
+                            cy - 6.8,
+                            9.4,
+                            9.4,
+                        );
+                        let _ = GdipDeleteBrush(cut_brush.cast::<GpBrush>());
+                    }
+                }
+                let _ = GdipDeletePen(pen);
+            }
+            let _ = GdipDeleteGraphics(g);
         }
-        let _ = GdipDeleteGraphics(g);
-    }
+    });
 }
 
 /// Renders an owner-drawn flat button (`BS_OWNERDRAW`) matching the Antigravity neutral aesthetic.
@@ -814,162 +905,161 @@ pub fn draw_owner_button(
     let pressed = (dis.item_state & ODS_SELECTED) != 0;
     let focused = (dis.item_state & ODS_FOCUS) != 0;
 
-    fill_solid_rect(dis.hdc, dis.rc_item, parent_bg_rgb);
+    with_double_buffer(dis.hdc, dis.rc_item, |hdc, rc| {
+        fill_solid_rect(hdc, rc, parent_bg_rgb);
 
-    if matches!(
-        variant,
-        ButtonVariant::Caption | ButtonVariant::CaptionClose
-    ) {
-        let is_close = matches!(variant, ButtonVariant::CaptionClose);
-        let fill = if is_close && (hovered || pressed) {
-            if pressed {
-                rgb(0xA6, 0x24, 0x17)
-            } else {
-                rgb(0xC4, 0x2B, 0x1C)
-            }
-        } else if pressed {
-            pal.control_pressed_rgb
-        } else if hovered {
-            pal.control_hover_rgb
-        } else {
-            parent_bg_rgb
-        };
-        let fg = if is_close && (hovered || pressed) {
-            rgb(0xFF, 0xFF, 0xFF)
-        } else if hovered {
-            pal.fg_rgb
-        } else {
-            pal.muted_fg_rgb
-        };
-        if fill != parent_bg_rgb {
-            draw_rounded_box(dis.hdc, dis.rc_item, 6.0, fill, None);
-        }
-        let mut buf = [0u16; 16];
-        // SAFETY: Reads caption glyph into a stack buffer.
-        let len = unsafe { GetWindowTextW(dis.hwnd_item, &mut buf) } as usize;
-        let clamped = len.min(buf.len());
-        let mut tr = dis.rc_item;
-        // SAFETY: Draws centered caption glyph and restores font.
-        unsafe {
-            let old_font = SelectObject(dis.hdc, HGDIOBJ(font.0));
-            SetBkMode(dis.hdc, TRANSPARENT);
-            SetTextColor(dis.hdc, COLORREF(fg));
-            let _ = DrawTextW(
-                dis.hdc,
-                &mut buf[..clamped],
-                &mut tr,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-            );
-            let _ = SelectObject(dis.hdc, old_font);
-        }
-        return;
-    }
-
-    let (fill_rgb, border_rgb, text_rgb) = if disabled {
-        (
-            if matches!(variant, ButtonVariant::Ghost | ButtonVariant::GhostLeft) {
-                parent_bg_rgb
-            } else {
-                pal.control_bg_rgb
-            },
-            None,
-            pal.disabled_fg_rgb,
-        )
-    } else {
-        match variant {
-            ButtonVariant::Primary => {
-                let fill = if pressed {
-                    pal.primary_btn_pressed_rgb
-                } else if hovered {
-                    pal.primary_btn_hover_rgb
+        if matches!(
+            variant,
+            ButtonVariant::Caption | ButtonVariant::CaptionClose
+        ) {
+            let is_close = matches!(variant, ButtonVariant::CaptionClose);
+            let fill = if is_close && (hovered || pressed) {
+                if pressed {
+                    rgb(0xA6, 0x24, 0x17)
                 } else {
-                    pal.primary_btn_bg_rgb
-                };
-                let border = if focused { Some(pal.accent_rgb) } else { None };
-                (fill, border, pal.primary_btn_fg_rgb)
+                    rgb(0xC4, 0x2B, 0x1C)
+                }
+            } else if pressed {
+                pal.control_pressed_rgb
+            } else if hovered {
+                pal.control_hover_rgb
+            } else {
+                parent_bg_rgb
+            };
+            let fg = if is_close && (hovered || pressed) {
+                rgb(0xFF, 0xFF, 0xFF)
+            } else if hovered {
+                pal.fg_rgb
+            } else {
+                pal.muted_fg_rgb
+            };
+            if fill != parent_bg_rgb {
+                draw_rounded_box(hdc, rc, 6.0, fill, None);
             }
-            ButtonVariant::Secondary => {
-                let fill = if pressed {
-                    pal.control_pressed_rgb
-                } else if hovered {
-                    pal.control_hover_rgb
+            let mut buf = [0u16; 16];
+            // SAFETY: Reads caption glyph into a stack buffer.
+            let len = unsafe { GetWindowTextW(dis.hwnd_item, &mut buf) } as usize;
+            let clamped = len.min(buf.len());
+            let mut tr = rc;
+            // SAFETY: Draws centered caption glyph and restores font.
+            unsafe {
+                let old_font = SelectObject(hdc, HGDIOBJ(font.0));
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, COLORREF(fg));
+                let _ = DrawTextW(
+                    hdc,
+                    &mut buf[..clamped],
+                    &mut tr,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                let _ = SelectObject(hdc, old_font);
+            }
+            return;
+        }
+
+        let (fill_rgb, border_rgb, text_rgb) = if disabled {
+            (
+                if matches!(variant, ButtonVariant::Ghost | ButtonVariant::GhostLeft) {
+                    parent_bg_rgb
                 } else {
                     pal.control_bg_rgb
-                };
-                let border = if focused {
-                    Some(pal.accent_rgb)
-                } else {
-                    Some(pal.control_border_rgb)
-                };
-                (fill, border, pal.fg_rgb)
+                },
+                None,
+                pal.disabled_fg_rgb,
+            )
+        } else {
+            match variant {
+                ButtonVariant::Primary => {
+                    let fill = if pressed {
+                        pal.primary_btn_pressed_rgb
+                    } else if hovered {
+                        pal.primary_btn_hover_rgb
+                    } else {
+                        pal.primary_btn_bg_rgb
+                    };
+                    let border = if focused { Some(pal.accent_rgb) } else { None };
+                    (fill, border, pal.primary_btn_fg_rgb)
+                }
+                ButtonVariant::Secondary => {
+                    let fill = if pressed {
+                        pal.control_pressed_rgb
+                    } else if hovered {
+                        pal.control_hover_rgb
+                    } else {
+                        pal.control_bg_rgb
+                    };
+                    let border = if focused {
+                        Some(pal.accent_rgb)
+                    } else {
+                        Some(pal.control_border_rgb)
+                    };
+                    (fill, border, pal.fg_rgb)
+                }
+                ButtonVariant::Ghost | ButtonVariant::GhostLeft => {
+                    let fill = if pressed {
+                        pal.control_pressed_rgb
+                    } else if hovered {
+                        pal.control_hover_rgb
+                    } else {
+                        parent_bg_rgb
+                    };
+                    let fg = if hovered || pressed {
+                        pal.fg_rgb
+                    } else {
+                        pal.muted_fg_rgb
+                    };
+                    (fill, None, fg)
+                }
+                ButtonVariant::Danger => {
+                    let fill = if pressed {
+                        pal.danger_pressed_rgb
+                    } else if hovered {
+                        pal.danger_hover_rgb
+                    } else {
+                        pal.danger_bg_rgb
+                    };
+                    let border = if focused {
+                        Some(pal.danger_fg_rgb)
+                    } else {
+                        Some(pal.danger_border_rgb)
+                    };
+                    (fill, border, pal.danger_fg_rgb)
+                }
+                ButtonVariant::Caption | ButtonVariant::CaptionClose => unreachable!(),
             }
-            ButtonVariant::Ghost | ButtonVariant::GhostLeft => {
-                let fill = if pressed {
-                    pal.control_pressed_rgb
-                } else if hovered {
-                    pal.control_hover_rgb
-                } else {
-                    parent_bg_rgb
-                };
-                let fg = if hovered || pressed {
-                    pal.fg_rgb
-                } else {
-                    pal.muted_fg_rgb
-                };
-                (fill, None, fg)
-            }
-            ButtonVariant::Danger => {
-                let fill = if pressed {
-                    pal.danger_pressed_rgb
-                } else if hovered {
-                    pal.danger_hover_rgb
-                } else {
-                    pal.danger_bg_rgb
-                };
-                let border = if focused {
-                    Some(pal.danger_fg_rgb)
-                } else {
-                    Some(pal.danger_border_rgb)
-                };
-                (fill, border, pal.danger_fg_rgb)
-            }
-            ButtonVariant::Caption | ButtonVariant::CaptionClose => unreachable!(),
+        };
+
+        if fill_rgb != parent_bg_rgb || border_rgb.is_some() {
+            draw_rounded_box(hdc, rc, 5.0, fill_rgb, border_rgb);
         }
-    };
 
-    if fill_rgb != parent_bg_rgb || border_rgb.is_some() {
-        draw_rounded_box(dis.hdc, dis.rc_item, 5.0, fill_rgb, border_rgb);
-    }
+        let mut buf = [0u16; 128];
+        // SAFETY: Reads button caption into a stack UTF-16 buffer.
+        let len = unsafe { GetWindowTextW(dis.hwnd_item, &mut buf) } as usize;
+        let clamped = len.min(buf.len());
+        let (align, mut text_rect) = if matches!(variant, ButtonVariant::GhostLeft) {
+            (
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                RECT {
+                    left: rc.left + 10,
+                    top: rc.top,
+                    right: rc.right - 8,
+                    bottom: rc.bottom,
+                },
+            )
+        } else {
+            (DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX, rc)
+        };
 
-    let mut buf = [0u16; 128];
-    // SAFETY: Reads button caption into a stack UTF-16 buffer.
-    let len = unsafe { GetWindowTextW(dis.hwnd_item, &mut buf) } as usize;
-    let clamped = len.min(buf.len());
-    let (align, mut text_rect) = if matches!(variant, ButtonVariant::GhostLeft) {
-        (
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-            RECT {
-                left: dis.rc_item.left + 10,
-                top: dis.rc_item.top,
-                right: dis.rc_item.right - 8,
-                bottom: dis.rc_item.bottom,
-            },
-        )
-    } else {
-        (
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-            dis.rc_item,
-        )
-    };
-
-    // SAFETY: Selects font, sets transparent text mode, draws caption, restores font.
-    unsafe {
-        let old_font = SelectObject(dis.hdc, HGDIOBJ(font.0));
-        SetBkMode(dis.hdc, TRANSPARENT);
-        SetTextColor(dis.hdc, COLORREF(text_rgb));
-        let _ = DrawTextW(dis.hdc, &mut buf[..clamped], &mut text_rect, align);
-        let _ = SelectObject(dis.hdc, old_font);
-    }
+        // SAFETY: Selects font, sets transparent text mode, draws caption, restores font.
+        unsafe {
+            let old_font = SelectObject(hdc, HGDIOBJ(font.0));
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, COLORREF(text_rgb));
+            let _ = DrawTextW(hdc, &mut buf[..clamped], &mut text_rect, align);
+            let _ = SelectObject(hdc, old_font);
+        }
+    });
 }
 
 /// Renders a sleek anti-aliased pill toggle switch (`32x18` track + smooth sliding circular knob + label).
@@ -985,69 +1075,72 @@ pub fn draw_toggle_switch(
     let t = knob_t.clamp(0.0, 1.0);
     let checked = t >= 0.5;
     let focused = (dis.item_state & ODS_FOCUS) != 0;
-    fill_solid_rect(dis.hdc, dis.rc_item, parent_bg_rgb);
 
-    let cy = (dis.rc_item.top + dis.rc_item.bottom) / 2;
-    let track = RECT {
-        left: dis.rc_item.left + 1,
-        top: cy - 9,
-        right: dis.rc_item.left + 33,
-        bottom: cy + 9,
-    };
-    let track_fill = if checked {
-        if hovered {
-            pal.accent_hover_rgb
+    with_double_buffer(dis.hdc, dis.rc_item, |hdc, rc| {
+        fill_solid_rect(hdc, rc, parent_bg_rgb);
+
+        let cy = (rc.top + rc.bottom) / 2;
+        let track = RECT {
+            left: rc.left + 1,
+            top: cy - 9,
+            right: rc.left + 33,
+            bottom: cy + 9,
+        };
+        let track_fill = if checked {
+            if hovered {
+                pal.accent_hover_rgb
+            } else {
+                pal.accent_rgb
+            }
+        } else if hovered {
+            pal.control_hover_rgb
         } else {
-            pal.accent_rgb
+            pal.control_bg_rgb
+        };
+        let track_border = if focused {
+            Some(pal.fg_rgb)
+        } else if checked {
+            None
+        } else {
+            Some(pal.control_border_rgb)
+        };
+        draw_rounded_box(hdc, track, 9.0, track_fill, track_border);
+
+        let left_cx = track.left as f32 + 9.0;
+        let right_cx = track.right as f32 - 9.0;
+        let knob_cx = left_cx + (right_cx - left_cx) * t;
+        let knob_rgb = if checked {
+            pal.accent_fg_rgb
+        } else {
+            pal.fg_rgb
+        };
+        draw_filled_circle(hdc, knob_cx, cy as f32, 6.0, knob_rgb);
+
+        let mut buf = [0u16; 96];
+        // SAFETY: Reads toggle label text into a stack UTF-16 buffer.
+        let len = unsafe { GetWindowTextW(dis.hwnd_item, &mut buf) } as usize;
+        let clamped = len.min(buf.len());
+        let mut text_rect = RECT {
+            left: track.right + 8,
+            top: rc.top,
+            right: rc.right,
+            bottom: rc.bottom,
+        };
+
+        // SAFETY: Draws toggle label beside the pill track and restores font.
+        unsafe {
+            let old_font = SelectObject(hdc, HGDIOBJ(font.0));
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, COLORREF(pal.fg_rgb));
+            let _ = DrawTextW(
+                hdc,
+                &mut buf[..clamped],
+                &mut text_rect,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            let _ = SelectObject(hdc, old_font);
         }
-    } else if hovered {
-        pal.control_hover_rgb
-    } else {
-        pal.control_bg_rgb
-    };
-    let track_border = if focused {
-        Some(pal.fg_rgb)
-    } else if checked {
-        None
-    } else {
-        Some(pal.control_border_rgb)
-    };
-    draw_rounded_box(dis.hdc, track, 9.0, track_fill, track_border);
-
-    let left_cx = track.left as f32 + 9.0;
-    let right_cx = track.right as f32 - 9.0;
-    let knob_cx = left_cx + (right_cx - left_cx) * t;
-    let knob_rgb = if checked {
-        pal.accent_fg_rgb
-    } else {
-        pal.fg_rgb
-    };
-    draw_filled_circle(dis.hdc, knob_cx, cy as f32, 6.0, knob_rgb);
-
-    let mut buf = [0u16; 96];
-    // SAFETY: Reads toggle label text into a stack UTF-16 buffer.
-    let len = unsafe { GetWindowTextW(dis.hwnd_item, &mut buf) } as usize;
-    let clamped = len.min(buf.len());
-    let mut text_rect = RECT {
-        left: track.right + 8,
-        top: dis.rc_item.top,
-        right: dis.rc_item.right,
-        bottom: dis.rc_item.bottom,
-    };
-
-    // SAFETY: Draws toggle label beside the pill track and restores font.
-    unsafe {
-        let old_font = SelectObject(dis.hdc, HGDIOBJ(font.0));
-        SetBkMode(dis.hdc, TRANSPARENT);
-        SetTextColor(dis.hdc, COLORREF(pal.fg_rgb));
-        let _ = DrawTextW(
-            dis.hdc,
-            &mut buf[..clamped],
-            &mut text_rect,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-        );
-        let _ = SelectObject(dis.hdc, old_font);
-    }
+    });
 }
 
 /// Renders a custom flat `5px`-radius dropdown trigger field with smooth anti-aliased chevron.
@@ -1063,64 +1156,64 @@ pub fn draw_dropdown_field(
     let focused = (dis.item_state & ODS_FOCUS) != 0;
     let pressed = (dis.item_state & ODS_SELECTED) != 0;
 
-    fill_solid_rect(dis.hdc, dis.rc_item, parent_bg_rgb);
+    with_double_buffer(dis.hdc, dis.rc_item, |hdc, rc| {
+        fill_solid_rect(hdc, rc, parent_bg_rgb);
 
-    let fill_rgb = if open || pressed {
-        pal.control_pressed_rgb
-    } else if hovered {
-        pal.control_hover_rgb
-    } else {
-        pal.control_bg_rgb
-    };
-    let border_rgb = if open || focused {
-        Some(pal.accent_rgb)
-    } else {
-        Some(pal.control_border_rgb)
-    };
-    draw_rounded_box(dis.hdc, dis.rc_item, 5.0, fill_rgb, border_rgb);
+        let fill_rgb = if open || pressed {
+            pal.control_pressed_rgb
+        } else if hovered {
+            pal.control_hover_rgb
+        } else {
+            pal.control_bg_rgb
+        };
+        let border_rgb = if open || focused {
+            Some(pal.accent_rgb)
+        } else {
+            Some(pal.control_border_rgb)
+        };
+        draw_rounded_box(hdc, rc, 5.0, fill_rgb, border_rgb);
 
-    let mut text_w = utf16_vec(selected_text);
-    let mut text_rect = RECT {
-        left: dis.rc_item.left + 9,
-        top: dis.rc_item.top,
-        right: dis.rc_item.right - 22,
-        bottom: dis.rc_item.bottom,
-    };
+        let mut text_w = utf16_vec(selected_text);
+        let mut text_rect = RECT {
+            left: rc.left + 9,
+            top: rc.top,
+            right: rc.right - 22,
+            bottom: rc.bottom,
+        };
 
-    // SAFETY: Draws selected dropdown label with transparent background and restores font.
-    unsafe {
-        let old_font = SelectObject(dis.hdc, HGDIOBJ(font.0));
-        SetBkMode(dis.hdc, TRANSPARENT);
-        SetTextColor(dis.hdc, COLORREF(pal.fg_rgb));
-        let _ = DrawTextW(
-            dis.hdc,
-            &mut text_w,
-            &mut text_rect,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-        );
-        let _ = SelectObject(dis.hdc, old_font);
-    }
+        // SAFETY: Draws selected dropdown label with transparent background and restores font.
+        unsafe {
+            let old_font = SelectObject(hdc, HGDIOBJ(font.0));
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, COLORREF(pal.fg_rgb));
+            let _ = DrawTextW(
+                hdc,
+                &mut text_w,
+                &mut text_rect,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+            let _ = SelectObject(hdc, old_font);
+        }
 
-    let chev_cx = dis.rc_item.right as f32 - 12.0;
-    let chev_cy = (dis.rc_item.top + dis.rc_item.bottom) as f32 * 0.5;
-    let chev_rgb = if open {
-        pal.accent_rgb
-    } else {
-        pal.muted_fg_rgb
-    };
-    draw_chevron_down(dis.hdc, chev_cx, chev_cy, 3.4, chev_rgb);
+        let chev_cx = rc.right as f32 - 12.0;
+        let chev_cy = (rc.top + rc.bottom) as f32 * 0.5;
+        let chev_rgb = if open {
+            pal.accent_rgb
+        } else {
+            pal.muted_fg_rgb
+        };
+        draw_chevron_down(hdc, chev_cx, chev_cy, 3.4, chev_rgb);
+    });
 }
 
 /// Renders the flat workspace toolbar status indicator (`● Idle`, `● Running`, `● Paused`, `● Fault`)
-/// without any enclosing pill box.
+/// without any enclosing pill box, double-buffered for zero flicker.
 pub fn draw_status_indicator(
     dis: &DrawItemStruct,
     pal: &ThemePalette,
     phase: Option<Phase>,
     font: HFONT,
 ) {
-    fill_solid_rect(dis.hdc, dis.rc_item, pal.bg_rgb);
-
     let mut buf = [0u16; 160];
     // SAFETY: Reads status label text from the static control into a stack buffer.
     let len = unsafe { GetWindowTextW(dis.hwnd_item, &mut buf) } as usize;
@@ -1143,30 +1236,33 @@ pub fn draw_status_indicator(
         }
     };
 
-    let cy = (dis.rc_item.top + dis.rc_item.bottom) as f32 * 0.5;
-    draw_filled_circle(dis.hdc, dis.rc_item.left as f32 + 5.0, cy, 3.5, dot_rgb);
+    with_double_buffer(dis.hdc, dis.rc_item, |hdc, rc| {
+        fill_solid_rect(hdc, rc, pal.bg_rgb);
+        let cy = (rc.top + rc.bottom) as f32 * 0.5;
+        draw_filled_circle(hdc, rc.left as f32 + 5.0, cy, 3.5, dot_rgb);
 
-    let mut display_w = utf16_vec(&clean_label);
-    let mut text_rect = RECT {
-        left: dis.rc_item.left + 15,
-        top: dis.rc_item.top,
-        right: dis.rc_item.right,
-        bottom: dis.rc_item.bottom,
-    };
+        let mut display_w = utf16_vec(&clean_label);
+        let mut text_rect = RECT {
+            left: rc.left + 15,
+            top: rc.top,
+            right: rc.right,
+            bottom: rc.bottom,
+        };
 
-    // SAFETY: Draws flat status text beside the dot and restores font.
-    unsafe {
-        let old_font = SelectObject(dis.hdc, HGDIOBJ(font.0));
-        SetBkMode(dis.hdc, TRANSPARENT);
-        SetTextColor(dis.hdc, COLORREF(text_rgb));
-        let _ = DrawTextW(
-            dis.hdc,
-            &mut display_w,
-            &mut text_rect,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-        );
-        let _ = SelectObject(dis.hdc, old_font);
-    }
+        // SAFETY: Draws flat status text beside the dot and restores font.
+        unsafe {
+            let old_font = SelectObject(hdc, HGDIOBJ(font.0));
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, COLORREF(text_rgb));
+            let _ = DrawTextW(
+                hdc,
+                &mut display_w,
+                &mut text_rect,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+            let _ = SelectObject(hdc, old_font);
+        }
+    });
 }
 
 // =============================================================================

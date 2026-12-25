@@ -40,17 +40,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MB_OK, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, MessageBoxW, NCCALCSIZE_PARAMS,
     PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage,
     RegisterClassExW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER, SendMessageW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
-    TPM_LEFTALIGN, TPM_TOPALIGN, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_DRAWITEM, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_NCCALCSIZE, WM_NCHITTEST,
-    WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_SYSKEYDOWN,
-    WM_TIMER, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD,
-    WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED,
-    WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL, WTS_SESSION_LOCK,
-    WTS_SESSION_UNLOCK,
+    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_TOPALIGN,
+    TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DRAWITEM, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SETREDRAW, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER,
+    WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+    WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL,
+    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::PCWSTR;
 
@@ -87,8 +87,8 @@ use super::draw::{
     GdiPlusGuard, ODT_BUTTON, ODT_STATIC, PANE_HDR_H, SIDEBAR_W, SS_OWNERDRAW, TITLEBAR_H,
     TITLEBAR_RIGHT_CLUSTER_W, TooltipPopup, WM_TOOLTIP_HOVER, WM_TOOLTIP_LEAVE, WorkspaceMetrics,
     apply_dwm_dark_mode, draw_dropdown_field, draw_owner_button, draw_status_indicator,
-    draw_theme_icon_button, draw_toggle_switch, install_button_hover, is_button_hovered,
-    paint_workspace_chrome,
+    draw_theme_icon_button, draw_toggle_switch, install_button_hover, install_no_erase,
+    is_button_hovered, paint_workspace_chrome,
 };
 use super::dropdown::{DropdownRegistry, WM_DROPDOWN_CLOSED, WM_DROPDOWN_PICK};
 use super::instance::{InstanceError, SingleInstanceGuard};
@@ -1108,7 +1108,7 @@ fn create_child(
             ex_style,
             PCWSTR(cls.as_ptr()),
             PCWSTR(txt.as_ptr()),
-            WS_CHILD | WS_VISIBLE | style,
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | style,
             x,
             y,
             w,
@@ -2880,6 +2880,10 @@ fn open_picker_overlay(owner: HWND) {
 }
 
 fn apply_theme(st: &mut AppWindowState, hwnd: HWND) {
+    // SAFETY: Freezes intermediate window painting while brushes, DWM chrome, and child
+    // themes are swapped so DWM never captures a half-updated frame.
+    let _ = unsafe { SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(0)), Some(LPARAM(0))) };
+
     let palette = st.theme.palette();
     for brush in [
         &mut st.sidebar_brush,
@@ -2919,16 +2923,17 @@ fn apply_theme(st: &mut AppWindowState, hwnd: HWND) {
         st.font_small,
     );
     set_log_theme(st.log_hwnd, palette, st.font_mono);
-    // SAFETY: Atomically invalidates, erases, and repaints the main window AND every child
-    // control (`RDW_ALLCHILDREN`) so `WS_CLIPCHILDREN` never leaves stale dark/light surfaces.
-    let _ = unsafe {
-        RedrawWindow(
+
+    // SAFETY: Re-enables painting and issues one atomic full repaint across all children.
+    unsafe {
+        let _ = SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(1)), Some(LPARAM(0)));
+        let _ = RedrawWindow(
             Some(hwnd),
             None,
             None,
             RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
-        )
-    };
+        );
+    }
 }
 
 fn button_style_for_id(id: usize, pal: &super::model::ThemePalette) -> (ButtonVariant, u32) {
@@ -3002,7 +3007,7 @@ fn defer_move(hdwp: &mut HDWP, child: HWND, x: i32, y: i32, w: i32, h: i32) {
             y,
             w,
             h,
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS,
+            SWP_NOZORDER | SWP_NOACTIVATE,
         )
     } {
         *hdwp = next;
@@ -3025,6 +3030,9 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
         st.sidebar_cur_w,
         st.log_visible,
     );
+
+    // SAFETY: Freezes intermediate child repaints during the `DeferWindowPos` batch.
+    let _ = unsafe { SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(0)), Some(LPARAM(0))) };
 
     let show_sb_children = m.sidebar_w >= SIDEBAR_W - 24;
     let sb_show = if show_sb_children {
@@ -3052,6 +3060,8 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
 
     // SAFETY: Begins atomic multi-child reposition batch (committed by `EndDeferWindowPos`).
     let Ok(mut hdwp) = (unsafe { BeginDeferWindowPos(96) }) else {
+        // SAFETY: Always re-enables redraw before early return.
+        let _ = unsafe { SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(1)), Some(LPARAM(0))) };
         return;
     };
 
@@ -3424,28 +3434,26 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
         16,
     );
 
-    // SAFETY: Atomically commits all repositioned child windows in one compositor frame.
-    let _ = unsafe { EndDeferWindowPos(hdwp) };
-    // SAFETY: Toggles log visibility cleanly after committing positions.
-    let _ = unsafe {
-        ShowWindow(
+    // SAFETY: Atomically commits all repositioned child windows, unfreezes redraw,
+    // and issues one clean repaint without `RDW_ERASE` (eliminates 1ms erase flash).
+    unsafe {
+        let _ = EndDeferWindowPos(hdwp);
+        let _ = ShowWindow(
             st.log_hwnd,
             if st.log_visible {
                 SW_SHOWNOACTIVATE
             } else {
                 SW_HIDE
             },
-        )
-    };
-    // SAFETY: Atomically repaints main window and ALL moved children so zero stale rectangles remain.
-    let _ = unsafe {
-        RedrawWindow(
+        );
+        let _ = SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(1)), Some(LPARAM(0)));
+        let _ = RedrawWindow(
             Some(hwnd),
             None,
             None,
-            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
-        )
-    };
+            RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        );
+    }
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -4780,6 +4788,7 @@ pub fn run_app() -> Result<(), String> {
         hinstance,
         f_reg,
     );
+    install_no_erase(status_hwnd);
     let mode_btn = make_dropdown(
         ID_MODE_COMBO,
         SAMPLE_MODES.iter().map(|s| (*s).to_string()).collect(),
