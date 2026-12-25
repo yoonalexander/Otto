@@ -26,6 +26,12 @@ pub trait InputSink {
     fn dispatch(&mut self, events: &[InputEvent]) -> Result<(), DispatchError>;
 }
 
+/// A destination for Unicode text typing (never logs or retains the typed text).
+pub trait TextSink {
+    /// Types `text` as Unicode key events without using the clipboard or retrying internally.
+    fn type_text(&mut self, text: &str) -> Result<(), DispatchError>;
+}
+
 /// Why a batch was not fully accepted, preserving how many leading events were.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DispatchError {

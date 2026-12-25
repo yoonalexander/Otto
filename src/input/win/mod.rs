@@ -9,10 +9,13 @@ pub mod mouse_math;
 pub mod translate;
 
 use windows::Win32::Foundation::GetLastError;
-use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, SendInput};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput,
+    VIRTUAL_KEY,
+};
 
 use crate::input::event::InputEvent;
-use crate::input::sink::{DispatchError, InputSink};
+use crate::input::sink::{DispatchError, InputSink, TextSink};
 
 use self::translate::build_input_event;
 
@@ -74,6 +77,69 @@ impl WinKeyboardSink {
 impl InputSink for WinKeyboardSink {
     fn dispatch(&mut self, events: &[InputEvent]) -> Result<(), DispatchError> {
         dispatch_with(events, &mut OsSendInput)
+    }
+}
+
+/// Encodes `text` into Win32 `KEYEVENTF_UNICODE` key-down / key-up `INPUT` pairs using
+/// UTF-16 code units (supporting ASCII, accented characters, and emoji surrogate pairs).
+pub fn build_unicode_inputs(text: &str) -> Vec<INPUT> {
+    let mut inputs = Vec::with_capacity(text.len().saturating_mul(2));
+    for unit in text.encode_utf16() {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(0),
+                    wScan: unit,
+                    dwFlags: KEYEVENTF_UNICODE,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        });
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(0),
+                    wScan: unit,
+                    dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        });
+    }
+    inputs
+}
+
+impl TextSink for WinKeyboardSink {
+    fn type_text(&mut self, text: &str) -> Result<(), DispatchError> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        let inputs = build_unicode_inputs(text);
+        let outcome = OsSendInput.send(&inputs);
+        let total = inputs.len();
+        if outcome.sent == total {
+            Ok(())
+        } else if outcome.sent == 0 {
+            let detail = match outcome.last_error {
+                Some(code) => {
+                    format!("SendInput accepted 0 of {total} unicode event(s) (Win32 error {code})")
+                }
+                None => format!("SendInput accepted 0 of {total} unicode event(s)"),
+            };
+            Err(DispatchError::Failed { detail })
+        } else {
+            Err(DispatchError::Partial {
+                accepted: outcome.sent,
+                detail: format!(
+                    "SendInput accepted {} of {total} unicode event(s)",
+                    outcome.sent
+                ),
+            })
+        }
     }
 }
 
@@ -237,5 +303,32 @@ mod tests {
         // from the `INPUT_0` union is valid.
         let ki = unsafe { up.Anonymous.ki };
         assert_eq!(ki.dwFlags, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
+    }
+
+    #[test]
+    fn build_unicode_inputs_encodes_ascii_and_emoji_surrogate_pairs() {
+        let text = "hi 🎉";
+        let units: Vec<u16> = text.encode_utf16().collect();
+        // 'h', 'i', ' ', plus 2 UTF-16 surrogates for 🎉 = 5 code units => 10 INPUT events.
+        assert_eq!(units.len(), 5);
+        let inputs = build_unicode_inputs(text);
+        assert_eq!(inputs.len(), 10);
+
+        for (i, &unit) in units.iter().enumerate() {
+            let down = inputs[i * 2];
+            let up = inputs[i * 2 + 1];
+            assert_eq!(down.r#type, INPUT_KEYBOARD);
+            assert_eq!(up.r#type, INPUT_KEYBOARD);
+            // SAFETY: `r#type` was verified to be `INPUT_KEYBOARD` above.
+            let kd = unsafe { down.Anonymous.ki };
+            // SAFETY: `r#type` was verified to be `INPUT_KEYBOARD` above.
+            let ku = unsafe { up.Anonymous.ki };
+            assert_eq!(kd.wVk, VIRTUAL_KEY(0));
+            assert_eq!(kd.wScan, unit);
+            assert_eq!(kd.dwFlags, KEYEVENTF_UNICODE);
+            assert_eq!(ku.wVk, VIRTUAL_KEY(0));
+            assert_eq!(ku.wScan, unit);
+            assert_eq!(ku.dwFlags, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP);
+        }
     }
 }

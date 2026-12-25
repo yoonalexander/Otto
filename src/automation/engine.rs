@@ -19,7 +19,7 @@ use std::time::Duration;
 use crate::input::held::HeldInputs;
 use crate::input::keyboard::KeyboardAction;
 use crate::input::mouse::{HeldMouseButtons, MouseAction, MouseEvent, MousePosition, MouseSink};
-use crate::input::sink::{DispatchError, InputSink};
+use crate::input::sink::{DispatchError, InputSink, TextSink};
 use crate::scheduler::clock::Clock;
 use crate::scheduler::interval::{IntervalScheduler, IntervalSpec, ScheduleError};
 use crate::scheduler::schedule::{LocalDateTime, SchedulePlan, ScheduleRecurrence, evaluate_tick};
@@ -32,8 +32,8 @@ pub const DEFAULT_CLICK_SPACING: Duration = Duration::from_millis(50);
 /// Maximum allowed click count for a single multi-click action.
 pub const MAX_CLICKS: u32 = 10;
 
-/// Either a keyboard, mouse click, mouse move, or mouse scroll action executed by the engine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Either a keyboard, mouse click, mouse move, mouse scroll, or Unicode text typing action.
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum ActionTarget {
     Keyboard(KeyboardAction),
     Mouse(MouseAction),
@@ -49,6 +49,44 @@ pub enum ActionTarget {
         vertical: bool,
         delta: i32,
     },
+    TypeText {
+        text: String,
+    },
+}
+
+impl fmt::Debug for ActionTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ActionTarget::Keyboard(a) => f.debug_tuple("Keyboard").field(a).finish(),
+            ActionTarget::Mouse(a) => f.debug_tuple("Mouse").field(a).finish(),
+            ActionTarget::MouseMulti {
+                action,
+                clicks,
+                click_spacing,
+            } => f
+                .debug_struct("MouseMulti")
+                .field("action", action)
+                .field("clicks", clicks)
+                .field("click_spacing", click_spacing)
+                .finish(),
+            ActionTarget::MouseMove { position } => f
+                .debug_struct("MouseMove")
+                .field("position", position)
+                .finish(),
+            ActionTarget::MouseScroll { vertical, delta } => f
+                .debug_struct("MouseScroll")
+                .field("vertical", vertical)
+                .field("delta", delta)
+                .finish(),
+            ActionTarget::TypeText { text } => f
+                .debug_struct("TypeText")
+                .field(
+                    "text",
+                    &format!("<redacted {} chars>", text.chars().count()),
+                )
+                .finish(),
+        }
+    }
 }
 
 impl ActionTarget {
@@ -56,7 +94,9 @@ impl ActionTarget {
         match self {
             ActionTarget::Keyboard(a) => a.hold(),
             ActionTarget::Mouse(a) | ActionTarget::MouseMulti { action: a, .. } => a.hold(),
-            ActionTarget::MouseMove { .. } | ActionTarget::MouseScroll { .. } => Duration::ZERO,
+            ActionTarget::MouseMove { .. }
+            | ActionTarget::MouseScroll { .. }
+            | ActionTarget::TypeText { .. } => Duration::ZERO,
         }
     }
 }
@@ -151,8 +191,8 @@ pub fn validate_triggers(triggers: &[ActionTrigger]) -> Result<(), String> {
     Ok(())
 }
 
-/// A validated keyboard or mouse action paired with its repeating interval and trigger.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// A validated keyboard, mouse, or text action paired with its repeating interval and trigger.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct IntervalAction {
     pub target: ActionTarget,
     pub interval: Duration,
@@ -211,9 +251,18 @@ impl MouseSink for NoopMouseSink {
     }
 }
 
+struct NoopTextSink;
+
+impl TextSink for NoopTextSink {
+    fn type_text(&mut self, _text: &str) -> Result<(), DispatchError> {
+        Ok(())
+    }
+}
+
 struct EngineResources<'a> {
     kb_sink: &'a mut dyn InputSink,
     mouse_sink: &'a mut dyn MouseSink,
+    text_sink: &'a mut dyn TextSink,
     held_kb: &'a mut HeldInputs,
     held_mouse: &'a mut HeldMouseButtons,
 }
@@ -427,10 +476,21 @@ impl EngineHandle {
         Self::spawn_with_mouse(sink, Box::new(NoopMouseSink), clock)
     }
 
-    /// Spawns the engine thread, transferring exclusive ownership of both sinks and `clock`.
+    /// Spawns the engine thread, transferring exclusive ownership of keyboard and mouse sinks
+    /// plus an in-memory no-op text sink.
     pub fn spawn_with_mouse(
         kb_sink: Box<dyn InputSink + Send>,
         mouse_sink: Box<dyn MouseSink + Send>,
+        clock: Box<dyn Clock + Send>,
+    ) -> Self {
+        Self::spawn_with_sinks(kb_sink, mouse_sink, Box::new(NoopTextSink), clock)
+    }
+
+    /// Spawns the engine thread with keyboard, mouse, and Unicode text sinks.
+    pub fn spawn_with_sinks(
+        kb_sink: Box<dyn InputSink + Send>,
+        mouse_sink: Box<dyn MouseSink + Send>,
+        text_sink: Box<dyn TextSink + Send>,
         clock: Box<dyn Clock + Send>,
     ) -> Self {
         let control = Arc::new(Control::new());
@@ -444,6 +504,7 @@ impl EngineHandle {
                 thread_control,
                 kb_sink,
                 mouse_sink,
+                text_sink,
                 clock,
                 cmd_rx,
                 event_tx,
@@ -552,10 +613,12 @@ fn transition_phase(control: &Control, to: Phase) {
     control.set_phase(to);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_engine_thread(
     control: Arc<Control>,
     mut kb_sink: Box<dyn InputSink + Send>,
     mut mouse_sink: Box<dyn MouseSink + Send>,
+    mut text_sink: Box<dyn TextSink + Send>,
     clock: Box<dyn Clock + Send>,
     cmd_rx: Receiver<EngineCommand>,
     event_tx: Sender<EngineEvent>,
@@ -568,6 +631,7 @@ fn run_engine_thread(
         let mut res = EngineResources {
             kb_sink: &mut *kb_sink,
             mouse_sink: &mut *mouse_sink,
+            text_sink: &mut *text_sink,
             held_kb: &mut held_kb,
             held_mouse: &mut held_mouse,
         };
@@ -593,6 +657,7 @@ fn run_engine_thread(
             let mut res = EngineResources {
                 kb_sink: &mut *kb_sink,
                 mouse_sink: &mut *mouse_sink,
+                text_sink: &mut *text_sink,
                 held_kb: &mut held_kb,
                 held_mouse: &mut held_mouse,
             };
@@ -971,7 +1036,7 @@ fn execute_chain(
         event_tx,
         run_gen,
         action_index,
-        item.target,
+        item.target.clone(),
         item.target.hold(),
     ) {
         ChainOutcome::Continue => {}
@@ -1211,6 +1276,9 @@ fn dispatch_single_target(
                 .dispatch(res.mouse_sink, &[ev])
                 .map_err(|e| e.to_string())
         }
+        ActionTarget::TypeText { ref text } => {
+            res.text_sink.type_text(text).map_err(|e| e.to_string())
+        }
         ActionTarget::MouseMulti { .. } => unreachable!("handled above"),
     });
 
@@ -1290,7 +1358,8 @@ fn dispatch_single_target(
             .map_err(|e| e.to_string()),
         ActionTarget::MouseScroll { .. }
         | ActionTarget::MouseMove { .. }
-        | ActionTarget::MouseMulti { .. } => Ok(()),
+        | ActionTarget::MouseMulti { .. }
+        | ActionTarget::TypeText { .. } => Ok(()),
     };
     if let Err(detail) = release_res {
         let _ = event_tx.send(EngineEvent::DispatchFailed {
@@ -1349,7 +1418,7 @@ fn run_sequence_generation(
             }
         }
 
-        let Some(&target) = actions.get(step.action_index) else {
+        let Some(target) = actions.get(step.action_index).cloned() else {
             let _ = event_tx.send(EngineEvent::DispatchFailed {
                 run_gen,
                 action_index: step.action_index,
@@ -1444,7 +1513,8 @@ fn run_scheduled_generation(
         last_check = Some(now);
 
         if eval.due_now {
-            for (action_index, &target) in actions.iter().enumerate() {
+            for (action_index, target) in actions.iter().cloned().enumerate() {
+                let hold = target.hold();
                 match dispatch_single_target(
                     control,
                     res,
@@ -1454,7 +1524,7 @@ fn run_scheduled_generation(
                     run_gen,
                     action_index,
                     target,
-                    target.hold(),
+                    hold,
                 ) {
                     ChainOutcome::Continue | ChainOutcome::BreakBatch => {}
                     ChainOutcome::Ended => return None,
@@ -2533,6 +2603,55 @@ mod tests {
                 MouseEvent::MoveTo { x: 300, y: 400 },
             ]
         );
+        assert_eq!(
+            engine.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+    }
+
+    #[test]
+    fn type_text_dispatches_to_text_sink_and_debug_redacts_text() {
+        let secret = "super-secret-password";
+        let target = ActionTarget::TypeText {
+            text: secret.to_string(),
+        };
+        let dbg = format!("{target:?}");
+        assert!(!dbg.contains(secret));
+        assert!(dbg.contains("<redacted 21 chars>"));
+
+        let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        struct LogTextSink(Arc<Mutex<Vec<String>>>);
+        impl TextSink for LogTextSink {
+            fn type_text(&mut self, text: &str) -> Result<(), DispatchError> {
+                self.0.lock().unwrap().push(text.to_string());
+                Ok(())
+            }
+        }
+
+        let engine = EngineHandle::spawn_with_sinks(
+            Box::new(MockInput::new()),
+            Box::new(NoopMouseSink),
+            Box::new(LogTextSink(Arc::clone(&captured))),
+            Box::new(MonotonicClock::new()),
+        );
+        let plan = SequencePlan::new(
+            vec![crate::scheduler::sequence::SequenceStep {
+                action_index: 0,
+                delay_before: Duration::ZERO,
+                hold: Duration::ZERO,
+            }],
+            crate::scheduler::sequence::SequenceRepeat::Once,
+        )
+        .unwrap();
+        let _ = engine
+            .start_run(RunPlan::Sequence {
+                actions: vec![target],
+                plan,
+            })
+            .unwrap();
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+
+        assert_eq!(captured.lock().unwrap().as_slice(), &[secret]);
         assert_eq!(
             engine.shutdown(Duration::from_secs(1)),
             ShutdownResult::Clean

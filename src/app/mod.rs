@@ -24,7 +24,7 @@ use crate::hotkeys::conflict::{
 use crate::input::key::{Key, KeyChord, Modifier};
 use crate::input::keyboard::KeyboardAction;
 use crate::input::mouse::{MouseAction, MouseButton, MouseEvent, MousePosition, MouseSink};
-use crate::input::sink::{DispatchError, InputSink};
+use crate::input::sink::{DispatchError, InputSink, TextSink};
 use crate::logging::{ActivityLog, LogEntry};
 use crate::profiles::{
     LoadOutcome, ProfileError, ProfileId, ProfileStore, StorageError, StorageLocation,
@@ -84,8 +84,11 @@ pub struct AppSnapshot {
     pub log: Vec<LogEntry>,
 }
 
+/// Maximum allowed length (in Unicode scalar values) for a single `TypeText` action.
+pub const MAX_TYPE_TEXT_CHARS: usize = 1000;
+
 /// Kind of user-editable automation action.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EditableActionKind {
     Keyboard {
         chord: KeyChord,
@@ -104,10 +107,15 @@ pub enum EditableActionKind {
         vertical: bool,
         delta: i32,
     },
+    TypeText {
+        text: String,
+    },
 }
 
 impl EditableActionKind {
     /// Human-readable short summary of the action target for logs.
+    ///
+    /// For `TypeText`, only the character count is ever returned — never the text itself.
     pub fn summary(&self) -> String {
         match self {
             EditableActionKind::Keyboard { chord } => chord.to_string(),
@@ -133,12 +141,15 @@ impl EditableActionKind {
                 };
                 format!("Scroll {dir} ({delta})")
             }
+            EditableActionKind::TypeText { text } => {
+                format!("Type text ({} chars)", text.chars().count())
+            }
         }
     }
 }
 
 /// User-editable action entry owned by [`AppController`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EditableAction {
     pub enabled: bool,
     pub kind: EditableActionKind,
@@ -223,6 +234,17 @@ impl EditableAction {
         }
     }
 
+    /// Convenience constructor for a privacy-safe Unicode text typing action entry.
+    pub fn type_text(enabled: bool, text: impl Into<String>, interval: Duration) -> Self {
+        Self {
+            enabled,
+            kind: EditableActionKind::TypeText { text: text.into() },
+            interval,
+            hold: Duration::ZERO,
+            trigger: ActionTrigger::Interval,
+        }
+    }
+
     /// Convenience constructor for a mouse scroll action entry.
     pub const fn scroll(enabled: bool, vertical: bool, delta: i32, interval: Duration) -> Self {
         Self {
@@ -250,9 +272,9 @@ impl EditableAction {
         if matches!(self.trigger, ActionTrigger::Interval) && self.interval.is_zero() {
             return Err("Interval must be greater than zero seconds.".to_string());
         }
-        let target = match self.kind {
+        let target = match &self.kind {
             EditableActionKind::Keyboard { chord } => {
-                let kb = KeyboardAction::with_hold(chord, self.hold).map_err(|e| e.to_string())?;
+                let kb = KeyboardAction::with_hold(*chord, self.hold).map_err(|e| e.to_string())?;
                 ActionTarget::Keyboard(kb)
             }
             EditableActionKind::Mouse {
@@ -262,27 +284,44 @@ impl EditableAction {
                 clicks,
                 click_spacing,
             } => {
-                if !(1..=MAX_CLICKS).contains(&clicks) {
+                if !(1..=MAX_CLICKS).contains(clicks) {
                     return Err(format!("Clicks must be between 1 and {MAX_CLICKS}."));
                 }
-                let m = MouseAction::with_hold(button, position, self.hold, restore_cursor)
+                let m = MouseAction::with_hold(*button, *position, self.hold, *restore_cursor)
                     .map_err(|e| e.to_string())?;
-                if clicks <= 1 {
+                if *clicks <= 1 {
                     ActionTarget::Mouse(m)
                 } else {
                     ActionTarget::MouseMulti {
                         action: m,
-                        clicks,
-                        click_spacing,
+                        clicks: *clicks,
+                        click_spacing: *click_spacing,
                     }
                 }
             }
-            EditableActionKind::MouseMove { position } => ActionTarget::MouseMove { position },
+            EditableActionKind::MouseMove { position } => ActionTarget::MouseMove {
+                position: *position,
+            },
             EditableActionKind::Scroll { vertical, delta } => {
-                if delta == 0 {
+                if *delta == 0 {
                     return Err("Scroll amount must be greater than 0.".to_string());
                 }
-                ActionTarget::MouseScroll { vertical, delta }
+                ActionTarget::MouseScroll {
+                    vertical: *vertical,
+                    delta: *delta,
+                }
+            }
+            EditableActionKind::TypeText { text } => {
+                let char_count = text.chars().count();
+                if char_count == 0 {
+                    return Err("Enter text to type.".to_string());
+                }
+                if char_count > MAX_TYPE_TEXT_CHARS {
+                    return Err(format!(
+                        "Text length ({char_count} chars) exceeds maximum of {MAX_TYPE_TEXT_CHARS} chars."
+                    ));
+                }
+                ActionTarget::TypeText { text: text.clone() }
             }
         };
         Ok(IntervalAction {
@@ -440,6 +479,28 @@ pub fn parse_execution_options(
         max_duration,
         immediate_first,
     })
+}
+
+/// Validates a `TypeText` action from UI fields without ever echoing the entered text
+/// in error messages.
+pub fn parse_type_text_action_fields(
+    text: &str,
+    interval: Duration,
+    trigger: ActionTrigger,
+) -> Result<EditableAction, String> {
+    if matches!(trigger, ActionTrigger::Interval) && interval.is_zero() {
+        return Err("Interval must be greater than 0 ms.".to_string());
+    }
+    let char_count = text.chars().count();
+    if char_count == 0 {
+        return Err("Enter text to type.".to_string());
+    }
+    if char_count > MAX_TYPE_TEXT_CHARS {
+        return Err(format!(
+            "Text length ({char_count} chars) exceeds maximum of {MAX_TYPE_TEXT_CHARS} chars."
+        ));
+    }
+    Ok(EditableAction::type_text(true, text, interval).with_trigger(trigger))
 }
 
 /// Parses a multi-click count (`1..=10`; empty = `1`).
@@ -844,6 +905,14 @@ impl MouseSink for NoopMouseSink {
     }
 }
 
+struct NoopTextSink;
+
+impl TextSink for NoopTextSink {
+    fn type_text(&mut self, _text: &str) -> Result<(), DispatchError> {
+        Ok(())
+    }
+}
+
 /// Owns the engine handle, editable action list, profile store, optional disk storage,
 /// hotkey bindings, and bounded activity log.
 pub struct AppController {
@@ -872,16 +941,28 @@ impl AppController {
         Self::new_with_sinks(sink, Box::new(NoopMouseSink), clock)
     }
 
-    /// Constructs an in-memory controller with both keyboard and mouse sinks.
+    /// Constructs an in-memory controller with both keyboard and mouse sinks (and a no-op text sink).
     pub fn new_with_sinks(
         kb_sink: Box<dyn InputSink + Send>,
         mouse_sink: Box<dyn MouseSink + Send>,
         clock: Box<dyn Clock + Send>,
     ) -> Self {
+        Self::new_with_all_sinks(kb_sink, mouse_sink, Box::new(NoopTextSink), clock)
+    }
+
+    /// Constructs a controller with keyboard, mouse, and Unicode text sinks.
+    pub fn new_with_all_sinks(
+        kb_sink: Box<dyn InputSink + Send>,
+        mouse_sink: Box<dyn MouseSink + Send>,
+        text_sink: Box<dyn TextSink + Send>,
+        clock: Box<dyn Clock + Send>,
+    ) -> Self {
         let mut log = ActivityLog::default();
         log.info("Otto initialized (idle).");
         Self {
-            engine: Some(EngineHandle::spawn_with_mouse(kb_sink, mouse_sink, clock)),
+            engine: Some(EngineHandle::spawn_with_sinks(
+                kb_sink, mouse_sink, text_sink, clock,
+            )),
             log,
             actions: default_actions(),
             profiles: ProfileStore::default_store(),
@@ -1182,7 +1263,7 @@ impl AppController {
         self.actions = plan
             .actions
             .iter()
-            .map(|item| match item.target {
+            .map(|item| match &item.target {
                 ActionTarget::Keyboard(kb) => {
                     EditableAction::keyboard(true, kb.chord(), item.interval, kb.hold())
                         .with_trigger(item.trigger)
@@ -1205,18 +1286,22 @@ impl AppController {
                     m.button(),
                     m.position(),
                     m.restore_cursor(),
-                    clicks,
-                    click_spacing,
+                    *clicks,
+                    *click_spacing,
                     item.interval,
                     m.hold(),
                 )
                 .with_trigger(item.trigger),
                 ActionTarget::MouseMove { position } => {
-                    EditableAction::mouse_move(true, position, item.interval)
+                    EditableAction::mouse_move(true, *position, item.interval)
                         .with_trigger(item.trigger)
                 }
                 ActionTarget::MouseScroll { vertical, delta } => {
-                    EditableAction::scroll(true, vertical, delta, item.interval)
+                    EditableAction::scroll(true, *vertical, *delta, item.interval)
+                        .with_trigger(item.trigger)
+                }
+                ActionTarget::TypeText { text } => {
+                    EditableAction::type_text(true, text.clone(), item.interval)
                         .with_trigger(item.trigger)
                 }
             })
@@ -1244,7 +1329,8 @@ impl AppController {
         let _ = action.to_interval_action().map_err(AppError::Validation)?;
         self.actions.push(action);
         let idx = self.actions.len() - 1;
-        self.log.info(format!("Added action {}.", action.summary()));
+        let summary = self.actions[idx].summary();
+        self.log.info(format!("Added action {summary}."));
         self.persist_if_enabled();
         Ok(idx)
     }
@@ -1332,16 +1418,14 @@ impl AppController {
             return Err(AppError::InvalidActionIndex { index });
         }
         let _ = action.to_interval_action().map_err(AppError::Validation)?;
+        let summary = action.summary();
         let prev_enabled = self.actions[index].enabled;
         self.actions[index] = EditableAction {
             enabled: prev_enabled,
             ..action
         };
-        self.log.info(format!(
-            "Updated action {} ({}).",
-            index + 1,
-            action.summary()
-        ));
+        self.log
+            .info(format!("Updated action {} ({summary}).", index + 1));
         self.persist_if_enabled();
         Ok(())
     }
@@ -1533,7 +1617,8 @@ impl AppController {
                         ActionTarget::Mouse(_)
                         | ActionTarget::MouseMulti { .. }
                         | ActionTarget::MouseMove { .. }
-                        | ActionTarget::MouseScroll { .. } => None,
+                        | ActionTarget::MouseScroll { .. }
+                        | ActionTarget::TypeText { .. } => None,
                     })
                     .collect();
                 (RunPlan::Interval(plan), kbs)
@@ -2763,6 +2848,25 @@ mod tests {
         );
         assert!(
             parse_scroll_action_fields(0, "99999", Duration::from_secs(1), ActionTrigger::Interval)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn type_text_summary_and_row_never_leak_text_content() {
+        let secret = "secret-password";
+        let action =
+            parse_type_text_action_fields(secret, Duration::from_secs(2), ActionTrigger::Interval)
+                .unwrap();
+        let summary = action.summary();
+        let row = action.format_row(0);
+        assert!(!summary.contains(secret));
+        assert!(summary.contains("15 chars"));
+        assert!(!row.contains(secret));
+        assert!(row.contains("15 chars"));
+
+        assert!(
+            parse_type_text_action_fields("", Duration::from_secs(1), ActionTrigger::Interval)
                 .is_err()
         );
     }

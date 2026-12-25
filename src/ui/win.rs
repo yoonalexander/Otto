@@ -49,7 +49,7 @@ use crate::app::{
     LocalDateTime, MousePosMode, RunMode, STANDALONE_MODIFIER_KEY_LABEL, SystemPowerEvent,
     WallClock, duration_to_hmsms, parse_action_fields_with_modifiers, parse_clicks_str,
     parse_execution_options, parse_interval_hmsms, parse_mouse_action_fields_with_mode,
-    parse_scroll_action_fields, parse_trigger_fields,
+    parse_scroll_action_fields, parse_trigger_fields, parse_type_text_action_fields,
 };
 use crate::automation::control::Phase;
 use crate::display::win::WinDisplayProvider;
@@ -130,6 +130,7 @@ const ID_CHK_IMMEDIATE_FIRST: usize = 1052;
 const ID_SCROLL_DIR_COMBO: usize = 1053;
 const ID_EDIT_SCROLL_AMOUNT: usize = 1054;
 const ID_EDIT_CLICKS: usize = 1055;
+const ID_EDIT_TYPE_TEXT: usize = 1056;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
@@ -179,6 +180,9 @@ struct AppWindowState {
     scroll_amount_label: HWND,
     scroll_amount_edit: HWND,
     scroll_hint_label: HWND,
+    text_label: HWND,
+    text_edit: HWND,
+    text_hint_label: HWND,
     when_combo: HWND,
     trigger_target_label: HWND,
     trigger_target_edit: HWND,
@@ -315,11 +319,13 @@ fn sync_editor_visibility(st: &AppWindowState) {
     let is_mouse = type_sel == 1;
     let is_scroll = type_sel == 2;
     let is_move = type_sel == 3;
+    let is_text = type_sel == 4;
     let is_pos_mode = is_mouse || is_move;
     let kb_show = if is_kb { SW_SHOW } else { SW_HIDE };
     let mouse_show = if is_mouse { SW_SHOW } else { SW_HIDE };
     let pos_show = if is_pos_mode { SW_SHOW } else { SW_HIDE };
     let scroll_show = if is_scroll { SW_SHOW } else { SW_HIDE };
+    let text_show = if is_text { SW_SHOW } else { SW_HIDE };
 
     for hwnd in [
         st.kb_key_label,
@@ -360,6 +366,10 @@ fn sync_editor_visibility(st: &AppWindowState) {
     ] {
         // SAFETY: Valid child control handle belonging to the main window.
         let _ = unsafe { ShowWindow(hwnd, scroll_show) };
+    }
+    for hwnd in [st.text_label, st.text_edit, st.text_hint_label] {
+        // SAFETY: Valid child control handle belonging to the main window.
+        let _ = unsafe { ShowWindow(hwnd, text_show) };
     }
 
     // SAFETY: `st.mouse_pos_combo` is a valid COMBOBOX (`0 = Current`, `1 = Fixed`, `2 = Relative`).
@@ -616,6 +626,13 @@ fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
             return Err("Interval must be greater than 0 ms.".to_string());
         }
         return Ok(EditableAction::mouse_move(true, position, interval).with_trigger(trigger));
+    }
+
+    if type_sel == 4 {
+        let text = get_edit_text(st.text_edit);
+        let mut action = parse_type_text_action_fields(&text, parsed_interval, trigger)?;
+        action.interval = interval;
+        return Ok(action);
     }
 
     if type_sel == 2 {
@@ -901,6 +918,20 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
                     let _ = unsafe { SetWindowTextW(st.mouse_dy_edit, PCWSTR(dys.as_ptr())) };
                 }
             }
+        }
+        EditableActionKind::TypeText { ref text } => {
+            // SAFETY: Selects `Type Text` (index 4) in `st.type_combo`.
+            let _ = unsafe {
+                SendMessageW(
+                    st.type_combo,
+                    CB_SETCURSEL,
+                    Some(WPARAM(4)),
+                    Some(LPARAM(0)),
+                )
+            };
+            let ws = wide(text);
+            // SAFETY: `st.text_edit` is a valid EDIT control.
+            let _ = unsafe { SetWindowTextW(st.text_edit, PCWSTR(ws.as_ptr())) };
         }
         EditableActionKind::Scroll { vertical, delta } => {
             // SAFETY: Selects `Scroll` (index 2) in `st.type_combo`.
@@ -2224,9 +2255,10 @@ pub fn run_app() -> Result<(), String> {
     }
     .map_err(|e| e.to_string())?;
 
-    let mut controller = AppController::new_with_sinks(
+    let mut controller = AppController::new_with_all_sinks(
         Box::new(WinKeyboardSink::new()),
         Box::new(WinMouseSink::new()),
+        Box::new(WinKeyboardSink::new()),
         Box::new(MonotonicClock),
     );
     controller.set_wall_clock(std::sync::Arc::new(WinWallClock));
@@ -2442,7 +2474,7 @@ pub fn run_app() -> Result<(), String> {
         hinstance,
         font,
     );
-    for label in ["Keyboard", "Mouse", "Scroll", "Mouse Move"] {
+    for label in ["Keyboard", "Mouse", "Scroll", "Mouse Move", "Type Text"] {
         let s = wide(label);
         // SAFETY: `type_combo` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
         let _ = unsafe {
@@ -3012,6 +3044,50 @@ pub fn run_app() -> Result<(), String> {
         274,
         280,
         120,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+
+    // Row 3b (Type Text group — overlapping same row, shown ONLY when Type == Type Text)
+    let text_label = create_child(
+        "STATIC",
+        "Text:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        16,
+        280,
+        34,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let text_edit = create_child(
+        "EDIT",
+        "",
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        52,
+        276,
+        360,
+        24,
+        hwnd,
+        ID_EDIT_TYPE_TEXT,
+        hinstance,
+        font,
+    );
+    let text_hint_label = create_child(
+        "STATIC",
+        "(never logged)",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        420,
+        280,
+        110,
         22,
         hwnd,
         0,
@@ -3621,6 +3697,9 @@ pub fn run_app() -> Result<(), String> {
         scroll_amount_label,
         scroll_amount_edit,
         scroll_hint_label,
+        text_label,
+        text_edit,
+        text_hint_label,
         when_combo,
         trigger_target_label,
         trigger_target_edit,

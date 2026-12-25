@@ -377,7 +377,7 @@ pub fn serialize_store(store: &ProfileStore) -> String {
             out.push_str("        {\n");
             out.push_str(&format!("          \"enabled\": {},\n", action.enabled));
 
-            match action.kind {
+            match &action.kind {
                 EditableActionKind::Keyboard { chord } => {
                     out.push_str("          \"type\": \"keyboard\",\n");
                     if let Some(standalone) = chord.standalone_modifier() {
@@ -451,10 +451,16 @@ pub fn serialize_store(store: &ProfileStore) -> String {
                     }
                 }
                 EditableActionKind::Scroll { vertical, delta } => {
-                    let axis = if vertical { "vertical" } else { "horizontal" };
+                    let axis = if *vertical { "vertical" } else { "horizontal" };
                     out.push_str("          \"type\": \"scroll\",\n");
                     out.push_str(&format!("          \"axis\": \"{axis}\",\n"));
                     out.push_str(&format!("          \"delta\": {delta},\n"));
+                }
+                EditableActionKind::TypeText { text } => {
+                    out.push_str("          \"type\": \"type_text\",\n");
+                    out.push_str("          \"text\": ");
+                    write_json_string(&mut out, text);
+                    out.push_str(",\n");
                 }
             }
 
@@ -697,6 +703,10 @@ pub fn parse_store(input: &str) -> Result<ProfileStore, StorageError> {
                     };
                     let delta = get_i32(a_obj, "delta")?;
                     EditableAction::scroll(enabled, vertical, delta, interval)
+                }
+                "type_text" => {
+                    let text = get_string(a_obj, "text")?;
+                    EditableAction::type_text(enabled, text, interval)
                 }
                 other => {
                     return Err(StorageError::Corrupt {
@@ -1432,6 +1442,7 @@ mod tests {
                         MousePosition::Fixed { x: 50, y: 60 },
                         Duration::from_secs(1),
                     ),
+                    EditableAction::type_text(true, "hello \"world\" 🎉", Duration::from_secs(2)),
                 ],
             )
             .unwrap();
