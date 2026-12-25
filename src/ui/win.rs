@@ -1,6 +1,6 @@
 //! Native Win32 main window (`windows` crate only).
 //!
-//! Uses `GWLP_USERDATA` (`SetWindowLongPtrW` / `GetWindowLongPtrW`) — zero `static mut`.
+//! Uses `GWLP_USERDATA` (`SetWindowLongPtrW` / `GetWindowLongPtrW`) â€” zero `static mut`.
 //! Strictly message-driven (`GetMessageW` / `TranslateMessage` / `DispatchMessageW`):
 //! zero `SetTimer` polling and zero continuous repaint. All `unsafe` Win32 calls live in
 //! this module with `// SAFETY:` comments.
@@ -13,9 +13,8 @@ use windows::Win32::Foundation::RECT;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
-    DEFAULT_GUI_FONT, DEFAULT_PITCH, DeleteObject, FF_DONTCARE, FillRect, GetStockObject, HBRUSH,
-    HDC, HFONT, HGDIOBJ, InvalidateRect, OUT_DEFAULT_PRECIS, ScreenToClient, SetBkColor,
-    SetTextColor,
+    DEFAULT_GUI_FONT, DEFAULT_PITCH, DeleteObject, FF_DONTCARE, GetStockObject, HBRUSH, HDC, HFONT,
+    HGDIOBJ, InvalidateRect, OUT_DEFAULT_PRECIS, SetBkColor, SetTextColor,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{
@@ -27,24 +26,24 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, CB_ADDSTRING, CB_GETCURSEL,
-    CB_RESETCONTENT, CB_SETCURSEL, CBN_SELCHANGE, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
+    AppendMenuW, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_OWNERDRAW, CB_ADDSTRING,
+    CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
     CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
-    ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GW_CHILD, GW_HWNDNEXT, GWLP_USERDATA, GetClientRect,
-    GetDlgItem, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HMENU,
-    IDC_ARROW, IDC_CROSS, IDI_APPLICATION, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT,
-    LB_SETCURSEL, LBN_SELCHANGE, LWA_ALPHA, LoadCursorW, LoadIconW, MB_ICONINFORMATION, MB_OK,
-    MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, MoveWindow, PBT_APMRESUMEAUTOMATIC,
-    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes,
-    SetWindowLongPtrW, SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_TOPALIGN, TrackPopupMenu,
-    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_POWERBROADCAST,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_SYSKEYDOWN, WM_WTSSESSION_CHANGE,
-    WM_XBUTTONDOWN, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_LAYERED, WS_EX_TOPMOST,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
-    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, GetClientRect, GetDlgItem,
+    GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HMENU, IDC_ARROW, IDC_CROSS,
+    IDI_APPLICATION, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE,
+    LBS_NOTIFY, LBS_OWNERDRAWFIXED, LWA_ALPHA, LoadCursorW, LoadIconW, MB_ICONINFORMATION, MB_OK,
+    MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
+    PBT_APMSUSPEND, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW,
+    SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
+    SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_TOPALIGN, TrackPopupMenu, TranslateMessage,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_DRAWITEM,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MEASUREITEM, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SIZE,
+    WM_SYSKEYDOWN, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WNDCLASSEXW, WS_BORDER, WS_CAPTION,
+    WS_CHILD, WS_EX_LAYERED, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU,
+    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::PCWSTR;
 
@@ -76,6 +75,14 @@ use crate::tray::{
 };
 
 use super::capture::{CaptureResult, evaluate_capture_key};
+use super::draw::{
+    ACTION_ROW_HEIGHT, ACTIONS_CARD_RECT, ButtonVariant, CANVAS_LEFT, CANVAS_WIDTH, DrawItemStruct,
+    EDITOR_CARD_RECT, GUARDS_CARD_RECT, LB_SETITEMHEIGHT, LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT,
+    LOG_CARD_RECT, MeasureItemStruct, ODT_BUTTON, ODT_LISTBOX, ODT_STATIC, PIXEL_SWATCH_RECT,
+    PROFILE_ROW_HEIGHT, SS_OWNERDRAW, apply_dwm_dark_mode, draw_action_row, draw_owner_button,
+    draw_profile_row, draw_status_pill, install_button_hover, is_button_hovered,
+    paint_workspace_chrome,
+};
 use super::instance::{InstanceError, SingleInstanceGuard};
 use super::model::{
     SAMPLE_MODES, ThemeMode, format_pixel_condition_badge, format_target_app_badge,
@@ -186,13 +193,10 @@ const ID_PX_CLEAR: usize = 1094;
 const ID_PX_CANCEL: usize = 1095;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
-const LBS_NOTIFY: u32 = 0x0001;
 const BST_CHECKED: usize = 1;
 const BST_UNCHECKED: usize = 0;
 const SIZE_MINIMIZED: usize = 1;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
-const SIDEBAR_W: i32 = 220;
-const CANVAS_X: i32 = 240;
 
 struct AppWindowState {
     controller: AppController,
@@ -273,9 +277,12 @@ struct AppWindowState {
     guard_pixel_label: HWND,
     guard_hotkey_label: HWND,
     sidebar_statics: Vec<isize>,
+    card_statics: Vec<isize>,
     muted_statics: Vec<isize>,
     font_regular: HFONT,
+    font_semibold: HFONT,
     font_bold: HFONT,
+    font_badge: HFONT,
     font_heading: HFONT,
     font_brand: HFONT,
     log_visible: bool,
@@ -286,6 +293,7 @@ struct AppWindowState {
     last_picked_target: Option<MonitorTarget>,
     theme: ThemeMode,
     sidebar_brush: HBRUSH,
+    card_brush: HBRUSH,
     border_brush: HBRUSH,
     bg_brush: HBRUSH,
     ctrl_bg_brush: HBRUSH,
@@ -1114,8 +1122,10 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
 fn show_error(st: &mut AppWindowState, msg: String) {
     st.controller.log_error(msg.clone());
     let status = wide(&format!("Status: [ERROR] {msg}"));
-    // SAFETY: `st.status_hwnd` is a valid STATIC control and `status` is NUL-terminated.
+    // SAFETY: `st.status_hwnd` is a valid owner-drawn STATIC control and `status` is NUL-terminated.
     let _ = unsafe { SetWindowTextW(st.status_hwnd, PCWSTR(status.as_ptr())) };
+    // SAFETY: Repaints the owner-drawn status pill immediately.
+    let _ = unsafe { InvalidateRect(Some(st.status_hwnd), None, false) };
     let log_text = wide(&st.controller.log_text());
     // SAFETY: `st.log_hwnd` is a valid EDIT control and `log_text` is NUL-terminated.
     let _ = unsafe { SetWindowTextW(st.log_hwnd, PCWSTR(log_text.as_ptr())) };
@@ -1130,22 +1140,22 @@ fn sync_ui(state: &mut AppWindowState) {
         .map(|p| p.name.clone())
         .collect();
     if state.last_profiles != profile_names {
-        // SAFETY: `state.profile_cb` is a valid COMBOBOX control.
+        // SAFETY: `state.profile_cb` is a valid owner-drawn LISTBOX control.
         let _ = unsafe {
             SendMessageW(
                 state.profile_cb,
-                CB_RESETCONTENT,
+                LB_RESETCONTENT,
                 Some(WPARAM(0)),
                 Some(LPARAM(0)),
             )
         };
         for name in &profile_names {
             let s = wide(name);
-            // SAFETY: `state.profile_cb` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
+            // SAFETY: `state.profile_cb` is a valid LISTBOX and `s` is NUL-terminated UTF-16.
             let _ = unsafe {
                 SendMessageW(
                     state.profile_cb,
-                    CB_ADDSTRING,
+                    LB_ADDSTRING,
                     Some(WPARAM(0)),
                     Some(LPARAM(s.as_ptr() as isize)),
                 )
@@ -1160,11 +1170,11 @@ fn sync_ui(state: &mut AppWindowState) {
         .iter()
         .position(|p| p.id == state.controller.profiles().active_profile_id)
     {
-        // SAFETY: Selects the active profile index in the live COMBOBOX.
+        // SAFETY: Selects the active profile index in the sidebar profile LISTBOX.
         let _ = unsafe {
             SendMessageW(
                 state.profile_cb,
-                CB_SETCURSEL,
+                LB_SETCURSEL,
                 Some(WPARAM(active_pos)),
                 Some(LPARAM(0)),
             )
@@ -1212,8 +1222,10 @@ fn sync_ui(state: &mut AppWindowState) {
     }
 
     let status = wide(&snap.status_text);
-    // SAFETY: `state.status_hwnd` is a valid STATIC control and `status` is NUL-terminated.
+    // SAFETY: `state.status_hwnd` is a valid owner-drawn STATIC control and `status` is NUL-terminated.
     let _ = unsafe { SetWindowTextW(state.status_hwnd, PCWSTR(status.as_ptr())) };
+    // SAFETY: Repaints the owner-drawn status pill badge.
+    let _ = unsafe { InvalidateRect(Some(state.status_hwnd), None, false) };
 
     if state.last_phase != Some(snap.phase) {
         if let Some(ref mut tray) = state.tray {
@@ -1271,6 +1283,8 @@ fn sync_ui(state: &mut AppWindowState) {
     let theme_lbl = wide(&format!("Theme: {}", state.theme.label()));
     // SAFETY: `state.theme_btn_hwnd` is a valid BUTTON control.
     let _ = unsafe { SetWindowTextW(state.theme_btn_hwnd, PCWSTR(theme_lbl.as_ptr())) };
+    // SAFETY: Repaints the live Pixel Color RGB swatch inside the Active Guards card.
+    let _ = unsafe { InvalidateRect(Some(state.main_hwnd), Some(&PIXEL_SWATCH_RECT), true) };
 }
 
 fn window_state_mut<'a>(hwnd: HWND) -> Option<&'a mut AppWindowState> {
@@ -1410,7 +1424,7 @@ fn open_capture_window(owner: HWND) {
     // SAFETY: Safe to call repeatedly; returns 0 if class is already registered.
     let _ = unsafe { RegisterClassExW(&wc) };
 
-    let title = wide("Press a key or chord… (Esc to cancel)");
+    let title = wide("Press a key or chordâ€¦ (Esc to cancel)");
     // SAFETY: Creates a small owned capture popup window that receives keyboard focus.
     let Ok(cap_hwnd) = (unsafe {
         CreateWindowExW(
@@ -1517,7 +1531,7 @@ fn open_mouse_capture_window(owner: HWND) {
     // SAFETY: Safe to call repeatedly; returns 0 if class is already registered.
     let _ = unsafe { RegisterClassExW(&wc) };
 
-    let title = wide("Press a mouse button… (Esc to cancel)");
+    let title = wide("Press a mouse buttonâ€¦ (Esc to cancel)");
     // SAFETY: Creates a small owned capture popup window that receives mouse clicks directly.
     let Ok(cap_hwnd) = (unsafe {
         CreateWindowExW(
@@ -3111,6 +3125,7 @@ fn apply_theme(st: &mut AppWindowState, hwnd: HWND) {
     let palette = st.theme.palette();
     for brush in [
         &mut st.sidebar_brush,
+        &mut st.card_brush,
         &mut st.border_brush,
         &mut st.bg_brush,
         &mut st.ctrl_bg_brush,
@@ -3122,17 +3137,37 @@ fn apply_theme(st: &mut AppWindowState, hwnd: HWND) {
     }
     // SAFETY: Creates new solid brushes for the active theme palette.
     st.sidebar_brush = unsafe { CreateSolidBrush(COLORREF(palette.sidebar_bg_rgb)) };
+    // SAFETY: Creates new solid card surface brush.
+    st.card_brush = unsafe { CreateSolidBrush(COLORREF(palette.card_bg_rgb)) };
     // SAFETY: Creates new solid divider border brush.
     st.border_brush = unsafe { CreateSolidBrush(COLORREF(palette.border_rgb)) };
     // SAFETY: Creates new solid main canvas background brush.
     st.bg_brush = unsafe { CreateSolidBrush(COLORREF(palette.bg_rgb)) };
     // SAFETY: Creates new solid control background brush.
     st.ctrl_bg_brush = unsafe { CreateSolidBrush(COLORREF(palette.control_bg_rgb)) };
+    apply_dwm_dark_mode(hwnd, st.theme == ThemeMode::Dark);
     let label = wide(&format!("Theme: {}", st.theme.label()));
     // SAFETY: Updates the theme toggle button label.
     let _ = unsafe { SetWindowTextW(st.theme_btn_hwnd, PCWSTR(label.as_ptr())) };
     // SAFETY: Requests repaint of the main window and child controls.
     let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
+}
+
+fn button_style_for_id(id: usize, pal: &super::model::ThemePalette) -> (ButtonVariant, u32) {
+    match id {
+        ID_BTN_START => (ButtonVariant::Primary, pal.bg_rgb),
+        ID_BTN_STOP => (ButtonVariant::Danger, pal.bg_rgb),
+        ID_BTN_RECOVER => (ButtonVariant::Secondary, pal.bg_rgb),
+        ID_BTN_NEW_PROF | ID_BTN_PROF_MORE => (ButtonVariant::Secondary, pal.sidebar_bg_rgb),
+        ID_BTN_THEME => (ButtonVariant::Subtle, pal.sidebar_bg_rgb),
+        ID_BTN_TARGET_APP | ID_BTN_PIXEL_COND | ID_BTN_HOTKEYS => {
+            (ButtonVariant::Secondary, pal.card_bg_rgb)
+        }
+        ID_BTN_UNDO | ID_BTN_REDO | ID_BTN_DUP_ACTION | ID_BTN_MOVE_UP | ID_BTN_MOVE_DOWN
+        | ID_BTN_TOGGLE_LOG | ID_BTN_RESTORE_HELP => (ButtonVariant::Subtle, pal.card_bg_rgb),
+        ID_BTN_REMOVE => (ButtonVariant::Danger, pal.card_bg_rgb),
+        _ => (ButtonVariant::Secondary, pal.card_bg_rgb),
+    }
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -3147,12 +3182,12 @@ unsafe extern "system" fn wnd_proc(
             let notify = ((wparam.0 >> 16) & 0xFFFF) as u32;
             if let Some(st) = window_state_mut(hwnd) {
                 match cmd {
-                    ID_PROFILE_COMBO if notify == CBN_SELCHANGE => {
-                        // SAFETY: Reads selected index from live profile COMBOBOX.
+                    ID_PROFILE_COMBO if notify == LBN_SELCHANGE => {
+                        // SAFETY: Reads selected index from sidebar profile LISTBOX.
                         let sel = unsafe {
                             SendMessageW(
                                 st.profile_cb,
-                                CB_GETCURSEL,
+                                LB_GETCURSEL,
                                 Some(WPARAM(0)),
                                 Some(LPARAM(0)),
                             )
@@ -3585,6 +3620,8 @@ unsafe extern "system" fn wnd_proc(
                         let _ = unsafe {
                             SetWindowTextW(st.toggle_log_hwnd, PCWSTR(btn_text.as_ptr()))
                         };
+                        // SAFETY: Repaints the Activity Log card region so collapse/expand is crisp.
+                        let _ = unsafe { InvalidateRect(Some(hwnd), Some(&LOG_CARD_RECT), true) };
                     }
                     MENU_OPEN_OTTO => {
                         sync_ui(st);
@@ -3696,36 +3733,77 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
+        WM_MEASUREITEM => {
+            if lparam.0 != 0 {
+                // SAFETY: `WM_MEASUREITEM` passes a valid writable `MEASUREITEMSTRUCT` pointer in `lparam`.
+                let mis = unsafe { &mut *(lparam.0 as *mut MeasureItemStruct) };
+                if mis.ctl_id as usize == ID_PROFILE_COMBO {
+                    mis.item_height = PROFILE_ROW_HEIGHT as u32;
+                    return LRESULT(1);
+                } else if mis.ctl_id as usize == ID_ACTION_LIST {
+                    mis.item_height = ACTION_ROW_HEIGHT as u32;
+                    return LRESULT(1);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_DRAWITEM => {
+            if let Some(st) = window_state_mut(hwnd)
+                && lparam.0 != 0
+            {
+                // SAFETY: `WM_DRAWITEM` passes a valid `DRAWITEMSTRUCT` pointer in `lparam`.
+                let dis = unsafe { &*(lparam.0 as *const DrawItemStruct) };
+                let pal = st.theme.palette();
+                match dis.ctl_type {
+                    ODT_BUTTON => {
+                        let (variant, parent_bg) = button_style_for_id(dis.ctl_id as usize, &pal);
+                        let font = if matches!(variant, ButtonVariant::Primary) {
+                            st.font_semibold
+                        } else {
+                            st.font_regular
+                        };
+                        draw_owner_button(
+                            dis,
+                            &pal,
+                            variant,
+                            parent_bg,
+                            is_button_hovered(dis.hwnd_item),
+                            font,
+                        );
+                        return LRESULT(1);
+                    }
+                    ODT_STATIC if dis.ctl_id as usize == ID_STATUS_LABEL => {
+                        draw_status_pill(dis, &pal, st.last_phase, st.font_badge);
+                        return LRESULT(1);
+                    }
+                    ODT_LISTBOX if dis.ctl_id as usize == ID_PROFILE_COMBO => {
+                        draw_profile_row(dis, &pal, st.font_regular, st.font_semibold);
+                        return LRESULT(1);
+                    }
+                    ODT_LISTBOX if dis.ctl_id as usize == ID_ACTION_LIST => {
+                        draw_action_row(
+                            dis,
+                            &pal,
+                            st.font_regular,
+                            st.font_semibold,
+                            st.font_badge,
+                        );
+                        return LRESULT(1);
+                    }
+                    _ => {}
+                }
+            }
+            LRESULT(0)
+        }
         WM_ERASEBKGND => {
             if let Some(st) = window_state_mut(hwnd) {
                 let hdc = HDC(wparam.0 as *mut _);
                 let mut rect = RECT::default();
                 // SAFETY: `hwnd` is valid and `rect` is a writable stack `RECT`.
                 let _ = unsafe { GetClientRect(hwnd, &mut rect) };
-                let sidebar_rect = RECT {
-                    left: 0,
-                    top: 0,
-                    right: SIDEBAR_W,
-                    bottom: rect.bottom,
-                };
-                let divider_rect = RECT {
-                    left: SIDEBAR_W,
-                    top: 0,
-                    right: SIDEBAR_W + 1,
-                    bottom: rect.bottom,
-                };
-                let main_rect = RECT {
-                    left: SIDEBAR_W + 1,
-                    top: 0,
-                    right: rect.right,
-                    bottom: rect.bottom,
-                };
-                // SAFETY: Fills left sidebar, 1px vertical divider, and right main canvas.
-                unsafe {
-                    let _ = FillRect(hdc, &sidebar_rect, st.sidebar_brush);
-                    let _ = FillRect(hdc, &divider_rect, st.border_brush);
-                    let _ = FillRect(hdc, &main_rect, st.bg_brush);
-                }
+                let pal = st.theme.palette();
+                let pixel_color = st.controller.pixel_condition().map(|c| c.color);
+                paint_workspace_chrome(hdc, rect, &pal, pixel_color, st.log_visible);
                 return LRESULT(1);
             }
             // SAFETY: Delegates to default handler if state is unavailable.
@@ -3737,6 +3815,7 @@ unsafe extern "system" fn wnd_proc(
                 let child = lparam.0;
                 let pal = st.theme.palette();
                 let is_sidebar = st.sidebar_statics.contains(&child);
+                let is_card = st.card_statics.contains(&child);
                 let is_muted = st.muted_statics.contains(&child);
                 let fg = if is_muted {
                     pal.muted_fg_rgb
@@ -3745,27 +3824,57 @@ unsafe extern "system" fn wnd_proc(
                 };
                 let (bg, brush) = if is_sidebar {
                     (pal.sidebar_bg_rgb, st.sidebar_brush)
+                } else if is_card {
+                    (pal.card_bg_rgb, st.card_brush)
                 } else {
                     (pal.bg_rgb, st.bg_brush)
                 };
                 // SAFETY: Sets text and background colors on the provided child DC.
                 unsafe { SetTextColor(hdc, COLORREF(fg)) };
-                // SAFETY: Sets background color matching sidebar or main canvas.
+                // SAFETY: Sets background color matching sidebar, card, or main canvas.
                 unsafe { SetBkColor(hdc, COLORREF(bg)) };
                 return LRESULT(brush.0 as isize);
             }
             // SAFETY: Delegates to default handler if state is unavailable.
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
-        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+        WM_CTLCOLOREDIT => {
             if let Some(st) = window_state_mut(hwnd) {
                 let hdc = HDC(wparam.0 as *mut _);
+                let child = lparam.0;
                 let pal = st.theme.palette();
-                // SAFETY: Sets text and background colors on the provided child DC.
+                let is_log = child == st.log_hwnd.0 as isize;
+                let (fg, bg, brush) = if is_log {
+                    (pal.muted_fg_rgb, pal.card_bg_rgb, st.card_brush)
+                } else {
+                    (pal.fg_rgb, pal.control_bg_rgb, st.ctrl_bg_brush)
+                };
+                // SAFETY: Sets text and background colors on the provided edit DC.
+                unsafe { SetTextColor(hdc, COLORREF(fg)) };
+                // SAFETY: Sets background color matching log card or edit surface.
+                unsafe { SetBkColor(hdc, COLORREF(bg)) };
+                return LRESULT(brush.0 as isize);
+            }
+            // SAFETY: Delegates to default handler if state is unavailable.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_CTLCOLORLISTBOX => {
+            if let Some(st) = window_state_mut(hwnd) {
+                let hdc = HDC(wparam.0 as *mut _);
+                let child = lparam.0;
+                let pal = st.theme.palette();
+                let (bg, brush) = if child == st.profile_cb.0 as isize {
+                    (pal.sidebar_bg_rgb, st.sidebar_brush)
+                } else if child == st.list_hwnd.0 as isize {
+                    (pal.card_bg_rgb, st.card_brush)
+                } else {
+                    (pal.control_bg_rgb, st.ctrl_bg_brush)
+                };
+                // SAFETY: Sets text and background colors on the provided listbox DC.
                 unsafe { SetTextColor(hdc, COLORREF(pal.fg_rgb)) };
-                // SAFETY: Sets background color matching control background.
-                unsafe { SetBkColor(hdc, COLORREF(pal.control_bg_rgb)) };
-                return LRESULT(st.ctrl_bg_brush.0 as isize);
+                // SAFETY: Sets background color matching sidebar, card, or combobox popup.
+                unsafe { SetBkColor(hdc, COLORREF(bg)) };
+                return LRESULT(brush.0 as isize);
             }
             // SAFETY: Delegates to default handler if state is unavailable.
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -3782,6 +3891,7 @@ unsafe extern "system" fn wnd_proc(
                 let _ = st.session_guard.take();
                 for brush in [
                     &mut st.sidebar_brush,
+                    &mut st.card_brush,
                     &mut st.border_brush,
                     &mut st.bg_brush,
                     &mut st.ctrl_bg_brush,
@@ -3794,7 +3904,9 @@ unsafe extern "system" fn wnd_proc(
                 }
                 for font in [
                     &mut st.font_regular,
+                    &mut st.font_semibold,
                     &mut st.font_bold,
+                    &mut st.font_badge,
                     &mut st.font_heading,
                     &mut st.font_brand,
                 ] {
@@ -3851,8 +3963,6 @@ pub fn run_app() -> Result<(), String> {
     .unwrap_or_default();
     // SAFETY: Loads standard arrow cursor.
     let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default();
-    // SAFETY: Retrieves the default system GUI font stock object.
-    let font = unsafe { GetStockObject(DEFAULT_GUI_FONT) }.0 as isize;
 
     let class_name = wide("OttoMainWindow");
     let wc = WNDCLASSEXW {
@@ -3862,7 +3972,7 @@ pub fn run_app() -> Result<(), String> {
         hInstance: hinstance,
         hIcon: icon,
         hCursor: cursor,
-        hbrBackground: HBRUSH((windows::Win32::Graphics::Gdi::COLOR_BTNFACE.0 + 1) as *mut _),
+        hbrBackground: HBRUSH::default(),
         lpszClassName: PCWSTR(class_name.as_ptr()),
         ..Default::default()
     };
@@ -3874,7 +3984,7 @@ pub fn run_app() -> Result<(), String> {
 
     let title = wide("Otto");
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    // SAFETY: Creates the top-level main window on the UI thread.
+    // SAFETY: Creates the top-level 2-column main window on the UI thread.
     let hwnd = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -3883,8 +3993,8 @@ pub fn run_app() -> Result<(), String> {
             style,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            660,
-            710,
+            1004,
+            740,
             None,
             None,
             Some(hinstance),
@@ -3892,6 +4002,9 @@ pub fn run_app() -> Result<(), String> {
         )
     }
     .map_err(|e| e.to_string())?;
+
+    // Start in Dark mode with matching Windows 10/11 immersive dark title bar.
+    apply_dwm_dark_mode(hwnd, true);
 
     let mut controller = AppController::new_with_all_sinks(
         Box::new(WinKeyboardSink::new()),
@@ -3913,132 +4026,284 @@ pub fn run_app() -> Result<(), String> {
     }
     let initial_snap = controller.snapshot();
 
-    // Row 1: Live Profile combo + CRUD + Mode combo
-    create_child(
+    let segoe = wide("Segoe UI");
+    let make_font = |height: i32, weight: i32| -> HFONT {
+        // SAFETY: Creates a ClearType `Segoe UI` GDI font freed in `WM_DESTROY`.
+        unsafe {
+            CreateFontW(
+                height,
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+                PCWSTR(segoe.as_ptr()),
+            )
+        }
+    };
+    let font_regular = make_font(-13, 400);
+    let font_semibold = make_font(-13, 600);
+    let font_bold = make_font(-11, 700);
+    let font_badge = make_font(-11, 600);
+    let font_heading = make_font(-20, 600);
+    let font_brand = make_font(-20, 700);
+    let f_reg = font_regular.0 as isize;
+    let f_semi = font_semibold.0 as isize;
+    let f_bold = font_bold.0 as isize;
+
+    let mut sidebar_statics: Vec<isize> = Vec::new();
+    let mut card_statics: Vec<isize> = Vec::new();
+    let mut muted_statics: Vec<isize> = Vec::new();
+
+    let make_owner_btn = |text: &str, x: i32, y: i32, w: i32, h: i32, id: usize| -> HWND {
+        let btn = create_child(
+            "BUTTON",
+            text,
+            WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
+            WINDOW_EX_STYLE(0),
+            x,
+            y,
+            w,
+            h,
+            hwnd,
+            id,
+            hinstance,
+            f_reg,
+        );
+        install_button_hover(btn);
+        btn
+    };
+
+    let mut make_card_label = |text: &str, x: i32, y: i32, w: i32, h: i32, muted: bool| -> HWND {
+        let lbl = create_child(
+            "STATIC",
+            text,
+            WINDOW_STYLE(0),
+            WINDOW_EX_STYLE(0),
+            x,
+            y,
+            w,
+            h,
+            hwnd,
+            0,
+            hinstance,
+            f_reg,
+        );
+        card_statics.push(lbl.0 as isize);
+        if muted {
+            muted_statics.push(lbl.0 as isize);
+        }
+        lbl
+    };
+
+    // -------------------------------------------------------------------------
+    // Left Sidebar (`x = 0..236`)
+    // -------------------------------------------------------------------------
+    let brand_title_hwnd = create_child(
         "STATIC",
-        "Profile:",
+        "OTTO",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
+        44,
         16,
-        18,
-        42,
-        22,
+        178,
+        24,
         hwnd,
         0,
         hinstance,
-        font,
+        font_brand.0 as isize,
     );
-    let profile_cb = create_child(
-        "COMBOBOX",
-        "",
-        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
+    sidebar_statics.push(brand_title_hwnd.0 as isize);
+
+    let brand_sub_hwnd = create_child(
+        "STATIC",
+        "Desktop automation",
+        WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        60,
+        16,
+        44,
+        204,
+        18,
+        hwnd,
+        0,
+        hinstance,
+        f_reg,
+    );
+    sidebar_statics.push(brand_sub_hwnd.0 as isize);
+
+    let profiles_hdr_hwnd = create_child(
+        "STATIC",
+        "PROFILES",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        16,
+        78,
+        204,
+        16,
+        hwnd,
+        0,
+        hinstance,
+        f_bold,
+    );
+    sidebar_statics.push(profiles_hdr_hwnd.0 as isize);
+
+    let profile_cb = create_child(
+        "LISTBOX",
+        "",
+        WINDOW_STYLE(
+            (LBS_NOTIFY as u32)
+                | (LBS_OWNERDRAWFIXED as u32)
+                | LBS_HASSTRINGS
+                | LBS_NOINTEGRALHEIGHT,
+        ) | WS_VSCROLL
+            | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
         14,
-        92,
-        160,
+        100,
+        208,
+        122,
         hwnd,
         ID_PROFILE_COMBO,
         hinstance,
-        font,
+        f_reg,
     );
-    create_child(
-        "BUTTON",
-        "New",
-        WS_TABSTOP,
+    // SAFETY: Sets fixed row height on the owner-drawn sidebar profile listbox.
+    let _ = unsafe {
+        SendMessageW(
+            profile_cb,
+            LB_SETITEMHEIGHT,
+            Some(WPARAM(0)),
+            Some(LPARAM(PROFILE_ROW_HEIGHT as isize)),
+        )
+    };
+
+    make_owner_btn("+ New", 14, 230, 100, 28, ID_BTN_NEW_PROF);
+    make_owner_btn("More\u{25BE}", 122, 230, 100, 28, ID_BTN_PROF_MORE);
+
+    // Active Guards Card (`GUARDS_CARD_RECT`)
+    let guards_hdr_hwnd = create_child(
+        "STATIC",
+        "ACTIVE GUARDS",
+        WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        156,
-        13,
-        36,
-        24,
+        GUARDS_CARD_RECT.left + 12,
+        GUARDS_CARD_RECT.top + 12,
+        184,
+        16,
         hwnd,
-        ID_BTN_NEW_PROF,
+        0,
         hinstance,
-        font,
+        f_bold,
     );
-    create_child(
-        "BUTTON",
-        "Rename",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        195,
-        13,
-        50,
-        24,
-        hwnd,
-        ID_BTN_RENAME_PROF,
-        hinstance,
-        font,
-    );
-    create_child(
-        "BUTTON",
-        "Del",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        248,
-        13,
+
+    let guard_target_label = make_card_label(
+        &format_target_app_badge(controller.target_rule()),
+        GUARDS_CARD_RECT.left + 12,
+        308,
+        184,
         30,
-        24,
-        hwnd,
-        ID_BTN_DEL_PROF,
-        hinstance,
-        font,
+        true,
     );
-    create_child(
-        "BUTTON",
-        "More\u{25BE}",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        281,
-        13,
-        46,
-        24,
-        hwnd,
-        ID_BTN_PROF_MORE,
-        hinstance,
-        font,
+    make_owner_btn(
+        "Target App",
+        GUARDS_CARD_RECT.left + 12,
+        344,
+        184,
+        28,
+        ID_BTN_TARGET_APP,
     );
-    create_child(
-        "BUTTON",
-        "Export",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        330,
-        13,
-        45,
-        24,
-        hwnd,
-        ID_BTN_EXPORT,
-        hinstance,
-        font,
+
+    let guard_pixel_label = make_card_label(
+        &format_pixel_condition_badge(controller.pixel_condition()),
+        54,
+        394,
+        156,
+        36,
+        true,
     );
-    create_child(
-        "BUTTON",
-        "Import",
-        WS_TABSTOP,
+    make_owner_btn(
+        "Pixel Color",
+        GUARDS_CARD_RECT.left + 12,
+        438,
+        184,
+        28,
+        ID_BTN_PIXEL_COND,
+    );
+
+    let guard_hotkey_label = make_card_label(
+        &format!(
+            "{} / {}",
+            controller.hotkey_label(ControlHotkeyRole::Toggle),
+            controller.hotkey_label(ControlHotkeyRole::EmergencyStop)
+        ),
+        GUARDS_CARD_RECT.left + 12,
+        490,
+        184,
+        22,
+        true,
+    );
+    make_owner_btn(
+        "Hotkeys",
+        GUARDS_CARD_RECT.left + 12,
+        520,
+        184,
+        28,
+        ID_BTN_HOTKEYS,
+    );
+
+    let theme_btn_hwnd = make_owner_btn("Theme: Dark", 14, 656, 208, 30, ID_BTN_THEME);
+
+    // -------------------------------------------------------------------------
+    // Right Main Canvas (`x = 256..966`) — Top Header Bar
+    // -------------------------------------------------------------------------
+    let profile_heading_hwnd = create_child(
+        "STATIC",
+        &controller.profiles().active_profile().name,
+        WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        378,
-        13,
-        45,
+        CANVAS_LEFT,
+        12,
+        228,
+        26,
+        hwnd,
+        0,
+        hinstance,
+        font_heading.0 as isize,
+    );
+    let status_hwnd = create_child(
+        "STATIC",
+        &initial_snap.status_text,
+        WINDOW_STYLE(SS_OWNERDRAW),
+        WINDOW_EX_STYLE(0),
+        CANVAS_LEFT,
+        42,
+        228,
         24,
         hwnd,
-        ID_BTN_IMPORT,
+        ID_STATUS_LABEL,
         hinstance,
-        font,
+        f_reg,
     );
     let mode_cb = create_child(
         "COMBOBOX",
         "",
         WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
-        428,
-        14,
-        132,
+        496,
+        22,
+        114,
         160,
         hwnd,
         ID_MODE_COMBO,
         hinstance,
-        font,
+        f_reg,
     );
     for m in SAMPLE_MODES {
         let s = wide(m);
@@ -4052,155 +4317,106 @@ pub fn run_app() -> Result<(), String> {
             )
         };
     }
-    // SAFETY: Selects the first mode item.
+    // SAFETY: Selects the first mode item (`Interval`).
     let _ = unsafe { SendMessageW(mode_cb, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) };
-    let theme_btn_hwnd = create_child(
-        "BUTTON",
-        ThemeMode::Light.label(),
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        566,
-        13,
-        62,
-        24,
-        hwnd,
-        ID_BTN_THEME,
-        hinstance,
-        font,
-    );
 
-    // Row 2: Actions list box
-    create_child(
+    let btn_start = make_owner_btn("Start/Pause (F8)", 620, 18, 152, 34, ID_BTN_START);
+    let btn_stop = make_owner_btn("Stop (F9)", 780, 18, 98, 34, ID_BTN_STOP);
+    let btn_recover = make_owner_btn("Recover", 886, 18, 80, 34, ID_BTN_RECOVER);
+    // SAFETY: Disabled until `Phase::Faulted` occurs.
+    let _ = unsafe { EnableWindow(btn_recover, false) };
+
+    // -------------------------------------------------------------------------
+    // Card 1: Actions List (`ACTIONS_CARD_RECT`)
+    // -------------------------------------------------------------------------
+    let actions_hdr = create_child(
         "STATIC",
-        "Actions (select row to edit while Idle):",
+        "Actions",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        16,
-        52,
-        300,
+        ACTIONS_CARD_RECT.left + 14,
+        89,
+        62,
         20,
         hwnd,
         0,
         hinstance,
-        font,
+        f_semi,
     );
-    let btn_undo = create_child(
-        "BUTTON",
-        "Undo",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        416,
-        48,
-        44,
-        23,
-        hwnd,
-        ID_BTN_UNDO,
-        hinstance,
-        font,
+    make_card_label(
+        "Select a row to edit while Idle",
+        ACTIONS_CARD_RECT.left + 78,
+        90,
+        240,
+        18,
+        true,
     );
+
+    let btn_undo = make_owner_btn("Undo", 714, 87, 50, 24, ID_BTN_UNDO);
     // SAFETY: Disabled until an undoable edit occurs.
     let _ = unsafe { EnableWindow(btn_undo, false) };
-    let btn_redo = create_child(
-        "BUTTON",
-        "Redo",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        464,
-        48,
-        44,
-        23,
-        hwnd,
-        ID_BTN_REDO,
-        hinstance,
-        font,
-    );
+    let btn_redo = make_owner_btn("Redo", 770, 87, 50, 24, ID_BTN_REDO);
     // SAFETY: Disabled until an edit is undone.
     let _ = unsafe { EnableWindow(btn_redo, false) };
-    create_child(
-        "BUTTON",
-        "Dup",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        512,
-        48,
-        44,
-        23,
-        hwnd,
-        ID_BTN_DUP_ACTION,
-        hinstance,
-        font,
-    );
-    create_child(
-        "BUTTON",
-        "\u{2191}",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        560,
-        48,
-        32,
-        23,
-        hwnd,
-        ID_BTN_MOVE_UP,
-        hinstance,
-        font,
-    );
-    create_child(
-        "BUTTON",
-        "\u{2193}",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        596,
-        48,
-        32,
-        23,
-        hwnd,
-        ID_BTN_MOVE_DOWN,
-        hinstance,
-        font,
-    );
+    make_owner_btn("Dup", 826, 87, 46, 24, ID_BTN_DUP_ACTION);
+    make_owner_btn("\u{2191}", 878, 87, 34, 24, ID_BTN_MOVE_UP);
+    make_owner_btn("\u{2193}", 918, 87, 34, 24, ID_BTN_MOVE_DOWN);
+
     let list_hwnd = create_child(
         "LISTBOX",
         "",
-        WINDOW_STYLE(LBS_NOTIFY) | WS_BORDER | WS_VSCROLL | WS_TABSTOP,
+        WINDOW_STYLE(
+            (LBS_NOTIFY as u32)
+                | (LBS_OWNERDRAWFIXED as u32)
+                | LBS_HASSTRINGS
+                | LBS_NOINTEGRALHEIGHT,
+        ) | WS_VSCROLL
+            | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        16,
-        74,
-        612,
-        160,
+        ACTIONS_CARD_RECT.left + 12,
+        118,
+        CANVAS_WIDTH - 24,
+        166,
         hwnd,
         ID_ACTION_LIST,
         hinstance,
-        font,
+        f_reg,
     );
+    // SAFETY: Sets generous row height on the owner-drawn action list.
+    let _ = unsafe {
+        SendMessageW(
+            list_hwnd,
+            LB_SETITEMHEIGHT,
+            Some(WPARAM(0)),
+            Some(LPARAM(ACTION_ROW_HEIGHT as isize)),
+        )
+    };
 
-    // Row 3: Device selector (always visible) + right-aligned contextual action button
-    create_child(
-        "STATIC",
-        "Type:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        16,
-        248,
-        34,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    // -------------------------------------------------------------------------
+    // Card 2: Action Editor & Run Options (`EDITOR_CARD_RECT`)
+    // -------------------------------------------------------------------------
+    let ed_x = EDITOR_CARD_RECT.left + 14;
+    let r1_y = 316;
+    let r2_y = 352;
+    let r3_y = 388;
+    let r4_y = 424;
+    let r5_y = 474;
+
+    // Row 1: Type + Name + contextual Capture / Pick Pos
+    make_card_label("Type:", ed_x, r1_y + 4, 36, 20, true);
     let type_combo = create_child(
         "COMBOBOX",
         "",
         WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
-        52,
-        244,
-        96,
-        120,
+        ed_x + 38,
+        r1_y,
+        104,
+        140,
         hwnd,
         ID_TYPE_COMBO,
         hinstance,
-        font,
+        f_reg,
     );
     for label in ["Keyboard", "Mouse", "Scroll", "Mouse Move", "Type Text"] {
         let s = wide(label);
@@ -4217,106 +4433,41 @@ pub fn run_app() -> Result<(), String> {
     // SAFETY: Defaults `type_combo` to `Keyboard` (index 0).
     let _ = unsafe { SendMessageW(type_combo, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) };
 
-    create_child(
-        "STATIC",
-        "Name:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        158,
-        248,
-        40,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    make_card_label("Name:", ed_x + 154, r1_y + 4, 42, 20, true);
     let action_name_edit = create_child(
         "EDIT",
         "",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        200,
-        244,
-        206,
+        ed_x + 198,
+        r1_y,
+        264,
         24,
         hwnd,
         ID_EDIT_ACTION_NAME,
         hinstance,
-        font,
+        f_reg,
     );
 
-    let btn_capture = create_child(
-        "BUTTON",
-        "Capture",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        526,
-        242,
-        102,
-        26,
-        hwnd,
-        ID_BTN_CAPTURE,
-        hinstance,
-        font,
-    );
-    let btn_mouse_capture = create_child(
-        "BUTTON",
-        "Capture",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        418,
-        242,
-        100,
-        26,
-        hwnd,
-        ID_BTN_MOUSE_CAPTURE,
-        hinstance,
-        font,
-    );
-    let btn_pick_pos = create_child(
-        "BUTTON",
-        "Pick Pos",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        526,
-        242,
-        102,
-        26,
-        hwnd,
-        ID_BTN_PICK_POS,
-        hinstance,
-        font,
-    );
+    let btn_mouse_capture = make_owner_btn("Capture", 744, r1_y - 1, 100, 26, ID_BTN_MOUSE_CAPTURE);
+    let btn_capture = make_owner_btn("Capture", 852, r1_y - 1, 100, 26, ID_BTN_CAPTURE);
+    let btn_pick_pos = make_owner_btn("Pick Pos", 852, r1_y - 1, 100, 26, ID_BTN_PICK_POS);
 
-    // Row 3b (Keyboard group — shown ONLY when Type == Keyboard)
-    let kb_key_label = create_child(
-        "STATIC",
-        "Key:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        16,
-        280,
-        28,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    // Row 2a (Keyboard group — shown ONLY when Type == Keyboard)
+    let kb_key_label = make_card_label("Key:", ed_x, r2_y + 4, 28, 20, true);
     let key_combo = create_child(
         "COMBOBOX",
         "",
         WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
-        46,
-        276,
-        138,
+        ed_x + 32,
+        r2_y,
+        146,
         220,
         hwnd,
         ID_KEY_COMBO,
         hinstance,
-        font,
+        f_reg,
     );
     let solo_label = wide(STANDALONE_MODIFIER_KEY_LABEL);
     // SAFETY: Adds `(Modifier only)` at index 0 of `key_combo`.
@@ -4358,13 +4509,13 @@ pub fn run_app() -> Result<(), String> {
             WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
             WINDOW_EX_STYLE(0),
             x,
-            276,
-            50,
+            r2_y,
+            52,
             100,
             hwnd,
             id,
             hinstance,
-            font,
+            f_reg,
         );
         for opt in ["Off", "L", "R"] {
             let s = wide(opt);
@@ -4383,95 +4534,30 @@ pub fn run_app() -> Result<(), String> {
         cb
     };
 
-    let ctrl_label = create_child(
-        "STATIC",
-        "Ctrl:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        192,
-        280,
-        28,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
-    let cb_ctrl = make_mod_combo(222, ID_CHK_CTRL);
-    let shift_label = create_child(
-        "STATIC",
-        "Shift:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        280,
-        280,
-        32,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
-    let cb_shift = make_mod_combo(314, ID_CHK_SHIFT);
-    let alt_label = create_child(
-        "STATIC",
-        "Alt:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        372,
-        280,
-        24,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
-    let cb_alt = make_mod_combo(398, ID_CHK_ALT);
-    let win_label = create_child(
-        "STATIC",
-        "Win:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        456,
-        280,
-        28,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
-    let cb_win = make_mod_combo(486, ID_CHK_WIN);
+    let ctrl_label = make_card_label("Ctrl:", 458, r2_y + 4, 30, 20, true);
+    let cb_ctrl = make_mod_combo(490, ID_CHK_CTRL);
+    let shift_label = make_card_label("Shift:", 550, r2_y + 4, 34, 20, true);
+    let cb_shift = make_mod_combo(586, ID_CHK_SHIFT);
+    let alt_label = make_card_label("Alt:", 646, r2_y + 4, 24, 20, true);
+    let cb_alt = make_mod_combo(672, ID_CHK_ALT);
+    let win_label = make_card_label("Win:", 732, r2_y + 4, 30, 20, true);
+    let cb_win = make_mod_combo(764, ID_CHK_WIN);
 
-    // Row 3b (Mouse group — overlapping same row, shown ONLY when Type == Mouse)
-    let mouse_btn_label = create_child(
-        "STATIC",
-        "Btn:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        16,
-        280,
-        28,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    // Row 2b (Mouse / Mouse Move group)
+    let mouse_btn_label = make_card_label("Btn:", ed_x, r2_y + 4, 28, 20, true);
     let mouse_btn_combo = create_child(
         "COMBOBOX",
         "",
         WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
-        44,
-        276,
-        78,
+        ed_x + 30,
+        r2_y,
+        82,
         120,
         hwnd,
         ID_MOUSE_BTN_COMBO,
         hinstance,
-        font,
+        f_reg,
     );
     for btn in MouseButton::ALL {
         let s = wide(btn.label());
@@ -4500,14 +4586,14 @@ pub fn run_app() -> Result<(), String> {
         "",
         WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
-        130,
-        276,
-        100,
+        390,
+        r2_y,
+        104,
         120,
         hwnd,
         ID_MOUSE_POS_COMBO,
         hinstance,
-        font,
+        f_reg,
     );
     for mode_label in ["Current", "Fixed (X, Y)", "Relative"] {
         let s = wide(mode_label);
@@ -4531,218 +4617,115 @@ pub fn run_app() -> Result<(), String> {
         )
     };
 
-    let mouse_x_label = create_child(
-        "STATIC",
-        "X:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        240,
-        280,
-        16,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    let mouse_x_label = make_card_label("X:", 504, r2_y + 4, 16, 20, true);
     let mouse_x_edit = create_child(
         "EDIT",
         "0",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        258,
-        276,
-        58,
+        522,
+        r2_y,
+        56,
         24,
         hwnd,
         ID_EDIT_MOUSE_X,
         hinstance,
-        font,
+        f_reg,
     );
-    let mouse_y_label = create_child(
-        "STATIC",
-        "Y:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        324,
-        280,
-        16,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    let mouse_y_label = make_card_label("Y:", 586, r2_y + 4, 16, 20, true);
     let mouse_y_edit = create_child(
         "EDIT",
         "0",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        342,
-        276,
-        58,
+        604,
+        r2_y,
+        56,
         24,
         hwnd,
         ID_EDIT_MOUSE_Y,
         hinstance,
-        font,
+        f_reg,
     );
     let chk_restore_cursor = create_child(
         "BUTTON",
         "Restore",
         WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        406,
-        278,
-        66,
-        22,
+        670,
+        r2_y + 2,
+        70,
+        20,
         hwnd,
         ID_CHK_RESTORE_CURSOR,
         hinstance,
-        font,
+        f_reg,
     );
-    let btn_restore_help = create_child(
-        "BUTTON",
-        "ⓘ",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        474,
-        278,
-        24,
-        22,
-        hwnd,
-        ID_BTN_RESTORE_HELP,
-        hinstance,
-        font,
-    );
-    let mouse_clicks_label = create_child(
-        "STATIC",
-        "Clicks:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        506,
-        280,
-        40,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    let btn_restore_help = make_owner_btn("\u{24D8}", 744, r2_y + 1, 24, 22, ID_BTN_RESTORE_HELP);
+
+    let mouse_clicks_label = make_card_label("Clicks:", 864, r2_y + 4, 42, 20, true);
     let mouse_clicks_edit = create_child(
         "EDIT",
         "1",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        548,
-        276,
-        36,
+        908,
+        r2_y,
+        44,
         24,
         hwnd,
         ID_EDIT_CLICKS,
         hinstance,
-        font,
+        f_reg,
     );
 
-    let mouse_dx_label = create_child(
-        "STATIC",
-        "dX (right+):",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        238,
-        280,
-        68,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    let mouse_dx_label = make_card_label("dX (right+):", 504, r2_y + 4, 70, 20, true);
     let mouse_dx_edit = create_child(
         "EDIT",
         "0",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        308,
-        276,
-        52,
+        576,
+        r2_y,
+        54,
         24,
         hwnd,
         ID_EDIT_MOUSE_DX,
         hinstance,
-        font,
+        f_reg,
     );
-    let mouse_dy_label = create_child(
-        "STATIC",
-        "dY (up+):",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        368,
-        280,
-        70,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    let mouse_dy_label = make_card_label("dY (up+):", 638, r2_y + 4, 62, 20, true);
     let mouse_dy_edit = create_child(
         "EDIT",
         "0",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        440,
-        276,
-        52,
+        702,
+        r2_y,
+        54,
         24,
         hwnd,
         ID_EDIT_MOUSE_DY,
         hinstance,
-        font,
+        f_reg,
     );
-    let mouse_px_label = create_child(
-        "STATIC",
-        "px",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        498,
-        280,
-        24,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    let mouse_px_label = make_card_label("px", 760, r2_y + 4, 22, 20, true);
 
-    // Row 3b (Scroll group — overlapping same row, shown ONLY when Type == Scroll)
-    let scroll_dir_label = create_child(
-        "STATIC",
-        "Dir:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        16,
-        280,
-        28,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    // Row 2c (Scroll group)
+    let scroll_dir_label = make_card_label("Dir:", ed_x, r2_y + 4, 28, 20, true);
     let scroll_dir_combo = create_child(
         "COMBOBOX",
         "",
         WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
-        46,
-        276,
-        88,
+        ed_x + 30,
+        r2_y,
+        92,
         120,
         hwnd,
         ID_SCROLL_DIR_COMBO,
         hinstance,
-        font,
+        f_reg,
     );
     for dir_label in ["Up", "Down", "Right", "Left"] {
         let s = wide(dir_label);
@@ -4765,121 +4748,56 @@ pub fn run_app() -> Result<(), String> {
             Some(LPARAM(0)),
         )
     };
-    let scroll_amount_label = create_child(
-        "STATIC",
-        "Amount:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        148,
-        280,
-        48,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    let scroll_amount_label = make_card_label("Amount:", 404, r2_y + 4, 52, 20, true);
     let scroll_amount_edit = create_child(
         "EDIT",
         "120",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        200,
-        276,
-        64,
+        458,
+        r2_y,
+        68,
         24,
         hwnd,
         ID_EDIT_SCROLL_AMOUNT,
         hinstance,
-        font,
+        f_reg,
     );
-    let scroll_hint_label = create_child(
-        "STATIC",
-        "(120 = 1 notch)",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        274,
-        280,
-        120,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    let scroll_hint_label = make_card_label("(120 = 1 notch)", 534, r2_y + 4, 120, 20, true);
 
-    // Row 3b (Type Text group — overlapping same row, shown ONLY when Type == Type Text)
-    let text_label = create_child(
-        "STATIC",
-        "Text:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        16,
-        280,
-        34,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    // Row 2d (Type Text group)
+    let text_label = make_card_label("Text:", ed_x, r2_y + 4, 34, 20, true);
     let text_edit = create_child(
         "EDIT",
         "",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        52,
-        276,
-        360,
+        ed_x + 36,
+        r2_y,
+        430,
         24,
         hwnd,
         ID_EDIT_TYPE_TEXT,
         hinstance,
-        font,
+        f_reg,
     );
-    let text_hint_label = create_child(
-        "STATIC",
-        "(never logged)",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        420,
-        280,
-        110,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    let text_hint_label = make_card_label("(never logged)", 746, r2_y + 4, 110, 20, true);
 
-    // Row 3c: When (Interval vs Before/After Action #)
-    create_child(
-        "STATIC",
-        "When:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        16,
-        318,
-        38,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    // Row 3: When + Interval / Trigger + Hold
+    make_card_label("When:", ed_x, r3_y + 4, 40, 20, true);
     let when_combo = create_child(
         "COMBOBOX",
         "",
         WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
-        56,
-        314,
-        100,
+        ed_x + 42,
+        r3_y,
+        104,
         120,
         hwnd,
         ID_WHEN_COMBO,
         hinstance,
-        font,
+        f_reg,
     );
     for label in ["On interval", "Before #", "After #"] {
         let s = wide(label);
@@ -4896,535 +4814,241 @@ pub fn run_app() -> Result<(), String> {
     // SAFETY: Defaults `when_combo` to `On interval` (index 0).
     let _ = unsafe { SendMessageW(when_combo, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) };
 
-    let trigger_target_label = create_child(
-        "STATIC",
-        "#",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        166,
-        318,
-        14,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    let trigger_target_label = make_card_label("#", 428, r3_y + 4, 14, 20, true);
     let trigger_target_edit = create_child(
         "EDIT",
         "1",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        182,
-        314,
-        42,
+        444,
+        r3_y,
+        46,
         24,
         hwnd,
         ID_EDIT_TRIGGER_TARGET,
         hinstance,
-        font,
+        f_reg,
     );
-    let trigger_delay_label = create_child(
-        "STATIC",
-        "Delay (ms):",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        236,
-        318,
-        72,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    let trigger_delay_label = make_card_label("Delay (ms):", 502, r3_y + 4, 70, 20, true);
     let trigger_delay_edit = create_child(
         "EDIT",
         "0",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        310,
-        314,
-        64,
+        574,
+        r3_y,
+        68,
         24,
         hwnd,
         ID_EDIT_TRIGGER_DELAY,
         hinstance,
-        font,
+        f_reg,
     );
 
-    // Row 4: Interval (H / M / S / MS) + Hold + CRUD buttons
-    let interval_label = create_child(
-        "STATIC",
-        "Interval:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        16,
-        354,
-        48,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    let interval_label = make_card_label("Interval:", 428, r3_y + 4, 50, 20, true);
     let interval_h_edit = create_child(
         "EDIT",
         "0",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        66,
-        350,
+        480,
+        r3_y,
         34,
         24,
         hwnd,
         ID_EDIT_INTERVAL_H,
         hinstance,
-        font,
+        f_reg,
     );
-    let interval_h_unit = create_child(
-        "STATIC",
-        "h",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        103,
-        354,
-        12,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    let interval_h_unit = make_card_label("h", 517, r3_y + 4, 12, 20, true);
     let interval_m_edit = create_child(
         "EDIT",
         "0",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        118,
-        350,
+        532,
+        r3_y,
         34,
         24,
         hwnd,
         ID_EDIT_INTERVAL_M,
         hinstance,
-        font,
+        f_reg,
     );
-    let interval_m_unit = create_child(
-        "STATIC",
-        "m",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        155,
-        354,
-        14,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    let interval_m_unit = make_card_label("m", 569, r3_y + 4, 14, 20, true);
     let interval_s_edit = create_child(
         "EDIT",
         "10",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        172,
-        350,
+        586,
+        r3_y,
         36,
         24,
         hwnd,
         ID_EDIT_INTERVAL_S,
         hinstance,
-        font,
+        f_reg,
     );
-    let interval_s_unit = create_child(
-        "STATIC",
-        "s",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        211,
-        354,
-        12,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    let interval_s_unit = make_card_label("s", 625, r3_y + 4, 12, 20, true);
     let interval_ms_edit = create_child(
         "EDIT",
         "0",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        226,
-        350,
-        42,
+        640,
+        r3_y,
+        44,
         24,
         hwnd,
         ID_EDIT_INTERVAL_MS,
         hinstance,
-        font,
+        f_reg,
     );
-    let interval_ms_unit = create_child(
-        "STATIC",
-        "ms",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        271,
-        354,
-        22,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
-    create_child(
-        "STATIC",
-        "Hold (s):",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        300,
-        354,
-        50,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    let interval_ms_unit = make_card_label("ms", 687, r3_y + 4, 22, 20, true);
+
+    make_card_label("Hold (s):", 844, r3_y + 4, 54, 20, true);
     let hold_edit = create_child(
         "EDIT",
         "0",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        352,
-        350,
-        42,
+        900,
+        r3_y,
+        52,
         24,
         hwnd,
         ID_EDIT_HOLD,
         hinstance,
-        font,
-    );
-    create_child(
-        "BUTTON",
-        "Add",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        400,
-        348,
-        40,
-        26,
-        hwnd,
-        ID_BTN_ADD,
-        hinstance,
-        font,
-    );
-    create_child(
-        "BUTTON",
-        "Update",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        444,
-        348,
-        48,
-        26,
-        hwnd,
-        ID_BTN_UPDATE,
-        hinstance,
-        font,
-    );
-    create_child(
-        "BUTTON",
-        "Remove",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        496,
-        348,
-        52,
-        26,
-        hwnd,
-        ID_BTN_REMOVE,
-        hinstance,
-        font,
-    );
-    create_child(
-        "BUTTON",
-        "On/Off",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        552,
-        348,
-        46,
-        26,
-        hwnd,
-        ID_BTN_TOGGLE_ACTION,
-        hinstance,
-        font,
-    );
-    create_child(
-        "BUTTON",
-        "Test",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        602,
-        348,
-        40,
-        26,
-        hwnd,
-        ID_BTN_TEST_ACTION,
-        hinstance,
-        font,
+        f_reg,
     );
 
-    // Row 4b: Run options strip (countdown, limits, immediate-first)
-    create_child(
-        "STATIC",
-        "Countdown (s):",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        16,
-        388,
-        82,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    // Row 4: Action CRUD toolbar
+    make_owner_btn("Add", ed_x, r4_y, 70, 28, ID_BTN_ADD);
+    make_owner_btn("Update", ed_x + 78, r4_y, 76, 28, ID_BTN_UPDATE);
+    make_owner_btn("On/Off", ed_x + 162, r4_y, 70, 28, ID_BTN_TOGGLE_ACTION);
+    make_owner_btn("Test", ed_x + 240, r4_y, 66, 28, ID_BTN_TEST_ACTION);
+    make_owner_btn("Remove", 874, r4_y, 78, 28, ID_BTN_REMOVE);
+
+    // Row 5: Run Options strip (below inner hairline divider at y = 462)
+    make_card_label("Countdown (s):", ed_x, r5_y + 4, 88, 20, true);
     let edit_countdown = create_child(
         "EDIT",
         "0",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        100,
-        384,
-        40,
+        ed_x + 90,
+        r5_y,
+        44,
         24,
         hwnd,
         ID_EDIT_COUNTDOWN,
         hinstance,
-        font,
+        f_reg,
     );
-    create_child(
-        "STATIC",
-        "Max runs:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        148,
-        388,
-        56,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    make_card_label("Max runs:", 418, r5_y + 4, 62, 20, true);
     let edit_max_runs = create_child(
         "EDIT",
         "",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        206,
-        384,
-        46,
+        482,
+        r5_y,
+        48,
         24,
         hwnd,
         ID_EDIT_MAX_RUNS,
         hinstance,
-        font,
+        f_reg,
     );
-    create_child(
-        "STATIC",
-        "Max dur (s):",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        260,
-        388,
-        68,
-        22,
-        hwnd,
-        0,
-        hinstance,
-        font,
-    );
+    make_card_label("Max dur (s):", 544, r5_y + 4, 72, 20, true);
     let edit_max_dur = create_child(
         "EDIT",
         "",
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        330,
-        384,
-        46,
+        618,
+        r5_y,
+        48,
         24,
         hwnd,
         ID_EDIT_MAX_DUR,
         hinstance,
-        font,
+        f_reg,
     );
     let chk_immediate_first = create_child(
         "BUTTON",
         "Immediate first",
         WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        386,
-        386,
-        120,
-        22,
+        684,
+        r5_y + 2,
+        126,
+        20,
         hwnd,
         ID_CHK_IMMEDIATE_FIRST,
         hinstance,
-        font,
+        f_reg,
     );
-    create_child(
-        "BUTTON",
-        "Color",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        554,
-        384,
-        74,
-        24,
-        hwnd,
-        ID_BTN_PIXEL_COND,
-        hinstance,
-        font,
-    );
+    card_statics.extend([
+        guards_hdr_hwnd.0 as isize,
+        actions_hdr.0 as isize,
+        chk_restore_cursor.0 as isize,
+        chk_immediate_first.0 as isize,
+    ]);
+    muted_statics.extend([
+        brand_sub_hwnd.0 as isize,
+        profiles_hdr_hwnd.0 as isize,
+        guards_hdr_hwnd.0 as isize,
+    ]);
 
-    // Row 5: Run controls + Recover + Hotkeys + Target App + accessible status label
-    let btn_start = create_child(
-        "BUTTON",
-        "Start/Pause (F8)",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        16,
-        426,
-        104,
-        28,
-        hwnd,
-        ID_BTN_START,
-        hinstance,
-        font,
-    );
-    let btn_stop = create_child(
-        "BUTTON",
-        "Stop (F9)",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        124,
-        426,
-        68,
-        28,
-        hwnd,
-        ID_BTN_STOP,
-        hinstance,
-        font,
-    );
-    let toggle_log_hwnd = create_child(
-        "BUTTON",
-        "Hide Log",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        196,
-        426,
-        58,
-        28,
-        hwnd,
-        ID_BTN_TOGGLE_LOG,
-        hinstance,
-        font,
-    );
-    let btn_recover = create_child(
-        "BUTTON",
-        "Recover",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        258,
-        426,
-        52,
-        28,
-        hwnd,
-        ID_BTN_RECOVER,
-        hinstance,
-        font,
-    );
-    // SAFETY: Disabled until `Phase::Faulted` occurs.
-    let _ = unsafe { EnableWindow(btn_recover, false) };
-    create_child(
-        "BUTTON",
-        "Hotkeys",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        314,
-        426,
-        54,
-        28,
-        hwnd,
-        ID_BTN_HOTKEYS,
-        hinstance,
-        font,
-    );
-    create_child(
-        "BUTTON",
-        "Target App",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        372,
-        426,
-        68,
-        28,
-        hwnd,
-        ID_BTN_TARGET_APP,
-        hinstance,
-        font,
-    );
-    let status_hwnd = create_child(
-        "STATIC",
-        &initial_snap.status_text,
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        446,
-        432,
-        182,
-        24,
-        hwnd,
-        ID_STATUS_LABEL,
-        hinstance,
-        font,
-    );
-
-    // Row 6: Activity log + low-overhead stats bar (updated only inside `sync_ui`)
-    let log_hwnd = create_child(
-        "EDIT",
-        "",
-        WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32) | WS_BORDER | WS_VSCROLL,
-        WINDOW_EX_STYLE(0),
-        16,
-        466,
-        612,
-        168,
-        hwnd,
-        ID_LOG_EDIT,
-        hinstance,
-        font,
-    );
+    // -------------------------------------------------------------------------
+    // Card 3: Activity Log & Live Stats (`LOG_CARD_RECT`)
+    // -------------------------------------------------------------------------
     let stats_hwnd = create_child(
         "STATIC",
         &initial_snap.stats.format_summary(),
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        16,
-        639,
-        612,
-        20,
+        LOG_CARD_RECT.left + 14,
+        LOG_CARD_RECT.top + 10,
+        584,
+        18,
         hwnd,
         ID_STATS_LABEL,
         hinstance,
-        font,
+        f_reg,
+    );
+    card_statics.push(stats_hwnd.0 as isize);
+    muted_statics.push(stats_hwnd.0 as isize);
+
+    let toggle_log_hwnd = make_owner_btn(
+        "Hide Log",
+        868,
+        LOG_CARD_RECT.top + 7,
+        84,
+        24,
+        ID_BTN_TOGGLE_LOG,
     );
 
+    let log_hwnd = create_child(
+        "EDIT",
+        "",
+        WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32) | WS_VSCROLL,
+        WINDOW_EX_STYLE(0),
+        LOG_CARD_RECT.left + 14,
+        LOG_CARD_RECT.top + 38,
+        CANVAS_WIDTH - 28,
+        114,
+        hwnd,
+        ID_LOG_EDIT,
+        hinstance,
+        f_reg,
+    );
+
+    // -------------------------------------------------------------------------
+    // Tray, Session Lock Notification, Global Hotkeys, Theme Brushes
+    // -------------------------------------------------------------------------
     let tray = TrayIcon::add(hwnd, 1, icon, "Otto").ok();
     let session_guard = match SessionNotificationGuard::register(hwnd) {
         Ok(guard) => Some(guard),
@@ -5452,296 +5076,16 @@ pub fn run_app() -> Result<(), String> {
     };
 
     let pal = ThemeMode::Dark.palette();
-    // SAFETY: Creates initial solid Dark-first theme brushes.
+    // SAFETY: Creates initial solid Dark-first theme brushes freed in `WM_DESTROY`.
     let sidebar_brush = unsafe { CreateSolidBrush(COLORREF(pal.sidebar_bg_rgb)) };
+    // SAFETY: Creates initial solid elevated card surface brush.
+    let card_brush = unsafe { CreateSolidBrush(COLORREF(pal.card_bg_rgb)) };
     // SAFETY: Creates initial 1px divider border brush.
     let border_brush = unsafe { CreateSolidBrush(COLORREF(pal.border_rgb)) };
     // SAFETY: Creates initial main canvas background brush.
     let bg_brush = unsafe { CreateSolidBrush(COLORREF(pal.bg_rgb)) };
     // SAFETY: Creates initial control background brush.
     let ctrl_bg_brush = unsafe { CreateSolidBrush(COLORREF(pal.control_bg_rgb)) };
-
-    let segoe = wide("Segoe UI");
-    let make_font = |height: i32, weight: i32| -> HFONT {
-        // SAFETY: Creates a ClearType `Segoe UI` GDI font freed in `WM_DESTROY`.
-        unsafe {
-            CreateFontW(
-                height,
-                0,
-                0,
-                0,
-                weight,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-                PCWSTR(segoe.as_ptr()),
-            )
-        }
-    };
-    let font_regular = make_font(-13, 400);
-    let font_bold = make_font(-12, 700);
-    let font_heading = make_font(-20, 600);
-    let font_brand = make_font(-22, 700);
-
-    // Transform all previously created single-column controls into the 2-column grid
-    // (Left sidebar: 0..220, Right main canvas: 240..940).
-    let mut existing = Vec::new();
-    // SAFETY: Walks direct child windows of `hwnd` using `GW_CHILD` / `GW_HWNDNEXT`.
-    if let Ok(mut cur) = unsafe { GetWindow(hwnd, GW_CHILD) } {
-        while !cur.0.is_null() {
-            existing.push(cur);
-            match unsafe { GetWindow(cur, GW_HWNDNEXT) } {
-                Ok(next) => cur = next,
-                Err(_) => break,
-            }
-        }
-    }
-    for child in existing {
-        // SAFETY: Applies clean `Segoe UI` regular font to every existing control.
-        let _ = unsafe {
-            SendMessageW(
-                child,
-                WM_SETFONT,
-                Some(WPARAM(font_regular.0 as usize)),
-                Some(LPARAM(1)),
-            )
-        };
-        let mut wr = RECT::default();
-        // SAFETY: Reads child window bounds in screen coordinates and converts to client coords.
-        if unsafe { GetWindowRect(child, &mut wr) }.is_err() {
-            continue;
-        }
-        let mut tl = windows::Win32::Foundation::POINT {
-            x: wr.left,
-            y: wr.top,
-        };
-        let mut br = windows::Win32::Foundation::POINT {
-            x: wr.right,
-            y: wr.bottom,
-        };
-        // SAFETY: Converts screen points to `hwnd` client coordinates.
-        unsafe {
-            let _ = ScreenToClient(hwnd, &mut tl);
-            let _ = ScreenToClient(hwnd, &mut br);
-        }
-        let (x, y, w, h) = (tl.x, tl.y, br.x - tl.x, br.y - tl.y);
-        if y < 44 {
-            // Hide legacy crowded top-bar buttons (all accessible in sidebar `More▾`).
-            // SAFETY: Hides legacy control handle.
-            let _ = unsafe { ShowWindow(child, SW_HIDE) };
-        } else if y < 72 {
-            // Actions header row: shift right onto main canvas.
-            let nx = if x > 350 { x + 312 } else { CANVAS_X };
-            // SAFETY: Moves control to new 2-column coordinate.
-            let _ = unsafe { MoveWindow(child, nx, y + 30, w, h, false) };
-        } else if (238..378).contains(&y) {
-            // Action editor rows: shift cleanly onto main canvas.
-            // SAFETY: Moves control to new 2-column coordinate.
-            let _ = unsafe { MoveWindow(child, x + 224, y + 38, w, h, false) };
-        } else if (378..418).contains(&y) {
-            // Run options strip.
-            // SAFETY: Moves control to new 2-column coordinate.
-            let _ = unsafe { MoveWindow(child, x + 224, y + 48, w, h, false) };
-        }
-    }
-
-    // Resize main window to spacious 2-column workspace (`976 x 720` outer).
-    // SAFETY: Resizes main window cleanly before first `ShowWindow`.
-    let _ = unsafe { MoveWindow(hwnd, 80, 60, 976, 720, false) };
-
-    // Left Sidebar controls (`x = 16..204`).
-    let brand_title_hwnd = create_child(
-        "STATIC",
-        "OTTO",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        16,
-        14,
-        188,
-        26,
-        hwnd,
-        0,
-        hinstance,
-        font_brand.0 as isize,
-    );
-    let brand_sub_hwnd = create_child(
-        "STATIC",
-        "Desktop automation",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        16,
-        40,
-        188,
-        18,
-        hwnd,
-        0,
-        hinstance,
-        font_regular.0 as isize,
-    );
-    let profiles_hdr_hwnd = create_child(
-        "STATIC",
-        "PROFILES",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        16,
-        74,
-        188,
-        18,
-        hwnd,
-        0,
-        hinstance,
-        font_bold.0 as isize,
-    );
-    // Position existing live `profile_cb` prominently inside the sidebar.
-    // SAFETY: Moves and shows live profile selector in sidebar.
-    unsafe {
-        let _ = MoveWindow(profile_cb, 16, 96, 188, 220, false);
-        let _ = ShowWindow(profile_cb, SW_SHOW);
-        if let Ok(b_new) = GetDlgItem(Some(hwnd), ID_BTN_NEW_PROF as i32) {
-            let _ = SetWindowTextW(b_new, PCWSTR(wide("+ New").as_ptr()));
-            let _ = MoveWindow(b_new, 16, 130, 90, 26, false);
-            let _ = ShowWindow(b_new, SW_SHOW);
-        }
-        if let Ok(b_more) = GetDlgItem(Some(hwnd), ID_BTN_PROF_MORE as i32) {
-            let _ = SetWindowTextW(b_more, PCWSTR(wide("More\u{25BE}").as_ptr()));
-            let _ = MoveWindow(b_more, 114, 130, 90, 26, false);
-            let _ = ShowWindow(b_more, SW_SHOW);
-        }
-    }
-
-    let guards_hdr_hwnd = create_child(
-        "STATIC",
-        "ACTIVE GUARDS",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        16,
-        182,
-        188,
-        18,
-        hwnd,
-        0,
-        hinstance,
-        font_bold.0 as isize,
-    );
-    let guard_target_label = create_child(
-        "STATIC",
-        &format_target_app_badge(controller.target_rule()),
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        16,
-        206,
-        188,
-        32,
-        hwnd,
-        0,
-        hinstance,
-        font_regular.0 as isize,
-    );
-    let guard_pixel_label = create_child(
-        "STATIC",
-        &format_pixel_condition_badge(controller.pixel_condition()),
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        16,
-        282,
-        188,
-        32,
-        hwnd,
-        0,
-        hinstance,
-        font_regular.0 as isize,
-    );
-    let guard_hotkey_label = create_child(
-        "STATIC",
-        &format!(
-            "{} / {}",
-            controller.hotkey_label(ControlHotkeyRole::Toggle),
-            controller.hotkey_label(ControlHotkeyRole::EmergencyStop)
-        ),
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        16,
-        358,
-        188,
-        20,
-        hwnd,
-        0,
-        hinstance,
-        font_regular.0 as isize,
-    );
-
-    // Move Guard action buttons + Theme toggle into the sidebar cleanly.
-    // SAFETY: Moves existing guard/theme buttons into the left sidebar.
-    unsafe {
-        if let Ok(b) = GetDlgItem(Some(hwnd), ID_BTN_TARGET_APP as i32) {
-            let _ = MoveWindow(b, 16, 242, 188, 26, false);
-            let _ = ShowWindow(b, SW_SHOW);
-        }
-        if let Ok(b) = GetDlgItem(Some(hwnd), ID_BTN_PIXEL_COND as i32) {
-            let _ = SetWindowTextW(b, PCWSTR(wide("Pixel Color").as_ptr()));
-            let _ = MoveWindow(b, 16, 318, 188, 26, false);
-            let _ = ShowWindow(b, SW_SHOW);
-        }
-        if let Ok(b) = GetDlgItem(Some(hwnd), ID_BTN_HOTKEYS as i32) {
-            let _ = MoveWindow(b, 16, 384, 188, 26, false);
-            let _ = ShowWindow(b, SW_SHOW);
-        }
-        let _ = MoveWindow(theme_btn_hwnd, 16, 634, 188, 28, false);
-        let _ = ShowWindow(theme_btn_hwnd, SW_SHOW);
-    }
-
-    // Right Main Canvas Top Bar (`x = 240..940`).
-    let profile_heading_hwnd = create_child(
-        "STATIC",
-        &controller.profiles().active_profile().name,
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        CANVAS_X,
-        14,
-        230,
-        28,
-        hwnd,
-        0,
-        hinstance,
-        font_heading.0 as isize,
-    );
-    // SAFETY: Positions top bar controls, action list, footer stats, and activity log cleanly.
-    unsafe {
-        let _ = MoveWindow(status_hwnd, CANVAS_X, 44, 240, 20, false);
-        let _ = MoveWindow(mode_cb, 492, 18, 130, 160, false);
-        let _ = ShowWindow(mode_cb, SW_SHOW);
-        let _ = MoveWindow(btn_start, 634, 16, 128, 32, false);
-        let _ = MoveWindow(btn_stop, 768, 16, 92, 32, false);
-        let _ = MoveWindow(btn_recover, 866, 16, 74, 32, false);
-        let _ = MoveWindow(list_hwnd, CANVAS_X, 102, 700, 164, false);
-        let _ = MoveWindow(stats_hwnd, CANVAS_X, 476, 600, 20, false);
-        let _ = MoveWindow(toggle_log_hwnd, 856, 472, 84, 24, false);
-        let _ = MoveWindow(log_hwnd, CANVAS_X, 502, 700, 160, false);
-    }
-
-    let sidebar_statics = vec![
-        brand_title_hwnd.0 as isize,
-        brand_sub_hwnd.0 as isize,
-        profiles_hdr_hwnd.0 as isize,
-        guards_hdr_hwnd.0 as isize,
-        guard_target_label.0 as isize,
-        guard_pixel_label.0 as isize,
-        guard_hotkey_label.0 as isize,
-    ];
-    let muted_statics = vec![
-        brand_sub_hwnd.0 as isize,
-        profiles_hdr_hwnd.0 as isize,
-        guards_hdr_hwnd.0 as isize,
-        guard_target_label.0 as isize,
-        guard_pixel_label.0 as isize,
-        guard_hotkey_label.0 as isize,
-        stats_hwnd.0 as isize,
-    ];
 
     let mut state = Box::new(AppWindowState {
         controller,
@@ -5822,9 +5166,12 @@ pub fn run_app() -> Result<(), String> {
         guard_pixel_label,
         guard_hotkey_label,
         sidebar_statics,
+        card_statics,
         muted_statics,
         font_regular,
+        font_semibold,
         font_bold,
+        font_badge,
         font_heading,
         font_brand,
         log_visible: true,
@@ -5835,6 +5182,7 @@ pub fn run_app() -> Result<(), String> {
         last_picked_target: None,
         theme: ThemeMode::Dark,
         sidebar_brush,
+        card_brush,
         border_brush,
         bg_brush,
         ctrl_bg_brush,

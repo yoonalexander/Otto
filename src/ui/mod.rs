@@ -4,6 +4,7 @@
 //! Native Win32 window implementation lives in [`win`].
 
 pub mod capture;
+pub mod draw;
 pub mod instance;
 pub mod model;
 pub mod win;
