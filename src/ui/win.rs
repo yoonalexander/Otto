@@ -37,7 +37,10 @@ use crate::hotkeys::win::HotkeyThreadHandle;
 use crate::input::key::{Key, Modifier};
 use crate::input::win::WinKeyboardSink;
 use crate::scheduler::clock::MonotonicClock;
-use crate::tray::{MENU_EXIT_OTTO, MENU_OPEN_OTTO, TrayIcon, WM_TRAY_ICON, show_tray_menu};
+use crate::tray::{
+    MENU_EXIT_OTTO, MENU_OPEN_OTTO, MENU_PAUSE, MENU_START, MENU_STOP, TrayIcon, WM_TRAY_ICON,
+    format_tray_tooltip, show_tray_menu,
+};
 
 use super::model::{SAMPLE_MODES, SAMPLE_PROFILES};
 
@@ -89,6 +92,7 @@ struct AppWindowState {
     log_visible: bool,
     allow_exit: bool,
     last_actions: Vec<String>,
+    last_phase: Option<Phase>,
     tray: Option<TrayIcon>,
     hotkey_thread: Option<HotkeyThreadHandle>,
 }
@@ -251,6 +255,13 @@ fn sync_ui(state: &mut AppWindowState) {
     // SAFETY: `state.status_hwnd` is a valid STATIC control and `status` is NUL-terminated.
     let _ = unsafe { SetWindowTextW(state.status_hwnd, PCWSTR(status.as_ptr())) };
 
+    if state.last_phase != Some(snap.phase) {
+        if let Some(ref mut tray) = state.tray {
+            tray.update_tooltip(format_tray_tooltip(snap.phase));
+        }
+        state.last_phase = Some(snap.phase);
+    }
+
     let log_text = wide(&state.controller.log_text());
     // SAFETY: `state.log_hwnd` is a valid EDIT control and `log_text` is NUL-terminated.
     let _ = unsafe { SetWindowTextW(state.log_hwnd, PCWSTR(log_text.as_ptr())) };
@@ -360,7 +371,7 @@ unsafe extern "system" fn wnd_proc(
                             Err(err) => show_error(st, err.to_string()),
                         }
                     }
-                    ID_BTN_START => {
+                    ID_BTN_START | MENU_START => {
                         let phase = st.controller.snapshot().phase;
                         let res = if phase == Phase::Paused {
                             st.controller.resume()
@@ -373,11 +384,11 @@ unsafe extern "system" fn wnd_proc(
                             sync_ui(st);
                         }
                     }
-                    ID_BTN_PAUSE => {
+                    ID_BTN_PAUSE | MENU_PAUSE => {
                         let _ = st.controller.pause();
                         sync_ui(st);
                     }
-                    ID_BTN_STOP => {
+                    ID_BTN_STOP | MENU_STOP => {
                         st.controller.stop();
                         sync_ui(st);
                     }
@@ -480,7 +491,10 @@ unsafe extern "system" fn wnd_proc(
         WM_TRAY_ICON => {
             let mouse_msg = (lparam.0 as u32) & 0xFFFF;
             if mouse_msg == WM_RBUTTONUP {
-                show_tray_menu(hwnd);
+                let phase = window_state_mut(hwnd)
+                    .map(|st| st.controller.snapshot().phase)
+                    .unwrap_or(Phase::Idle);
+                show_tray_menu(hwnd, phase);
             } else if mouse_msg == WM_LBUTTONUP || mouse_msg == WM_LBUTTONDBLCLK {
                 if let Some(st) = window_state_mut(hwnd) {
                     sync_ui(st);
@@ -1074,6 +1088,7 @@ pub fn run_app() -> Result<(), String> {
         log_visible: true,
         allow_exit: false,
         last_actions: Vec::new(),
+        last_phase: None,
         tray,
         hotkey_thread,
     });
