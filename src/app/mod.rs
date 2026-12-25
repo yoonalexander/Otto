@@ -152,6 +152,7 @@ impl EditableActionKind {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EditableAction {
     pub enabled: bool,
+    pub name: Option<String>,
     pub kind: EditableActionKind,
     pub interval: Duration,
     pub hold: Duration,
@@ -168,6 +169,7 @@ impl EditableAction {
     ) -> Self {
         Self {
             enabled,
+            name: None,
             kind: EditableActionKind::Keyboard { chord },
             interval,
             hold,
@@ -210,6 +212,7 @@ impl EditableAction {
     ) -> Self {
         Self {
             enabled,
+            name: None,
             kind: EditableActionKind::Mouse {
                 button,
                 position,
@@ -227,6 +230,7 @@ impl EditableAction {
     pub const fn mouse_move(enabled: bool, position: MousePosition, interval: Duration) -> Self {
         Self {
             enabled,
+            name: None,
             kind: EditableActionKind::MouseMove { position },
             interval,
             hold: Duration::ZERO,
@@ -238,6 +242,7 @@ impl EditableAction {
     pub fn type_text(enabled: bool, text: impl Into<String>, interval: Duration) -> Self {
         Self {
             enabled,
+            name: None,
             kind: EditableActionKind::TypeText { text: text.into() },
             interval,
             hold: Duration::ZERO,
@@ -249,6 +254,7 @@ impl EditableAction {
     pub const fn scroll(enabled: bool, vertical: bool, delta: i32, interval: Duration) -> Self {
         Self {
             enabled,
+            name: None,
             kind: EditableActionKind::Scroll { vertical, delta },
             interval,
             hold: Duration::ZERO,
@@ -259,6 +265,12 @@ impl EditableAction {
     /// Sets the execution trigger (`Interval`, `Before`, or `After`).
     pub const fn with_trigger(mut self, trigger: ActionTrigger) -> Self {
         self.trigger = trigger;
+        self
+    }
+
+    /// Sets an optional custom display name (trimmed; empty becomes `None`).
+    pub fn with_name(mut self, name: Option<String>) -> Self {
+        self.name = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         self
     }
 
@@ -365,11 +377,20 @@ impl EditableAction {
                 )
             }
         };
+        let label = match self
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(name) => format!("{name} — {target}"),
+            None => target,
+        };
         if self.hold.is_zero() {
-            format!("{flag} {}. {target} ({timing})", index + 1)
+            format!("{flag} {}. {label} ({timing})", index + 1)
         } else {
             format!(
-                "{flag} {}. {target} ({timing}, hold {:?})",
+                "{flag} {}. {label} ({timing}, hold {:?})",
                 index + 1,
                 self.hold
             )
@@ -1428,6 +1449,136 @@ impl AppController {
             .info(format!("Updated action {} ({summary}).", index + 1));
         self.persist_if_enabled();
         Ok(())
+    }
+
+    /// Duplicates the action at `index`, inserting the clone at `index + 1` and shifting
+    /// downstream `Before`/`After` trigger target indices so existing chains stay intact.
+    pub fn duplicate_action(&mut self, index: usize) -> Result<usize, AppError> {
+        self.ensure_idle()?;
+        let Some(original) = self.actions.get(index) else {
+            return Err(AppError::InvalidActionIndex { index });
+        };
+        let mut cloned = original.clone();
+        cloned.name = cloned
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|n| format!("{n} (copy)"));
+        let insert_at = index + 1;
+        self.actions.insert(insert_at, cloned);
+
+        // Shift any Before/After reference pointing after `index` down by 1.
+        for item in &mut self.actions {
+            match item.trigger {
+                ActionTrigger::Before {
+                    target_index,
+                    delay,
+                } if target_index > index => {
+                    item.trigger = ActionTrigger::Before {
+                        target_index: target_index + 1,
+                        delay,
+                    };
+                }
+                ActionTrigger::After {
+                    target_index,
+                    delay,
+                } if target_index > index => {
+                    item.trigger = ActionTrigger::After {
+                        target_index: target_index + 1,
+                        delay,
+                    };
+                }
+                _ => {}
+            }
+        }
+        self.log.info(format!(
+            "Duplicated action {} -> {}.",
+            index + 1,
+            insert_at + 1
+        ));
+        self.persist_if_enabled();
+        Ok(insert_at)
+    }
+
+    fn swap_actions_and_remap(&mut self, a: usize, b: usize) {
+        self.actions.swap(a, b);
+        for item in &mut self.actions {
+            match item.trigger {
+                ActionTrigger::Before {
+                    target_index,
+                    delay,
+                } => {
+                    let remapped = if target_index == a {
+                        b
+                    } else if target_index == b {
+                        a
+                    } else {
+                        target_index
+                    };
+                    item.trigger = ActionTrigger::Before {
+                        target_index: remapped,
+                        delay,
+                    };
+                }
+                ActionTrigger::After {
+                    target_index,
+                    delay,
+                } => {
+                    let remapped = if target_index == a {
+                        b
+                    } else if target_index == b {
+                        a
+                    } else {
+                        target_index
+                    };
+                    item.trigger = ActionTrigger::After {
+                        target_index: remapped,
+                        delay,
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Moves the action at `index` one slot up (no-op at `0`), remapping `Before`/`After`
+    /// chain target indices so reordering never breaks chains.
+    pub fn move_action_up(&mut self, index: usize) -> Result<usize, AppError> {
+        self.ensure_idle()?;
+        if index >= self.actions.len() {
+            return Err(AppError::InvalidActionIndex { index });
+        }
+        if index == 0 {
+            return Ok(0);
+        }
+        let target = index - 1;
+        self.swap_actions_and_remap(index, target);
+        self.log
+            .info(format!("Moved action {} up to {}.", index + 1, target + 1));
+        self.persist_if_enabled();
+        Ok(target)
+    }
+
+    /// Moves the action at `index` one slot down (no-op at last row), remapping
+    /// `Before`/`After` chain target indices so reordering never breaks chains.
+    pub fn move_action_down(&mut self, index: usize) -> Result<usize, AppError> {
+        self.ensure_idle()?;
+        if index >= self.actions.len() {
+            return Err(AppError::InvalidActionIndex { index });
+        }
+        if index + 1 >= self.actions.len() {
+            return Ok(index);
+        }
+        let target = index + 1;
+        self.swap_actions_and_remap(index, target);
+        self.log.info(format!(
+            "Moved action {} down to {}.",
+            index + 1,
+            target + 1
+        ));
+        self.persist_if_enabled();
+        Ok(target)
     }
 
     fn rebuild_plan(&mut self) -> Result<IntervalPlan, AppError> {
@@ -3007,6 +3158,184 @@ mod tests {
             .unwrap();
         let err = ctrl.test_action(idx).unwrap_err();
         assert!(matches!(err, AppError::HotkeyConflict(_)));
+
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn duplicate_action_inserts_clone_and_shifts_chain_targets() {
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        ctrl.set_plan(IntervalPlan::new(vec![]).unwrap());
+        let a0 = ctrl
+            .add_action(
+                EditableAction::keyboard(
+                    true,
+                    KeyChord::key(Key::A),
+                    Duration::from_secs(1),
+                    Duration::ZERO,
+                )
+                .with_name(Some("Open menu".to_string())),
+            )
+            .unwrap();
+        let _a1 = ctrl
+            .add_action(
+                EditableAction::keyboard(
+                    true,
+                    KeyChord::key(Key::B),
+                    Duration::from_secs(2),
+                    Duration::ZERO,
+                )
+                .with_trigger(ActionTrigger::After {
+                    target_index: 0,
+                    delay: Duration::from_millis(50),
+                }),
+            )
+            .unwrap();
+        let _a2 = ctrl
+            .add_action(EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::C),
+                Duration::from_secs(3),
+                Duration::ZERO,
+            ))
+            .unwrap();
+        let _a3 = ctrl
+            .add_action(
+                EditableAction::keyboard(
+                    true,
+                    KeyChord::key(Key::D),
+                    Duration::from_secs(4),
+                    Duration::ZERO,
+                )
+                .with_trigger(ActionTrigger::Before {
+                    target_index: 2,
+                    delay: Duration::from_millis(100),
+                }),
+            )
+            .unwrap();
+
+        let dup_idx = ctrl.duplicate_action(a0).unwrap();
+        assert_eq!(dup_idx, 1);
+        assert_eq!(ctrl.actions().len(), 5);
+        assert_eq!(ctrl.actions()[0].name.as_deref(), Some("Open menu"));
+        assert!(ctrl.actions()[0].format_row(0).contains("Open menu — "));
+        assert_eq!(ctrl.actions()[1].name.as_deref(), Some("Open menu (copy)"));
+        // Action originally at index 1 (now 2) still points to 0.
+        assert_eq!(
+            ctrl.actions()[2].trigger,
+            ActionTrigger::After {
+                target_index: 0,
+                delay: Duration::from_millis(50),
+            }
+        );
+        // Action originally at index 3 (now 4) shifted from target 2 -> target 3.
+        assert_eq!(
+            ctrl.actions()[4].trigger,
+            ActionTrigger::Before {
+                target_index: 3,
+                delay: Duration::from_millis(100),
+            }
+        );
+
+        // Named TypeText still redacts text content from row & summary.
+        let tt = EditableAction::type_text(true, "top-secret", Duration::from_secs(1))
+            .with_name(Some("Paste note".to_string()));
+        assert!(
+            tt.format_row(0)
+                .contains("Paste note — Type text (10 chars)")
+        );
+        assert!(!tt.format_row(0).contains("top-secret"));
+        assert!(!tt.summary().contains("top-secret"));
+
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn move_action_up_and_down_swap_and_remap_chain_targets() {
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        ctrl.set_plan(IntervalPlan::new(vec![]).unwrap());
+        ctrl.add_action(
+            EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::A),
+                Duration::from_secs(1),
+                Duration::ZERO,
+            )
+            .with_name(Some("First".to_string())),
+        )
+        .unwrap();
+        ctrl.add_action(
+            EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::B),
+                Duration::from_secs(2),
+                Duration::ZERO,
+            )
+            .with_name(Some("Second".to_string()))
+            .with_trigger(ActionTrigger::Before {
+                target_index: 0,
+                delay: Duration::from_millis(20),
+            }),
+        )
+        .unwrap();
+        ctrl.add_action(
+            EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::C),
+                Duration::from_secs(3),
+                Duration::ZERO,
+            )
+            .with_name(Some("Third".to_string()))
+            .with_trigger(ActionTrigger::After {
+                target_index: 1,
+                delay: Duration::from_millis(30),
+            }),
+        )
+        .unwrap();
+
+        // Bounds no-ops.
+        assert_eq!(ctrl.move_action_up(0).unwrap(), 0);
+        assert_eq!(ctrl.move_action_down(2).unwrap(), 2);
+
+        // Move index 1 ("Second") up to 0 -> swaps 0 & 1 and remaps 0 <-> 1.
+        assert_eq!(ctrl.move_action_up(1).unwrap(), 0);
+        assert_eq!(ctrl.actions()[0].name.as_deref(), Some("Second"));
+        assert_eq!(ctrl.actions()[1].name.as_deref(), Some("First"));
+        assert_eq!(
+            ctrl.actions()[0].trigger,
+            ActionTrigger::Before {
+                target_index: 1,
+                delay: Duration::from_millis(20),
+            }
+        );
+        assert_eq!(
+            ctrl.actions()[2].trigger,
+            ActionTrigger::After {
+                target_index: 0,
+                delay: Duration::from_millis(30),
+            }
+        );
+
+        // Move index 0 ("Second") back down to 1 -> restores 0 <-> 1.
+        assert_eq!(ctrl.move_action_down(0).unwrap(), 1);
+        assert_eq!(ctrl.actions()[0].name.as_deref(), Some("First"));
+        assert_eq!(ctrl.actions()[1].name.as_deref(), Some("Second"));
+        assert_eq!(
+            ctrl.actions()[1].trigger,
+            ActionTrigger::Before {
+                target_index: 0,
+                delay: Duration::from_millis(20),
+            }
+        );
+        assert_eq!(
+            ctrl.actions()[2].trigger,
+            ActionTrigger::After {
+                target_index: 1,
+                delay: Duration::from_millis(30),
+            }
+        );
 
         assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
     }

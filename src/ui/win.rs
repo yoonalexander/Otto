@@ -132,6 +132,10 @@ const ID_EDIT_SCROLL_AMOUNT: usize = 1054;
 const ID_EDIT_CLICKS: usize = 1055;
 const ID_EDIT_TYPE_TEXT: usize = 1056;
 const ID_BTN_TEST_ACTION: usize = 1057;
+const ID_EDIT_ACTION_NAME: usize = 1058;
+const ID_BTN_DUP_ACTION: usize = 1059;
+const ID_BTN_MOVE_UP: usize = 1060;
+const ID_BTN_MOVE_DOWN: usize = 1061;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
@@ -147,6 +151,7 @@ struct AppWindowState {
     mode_cb: HWND,
     list_hwnd: HWND,
     type_combo: HWND,
+    action_name_edit: HWND,
     kb_key_label: HWND,
     key_combo: HWND,
     ctrl_label: HWND,
@@ -709,6 +714,9 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
     let Some(item) = st.controller.actions().get(index) else {
         return;
     };
+    let name_w = wide(item.name.as_deref().unwrap_or(""));
+    // SAFETY: `st.action_name_edit` is a valid EDIT control and `name_w` is NUL-terminated UTF-16.
+    let _ = unsafe { SetWindowTextW(st.action_name_edit, PCWSTR(name_w.as_ptr())) };
     match item.kind {
         EditableActionKind::Keyboard { chord } => {
             // SAFETY: Selects `Keyboard` (index 0) in `st.type_combo`.
@@ -1876,10 +1884,13 @@ unsafe extern "system" fn wnd_proc(
                         sync_editor_visibility(st);
                     }
                     ID_BTN_ADD => match parse_editor(st) {
-                        Ok(action) => match st.controller.add_action(action) {
-                            Ok(_) => sync_ui(st),
-                            Err(err) => show_error(st, err.to_string()),
-                        },
+                        Ok(action) => {
+                            let action = action.with_name(Some(get_edit_text(st.action_name_edit)));
+                            match st.controller.add_action(action) {
+                                Ok(_) => sync_ui(st),
+                                Err(err) => show_error(st, err.to_string()),
+                            }
+                        }
                         Err(msg) => show_error(st, msg),
                     },
                     ID_BTN_UPDATE => {
@@ -1888,11 +1899,78 @@ unsafe extern "system" fn wnd_proc(
                             return LRESULT(0);
                         };
                         match parse_editor(st) {
-                            Ok(action) => match st.controller.update_action(idx, action) {
-                                Ok(()) => sync_ui(st),
-                                Err(err) => show_error(st, err.to_string()),
-                            },
+                            Ok(action) => {
+                                let action =
+                                    action.with_name(Some(get_edit_text(st.action_name_edit)));
+                                match st.controller.update_action(idx, action) {
+                                    Ok(()) => sync_ui(st),
+                                    Err(err) => show_error(st, err.to_string()),
+                                }
+                            }
                             Err(msg) => show_error(st, msg),
+                        }
+                    }
+                    ID_BTN_DUP_ACTION => {
+                        let Some(idx) = selected_list_index(st.list_hwnd) else {
+                            show_error(st, "Select an action to duplicate.".to_string());
+                            return LRESULT(0);
+                        };
+                        match st.controller.duplicate_action(idx) {
+                            Ok(new_idx) => {
+                                sync_ui(st);
+                                // SAFETY: `st.list_hwnd` is a valid LISTBOX; selects duplicated row.
+                                let _ = unsafe {
+                                    SendMessageW(
+                                        st.list_hwnd,
+                                        LB_SETCURSEL,
+                                        Some(WPARAM(new_idx)),
+                                        Some(LPARAM(0)),
+                                    )
+                                };
+                            }
+                            Err(err) => show_error(st, err.to_string()),
+                        }
+                    }
+                    ID_BTN_MOVE_UP => {
+                        let Some(idx) = selected_list_index(st.list_hwnd) else {
+                            show_error(st, "Select an action to move.".to_string());
+                            return LRESULT(0);
+                        };
+                        match st.controller.move_action_up(idx) {
+                            Ok(new_idx) => {
+                                sync_ui(st);
+                                // SAFETY: `st.list_hwnd` is a valid LISTBOX; follows moved row.
+                                let _ = unsafe {
+                                    SendMessageW(
+                                        st.list_hwnd,
+                                        LB_SETCURSEL,
+                                        Some(WPARAM(new_idx)),
+                                        Some(LPARAM(0)),
+                                    )
+                                };
+                            }
+                            Err(err) => show_error(st, err.to_string()),
+                        }
+                    }
+                    ID_BTN_MOVE_DOWN => {
+                        let Some(idx) = selected_list_index(st.list_hwnd) else {
+                            show_error(st, "Select an action to move.".to_string());
+                            return LRESULT(0);
+                        };
+                        match st.controller.move_action_down(idx) {
+                            Ok(new_idx) => {
+                                sync_ui(st);
+                                // SAFETY: `st.list_hwnd` is a valid LISTBOX; follows moved row.
+                                let _ = unsafe {
+                                    SendMessageW(
+                                        st.list_hwnd,
+                                        LB_SETCURSEL,
+                                        Some(WPARAM(new_idx)),
+                                        Some(LPARAM(0)),
+                                    )
+                                };
+                            }
+                            Err(err) => show_error(st, err.to_string()),
                         }
                     }
                     ID_BTN_REMOVE => {
@@ -2441,6 +2519,48 @@ pub fn run_app() -> Result<(), String> {
         hinstance,
         font,
     );
+    create_child(
+        "BUTTON",
+        "Dup",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        512,
+        48,
+        44,
+        23,
+        hwnd,
+        ID_BTN_DUP_ACTION,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "\u{2191}",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        560,
+        48,
+        32,
+        23,
+        hwnd,
+        ID_BTN_MOVE_UP,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "\u{2193}",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        596,
+        48,
+        32,
+        23,
+        hwnd,
+        ID_BTN_MOVE_DOWN,
+        hinstance,
+        font,
+    );
     let list_hwnd = create_child(
         "LISTBOX",
         "",
@@ -2499,6 +2619,35 @@ pub fn run_app() -> Result<(), String> {
     }
     // SAFETY: Defaults `type_combo` to `Keyboard` (index 0).
     let _ = unsafe { SendMessageW(type_combo, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) };
+
+    create_child(
+        "STATIC",
+        "Name:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        158,
+        248,
+        40,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let action_name_edit = create_child(
+        "EDIT",
+        "",
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        200,
+        244,
+        206,
+        24,
+        hwnd,
+        ID_EDIT_ACTION_NAME,
+        hinstance,
+        font,
+    );
 
     let btn_capture = create_child(
         "BUTTON",
@@ -3688,6 +3837,7 @@ pub fn run_app() -> Result<(), String> {
         mode_cb,
         list_hwnd,
         type_combo,
+        action_name_edit,
         kb_key_label,
         key_combo,
         ctrl_label,

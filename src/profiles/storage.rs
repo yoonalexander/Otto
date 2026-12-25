@@ -376,6 +376,16 @@ pub fn serialize_store(store: &ProfileStore) -> String {
             let hold_ms = action.hold.as_millis() as u64;
             out.push_str("        {\n");
             out.push_str(&format!("          \"enabled\": {},\n", action.enabled));
+            if let Some(action_name) = action
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                out.push_str("          \"name\": ");
+                write_json_string(&mut out, action_name);
+                out.push_str(",\n");
+            }
 
             match &action.kind {
                 EditableActionKind::Keyboard { chord } => {
@@ -765,7 +775,24 @@ pub fn parse_store(input: &str) -> Result<ProfileStore, StorageError> {
                 }
             };
 
-            actions.push(action.with_trigger(trigger));
+            let action_name = match a_obj.iter().find(|(k, _)| k == "name") {
+                None | Some((_, JsonValue::Null)) => None,
+                Some((_, JsonValue::String(s))) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                }
+                Some(_) => {
+                    return Err(StorageError::Corrupt {
+                        detail: "action field 'name' must be a string or null".to_string(),
+                    });
+                }
+            };
+
+            actions.push(action.with_trigger(trigger).with_name(action_name));
         }
 
         profiles.push(Profile { id, name, actions });
@@ -1494,5 +1521,35 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn action_name_round_trips_and_missing_defaults_to_none() {
+        let mut store = ProfileStore::default_store();
+        store.active_profile_mut().actions = vec![
+            EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::Space),
+                Duration::from_secs(1),
+                Duration::ZERO,
+            )
+            .with_name(Some("Jump".to_string())),
+            EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::Enter),
+                Duration::from_secs(2),
+                Duration::ZERO,
+            ),
+        ];
+
+        let json = serialize_store(&store);
+        assert!(json.contains("\"name\": \"Jump\""));
+        let parsed = parse_store(&json).unwrap();
+        assert_eq!(parsed, store);
+        assert_eq!(
+            parsed.active_profile().actions[0].name.as_deref(),
+            Some("Jump")
+        );
+        assert_eq!(parsed.active_profile().actions[1].name, None);
     }
 }
