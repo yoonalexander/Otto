@@ -7,11 +7,12 @@ use windows::Win32::Foundation::{GetLastError, POINT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
+    SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, XBUTTON1, XBUTTON2,
 };
 
 use crate::input::mouse::{MouseButton, MouseEvent, MouseSink};
@@ -95,18 +96,23 @@ pub fn build_mouse_input(
     event: MouseEvent,
     bounds: VirtualDesktopBounds,
 ) -> Result<INPUT, BoundsError> {
-    let (dx, dy, dw_flags) = match event {
-        MouseEvent::ButtonDown(MouseButton::Left) => (0, 0, MOUSEEVENTF_LEFTDOWN),
-        MouseEvent::ButtonUp(MouseButton::Left) => (0, 0, MOUSEEVENTF_LEFTUP),
-        MouseEvent::ButtonDown(MouseButton::Right) => (0, 0, MOUSEEVENTF_RIGHTDOWN),
-        MouseEvent::ButtonUp(MouseButton::Right) => (0, 0, MOUSEEVENTF_RIGHTUP),
-        MouseEvent::ButtonDown(MouseButton::Middle) => (0, 0, MOUSEEVENTF_MIDDLEDOWN),
-        MouseEvent::ButtonUp(MouseButton::Middle) => (0, 0, MOUSEEVENTF_MIDDLEUP),
+    let (dx, dy, mouse_data, dw_flags) = match event {
+        MouseEvent::ButtonDown(MouseButton::Left) => (0, 0, 0, MOUSEEVENTF_LEFTDOWN),
+        MouseEvent::ButtonUp(MouseButton::Left) => (0, 0, 0, MOUSEEVENTF_LEFTUP),
+        MouseEvent::ButtonDown(MouseButton::Right) => (0, 0, 0, MOUSEEVENTF_RIGHTDOWN),
+        MouseEvent::ButtonUp(MouseButton::Right) => (0, 0, 0, MOUSEEVENTF_RIGHTUP),
+        MouseEvent::ButtonDown(MouseButton::Middle) => (0, 0, 0, MOUSEEVENTF_MIDDLEDOWN),
+        MouseEvent::ButtonUp(MouseButton::Middle) => (0, 0, 0, MOUSEEVENTF_MIDDLEUP),
+        MouseEvent::ButtonDown(MouseButton::X1) => (0, 0, u32::from(XBUTTON1), MOUSEEVENTF_XDOWN),
+        MouseEvent::ButtonUp(MouseButton::X1) => (0, 0, u32::from(XBUTTON1), MOUSEEVENTF_XUP),
+        MouseEvent::ButtonDown(MouseButton::X2) => (0, 0, u32::from(XBUTTON2), MOUSEEVENTF_XDOWN),
+        MouseEvent::ButtonUp(MouseButton::X2) => (0, 0, u32::from(XBUTTON2), MOUSEEVENTF_XUP),
         MouseEvent::MoveTo { x, y } => {
             let norm = normalize_virtual_desktop(x, y, bounds)?;
             (
                 norm.dx,
                 norm.dy,
+                0,
                 MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
             )
         }
@@ -118,7 +124,7 @@ pub fn build_mouse_input(
             mi: MOUSEINPUT {
                 dx,
                 dy,
-                mouseData: 0,
+                mouseData: mouse_data,
                 dwFlags: dw_flags,
                 time: 0,
                 dwExtraInfo: 0,
@@ -287,6 +293,30 @@ mod tests {
         // SAFETY: `up.r#type` was just verified to be `INPUT_MOUSE`, so reading `mi` is valid.
         let mi = unsafe { up.Anonymous.mi };
         assert_eq!(mi.dwFlags, MOUSEEVENTF_MIDDLEUP);
+
+        let x1_down = build_mouse_input(MouseEvent::ButtonDown(MouseButton::X1), bounds()).unwrap();
+        // SAFETY: `x1_down.r#type` is `INPUT_MOUSE`, so reading `mi` is valid.
+        let mi = unsafe { x1_down.Anonymous.mi };
+        assert_eq!(mi.dwFlags, MOUSEEVENTF_XDOWN);
+        assert_eq!(mi.mouseData, 1);
+
+        let x1_up = build_mouse_input(MouseEvent::ButtonUp(MouseButton::X1), bounds()).unwrap();
+        // SAFETY: `x1_up.r#type` is `INPUT_MOUSE`, so reading `mi` is valid.
+        let mi = unsafe { x1_up.Anonymous.mi };
+        assert_eq!(mi.dwFlags, MOUSEEVENTF_XUP);
+        assert_eq!(mi.mouseData, 1);
+
+        let x2_down = build_mouse_input(MouseEvent::ButtonDown(MouseButton::X2), bounds()).unwrap();
+        // SAFETY: `x2_down.r#type` is `INPUT_MOUSE`, so reading `mi` is valid.
+        let mi = unsafe { x2_down.Anonymous.mi };
+        assert_eq!(mi.dwFlags, MOUSEEVENTF_XDOWN);
+        assert_eq!(mi.mouseData, 2);
+
+        let x2_up = build_mouse_input(MouseEvent::ButtonUp(MouseButton::X2), bounds()).unwrap();
+        // SAFETY: `x2_up.r#type` is `INPUT_MOUSE`, so reading `mi` is valid.
+        let mi = unsafe { x2_up.Anonymous.mi };
+        assert_eq!(mi.dwFlags, MOUSEEVENTF_XUP);
+        assert_eq!(mi.mouseData, 2);
     }
 
     #[test]

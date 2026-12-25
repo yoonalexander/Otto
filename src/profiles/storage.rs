@@ -516,13 +516,11 @@ pub fn parse_store(input: &str) -> Result<ProfileStore, StorageError> {
                 }
                 "mouse" => {
                     let button_label = get_string(a_obj, "button")?;
-                    let button = MouseButton::ALL
-                        .iter()
-                        .copied()
-                        .find(|b| b.label() == button_label)
-                        .ok_or_else(|| StorageError::Corrupt {
+                    let button = MouseButton::parse_label(&button_label).ok_or_else(|| {
+                        StorageError::Corrupt {
                             detail: format!("unknown mouse button '{button_label}'"),
-                        })?;
+                        }
+                    })?;
                     let position = match get_field(a_obj, "position")? {
                         JsonValue::String(s) if s == "current" => MousePosition::Current,
                         JsonValue::Object(pos_obj) => {
@@ -1153,6 +1151,22 @@ mod tests {
                         MousePosition::Current,
                         false,
                         Duration::from_secs(10),
+                        Duration::ZERO,
+                    ),
+                    EditableAction::mouse(
+                        true,
+                        MouseButton::X1,
+                        MousePosition::Current,
+                        false,
+                        Duration::from_secs(3),
+                        Duration::ZERO,
+                    ),
+                    EditableAction::mouse(
+                        true,
+                        MouseButton::X2,
+                        MousePosition::Fixed { x: 10, y: 20 },
+                        false,
+                        Duration::from_secs(4),
                         Duration::ZERO,
                     ),
                 ],

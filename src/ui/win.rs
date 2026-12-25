@@ -32,10 +32,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
     WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
     WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SIZE,
-    WM_SYSKEYDOWN, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD,
-    WS_EX_LAYERED, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT,
+    WM_SIZE, WM_SYSKEYDOWN, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WNDCLASSEXW, WS_BORDER,
+    WS_CAPTION, WS_CHILD, WS_EX_LAYERED, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP,
+    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::PCWSTR;
 
@@ -99,6 +99,7 @@ const ID_CHK_FIXED_POS: usize = 1030;
 const ID_EDIT_MOUSE_X: usize = 1031;
 const ID_EDIT_MOUSE_Y: usize = 1032;
 const ID_CHK_RESTORE_CURSOR: usize = 1033;
+const ID_BTN_MOUSE_CAPTURE: usize = 1034;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
@@ -129,6 +130,7 @@ struct AppWindowState {
     mouse_y_label: HWND,
     mouse_y_edit: HWND,
     chk_restore_cursor: HWND,
+    btn_mouse_capture: HWND,
     btn_pick_pos: HWND,
     interval_edit: HWND,
     hold_edit: HWND,
@@ -226,6 +228,7 @@ fn sync_editor_visibility(st: &AppWindowState) {
         st.mouse_y_label,
         st.mouse_y_edit,
         st.chk_restore_cursor,
+        st.btn_mouse_capture,
         st.btn_pick_pos,
     ] {
         // SAFETY: Valid child control handle belonging to the main window.
@@ -681,6 +684,113 @@ fn open_capture_window(owner: HWND) {
     let _ = unsafe { SetFocus(Some(cap_hwnd)) };
 }
 
+unsafe extern "system" fn mouse_capture_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let captured = match msg {
+        WM_LBUTTONDOWN => Some(MouseButton::Left),
+        WM_RBUTTONDOWN => Some(MouseButton::Right),
+        WM_MBUTTONDOWN => Some(MouseButton::Middle),
+        WM_XBUTTONDOWN => match (wparam.0 >> 16) & 0xFFFF {
+            1 => Some(MouseButton::X1),
+            2 => Some(MouseButton::X2),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(button) = captured {
+        // SAFETY: Reads parent HWND stored in `GWLP_USERDATA` for this capture popup.
+        let owner = HWND(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut _);
+        if let Some(st) = window_state_mut(owner) {
+            if let Some(pos) = MouseButton::ALL.iter().position(|&b| b == button) {
+                // SAFETY: `st.mouse_btn_combo` is a valid COMBOBOX populated from `MouseButton::ALL`.
+                let _ = unsafe {
+                    SendMessageW(
+                        st.mouse_btn_combo,
+                        CB_SETCURSEL,
+                        Some(WPARAM(pos)),
+                        Some(LPARAM(0)),
+                    )
+                };
+            }
+            st.controller
+                .log_info(format!("Captured mouse button: {}", button.label()));
+            sync_ui(st);
+        }
+        // SAFETY: Closes the mouse capture popup window once capture completes.
+        let _ = unsafe { DestroyWindow(hwnd) };
+        return LRESULT(0);
+    }
+    match msg {
+        WM_KEYDOWN if VIRTUAL_KEY(wparam.0 as u16) == VK_ESCAPE => {
+            // SAFETY: Reads parent HWND stored in `GWLP_USERDATA` for this capture popup.
+            let owner = HWND(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut _);
+            if let Some(st) = window_state_mut(owner) {
+                st.controller.log_info("Mouse button capture cancelled.");
+                sync_ui(st);
+            }
+            // SAFETY: Closes the mouse capture popup cleanly.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            // SAFETY: Closes the mouse capture popup cleanly without exiting Otto.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            LRESULT(0)
+        }
+        // SAFETY: Delegates unhandled messages to default Win32 window procedure.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn open_mouse_capture_window(owner: HWND) {
+    // SAFETY: Queries the current module instance handle.
+    let Ok(hmodule) = (unsafe { GetModuleHandleW(None) }) else {
+        return;
+    };
+    let hinstance = HINSTANCE(hmodule.0);
+    let class_name = wide("OttoMouseCaptureWindow");
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(mouse_capture_wnd_proc),
+        hInstance: hinstance,
+        hbrBackground: HBRUSH((windows::Win32::Graphics::Gdi::COLOR_BTNFACE.0 + 1) as *mut _),
+        lpszClassName: PCWSTR(class_name.as_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: Safe to call repeatedly; returns 0 if class is already registered.
+    let _ = unsafe { RegisterClassExW(&wc) };
+
+    let title = wide("Press a mouse button… (Esc to cancel)");
+    // SAFETY: Creates a small owned capture popup window that receives mouse clicks directly.
+    let Ok(cap_hwnd) = (unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            380,
+            120,
+            Some(owner),
+            None,
+            Some(hinstance),
+            None,
+        )
+    }) else {
+        return;
+    };
+    // SAFETY: Stores owner HWND in capture window's `GWLP_USERDATA`.
+    unsafe { SetWindowLongPtrW(cap_hwnd, GWLP_USERDATA, owner.0 as isize) };
+    // SAFETY: Focuses the capture popup window so `Esc` and button presses arrive directly.
+    let _ = unsafe { SetForegroundWindow(cap_hwnd) };
+    let _ = unsafe { SetFocus(Some(cap_hwnd)) };
+}
+
 unsafe extern "system" fn picker_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -967,6 +1077,9 @@ unsafe extern "system" fn wnd_proc(
                     }
                     ID_BTN_CAPTURE => {
                         open_capture_window(hwnd);
+                    }
+                    ID_BTN_MOUSE_CAPTURE => {
+                        open_mouse_capture_window(hwnd);
                     }
                     ID_BTN_PICK_POS => {
                         open_picker_overlay(hwnd);
@@ -1484,6 +1597,20 @@ pub fn run_app() -> Result<(), String> {
         26,
         hwnd,
         ID_BTN_CAPTURE,
+        hinstance,
+        font,
+    );
+    let btn_mouse_capture = create_child(
+        "BUTTON",
+        "Capture",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        418,
+        242,
+        100,
+        26,
+        hwnd,
+        ID_BTN_MOUSE_CAPTURE,
         hinstance,
         font,
     );
@@ -2019,6 +2146,7 @@ pub fn run_app() -> Result<(), String> {
         mouse_y_label,
         mouse_y_edit,
         chk_restore_cursor,
+        btn_mouse_capture,
         btn_pick_pos,
         interval_edit,
         hold_edit,

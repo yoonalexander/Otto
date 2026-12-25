@@ -11,24 +11,46 @@ use std::time::Duration;
 use super::keyboard::MAX_HOLD;
 use super::sink::DispatchError;
 
-/// A standard mouse button.
+/// A standard mouse button, including side buttons (`Mouse 4` / `X1` and `Mouse 5` / `X2`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MouseButton {
     Left,
     Right,
     Middle,
+    X1,
+    X2,
 }
 
 impl MouseButton {
     /// All supported mouse buttons in canonical order.
-    pub const ALL: [MouseButton; 3] = [MouseButton::Left, MouseButton::Right, MouseButton::Middle];
+    pub const ALL: [MouseButton; 5] = [
+        MouseButton::Left,
+        MouseButton::Right,
+        MouseButton::Middle,
+        MouseButton::X1,
+        MouseButton::X2,
+    ];
 
-    /// Human-readable label, e.g. `"Left Click"`.
+    /// Human-readable label, e.g. `"Left"`, `"Mouse 4"`, `"Mouse 5"`.
     pub const fn label(self) -> &'static str {
         match self {
             MouseButton::Left => "Left",
             MouseButton::Right => "Right",
             MouseButton::Middle => "Middle",
+            MouseButton::X1 => "Mouse 4",
+            MouseButton::X2 => "Mouse 5",
+        }
+    }
+
+    /// Parses a mouse button label or common alias (case-insensitive).
+    pub fn parse_label(label: &str) -> Option<Self> {
+        match label.trim().to_ascii_lowercase().as_str() {
+            "left" => Some(MouseButton::Left),
+            "right" => Some(MouseButton::Right),
+            "middle" => Some(MouseButton::Middle),
+            "mouse 4" | "mouse4" | "x1" | "xbutton1" | "button 4" => Some(MouseButton::X1),
+            "mouse 5" | "mouse5" | "x2" | "xbutton2" | "button 5" => Some(MouseButton::X2),
+            _ => None,
         }
     }
 }

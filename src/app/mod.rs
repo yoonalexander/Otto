@@ -220,10 +220,7 @@ pub fn parse_mouse_action_fields(
     hold_secs: &str,
 ) -> Result<EditableAction, String> {
     let trimmed_btn = button_label.trim();
-    let button = MouseButton::ALL
-        .iter()
-        .copied()
-        .find(|b| b.label().eq_ignore_ascii_case(trimmed_btn))
+    let button = MouseButton::parse_label(trimmed_btn)
         .ok_or_else(|| format!("Unknown mouse button '{trimmed_btn}'."))?;
 
     let position = if fixed_pos {
@@ -1265,6 +1262,28 @@ mod tests {
         assert!(parse_mouse_action_fields("Left", true, "0", "xyz", false, "1", "0").is_err());
         assert!(parse_mouse_action_fields("Left", false, "", "", false, "0", "0").is_err());
         assert!(parse_mouse_action_fields("Left", false, "", "", false, "1", "4000").is_err());
+
+        let m4 = parse_mouse_action_fields("Mouse 4", false, "", "", false, "2", "0").unwrap();
+        assert!(matches!(
+            m4.kind,
+            EditableActionKind::Mouse {
+                button: MouseButton::X1,
+                ..
+            }
+        ));
+        let x1 = parse_mouse_action_fields("x1", false, "", "", false, "2", "0").unwrap();
+        assert_eq!(x1.kind, m4.kind);
+
+        let m5 = parse_mouse_action_fields("Button 5", false, "", "", false, "2", "0").unwrap();
+        assert!(matches!(
+            m5.kind,
+            EditableActionKind::Mouse {
+                button: MouseButton::X2,
+                ..
+            }
+        ));
+        let x2 = parse_mouse_action_fields("X2", false, "", "", false, "2", "0").unwrap();
+        assert_eq!(x2.kind, m5.kind);
     }
 
     #[test]
