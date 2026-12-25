@@ -3,6 +3,8 @@
 //! Pure types and [`DisplayProvider`] live in [`model`] (`#![forbid(unsafe_code)]`).
 //! Live Win32 enumeration lives in [`win`].
 
+pub mod color;
+pub mod color_win;
 pub mod coords;
 pub mod focus;
 pub mod focus_win;
@@ -10,6 +12,11 @@ pub mod model;
 pub mod picker;
 pub mod topology;
 pub mod win;
+
+pub use color::{
+    ColorMatchMode, MockScreenColorProvider, PixelCondition, RgbColor, ScreenColorProvider,
+};
+pub use color_win::WinScreenColorProvider;
 
 pub use coords::{
     CoordinateError, MonitorTarget, logical_to_physical, physical_to_logical, revalidate_targets,

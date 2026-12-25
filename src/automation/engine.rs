@@ -16,7 +16,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crate::display::{FocusLossPolicy, ForegroundProvider, TargetWindowRule};
+use crate::display::{
+    FocusLossPolicy, ForegroundProvider, PixelCondition, ScreenColorProvider, TargetWindowRule,
+};
 use crate::input::held::HeldInputs;
 use crate::input::keyboard::KeyboardAction;
 use crate::input::mouse::{HeldMouseButtons, MouseAction, MouseEvent, MousePosition, MouseSink};
@@ -298,6 +300,10 @@ pub struct ExecutionOptions {
     pub target_rule: Option<TargetWindowRule>,
     /// Hook-free foreground inspector paired with `target_rule`.
     pub foreground_provider: Option<Arc<dyn ForegroundProvider>>,
+    /// Optional pixel color condition checked before dispatching actions.
+    pub pixel_condition: Option<PixelCondition>,
+    /// Hook-free screen pixel sampler paired with `pixel_condition`.
+    pub color_provider: Option<Arc<dyn ScreenColorProvider>>,
 }
 
 impl fmt::Debug for ExecutionOptions {
@@ -311,6 +317,11 @@ impl fmt::Debug for ExecutionOptions {
             .field(
                 "foreground_provider",
                 &self.foreground_provider.as_ref().map(|_| "<provider>"),
+            )
+            .field("pixel_condition", &self.pixel_condition)
+            .field(
+                "color_provider",
+                &self.color_provider.as_ref().map(|_| "<provider>"),
             )
             .finish()
     }
@@ -801,6 +812,19 @@ enum FocusCheckOutcome {
     Shutdown(ShutdownNotice),
 }
 
+fn check_pixel_condition(options: &ExecutionOptions) -> bool {
+    let Some(cond) = options.pixel_condition.as_ref() else {
+        return true;
+    };
+    let Some(provider) = options.color_provider.as_ref() else {
+        return true;
+    };
+    // Fail safe: if sampling returns `None`, skip dispatch rather than blindly clicking.
+    provider
+        .pixel_at(cond.x, cond.y)
+        .is_some_and(|rgb| cond.matches(rgb))
+}
+
 fn check_focus_guard(
     control: &Control,
     options: &ExecutionOptions,
@@ -921,6 +945,9 @@ fn run_generation(
                 FocusCheckOutcome::Ended => return None,
                 FocusCheckOutcome::Shutdown(exit) => return Some(exit),
             }
+            if !check_pixel_condition(&options) {
+                continue;
+            }
             match execute_chain(
                 control,
                 res,
@@ -989,6 +1016,9 @@ fn run_generation(
                 FocusCheckOutcome::BreakBatch => break,
                 FocusCheckOutcome::Ended => return None,
                 FocusCheckOutcome::Shutdown(exit) => return Some(exit),
+            }
+            if !check_pixel_condition(&options) {
+                continue;
             }
             match execute_chain(
                 control,
@@ -2908,6 +2938,76 @@ mod tests {
         ));
         assert_eq!(
             engine_pause.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+    }
+
+    #[test]
+    fn pixel_condition_skips_when_unmatched_or_none_and_dispatches_on_match() {
+        use crate::display::{ColorMatchMode, MockScreenColorProvider, RgbColor};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountKb(Arc<AtomicUsize>);
+        impl InputSink for CountKb {
+            fn dispatch(&mut self, events: &[InputEvent]) -> Result<(), DispatchError> {
+                if !events.is_empty() {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(())
+            }
+        }
+
+        let target_rgb = RgbColor::new(0x00, 0xFF, 0x00);
+        let color_provider = Arc::new(MockScreenColorProvider::new(None));
+        let count = Arc::new(AtomicUsize::new(0));
+        let engine = EngineHandle::spawn(
+            Box::new(CountKb(Arc::clone(&count))),
+            Box::new(MonotonicClock::new()),
+        );
+        let plan = IntervalPlan::new(vec![
+            IntervalAction::keyboard(
+                0,
+                KeyboardAction::press(KeyChord::key(Key::Space)),
+                Duration::from_millis(15),
+            )
+            .unwrap(),
+        ])
+        .unwrap()
+        .with_options(ExecutionOptions {
+            pixel_condition: Some(PixelCondition {
+                x: 10,
+                y: 20,
+                color: target_rgb,
+                tolerance: 5,
+                mode: ColorMatchMode::Equals,
+            }),
+            color_provider: Some(color_provider.clone()),
+            immediate_first: true,
+            ..ExecutionOptions::default()
+        });
+
+        let run_gen = engine.start(plan).unwrap();
+        // Unreadable (`None`) fails safe: 0 dispatches.
+        thread::sleep(Duration::from_millis(40));
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+
+        // Wrong color: still 0 dispatches.
+        color_provider.set(Some(RgbColor::new(0xFF, 0x00, 0x00)));
+        thread::sleep(Duration::from_millis(40));
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+
+        // Matching color (within tolerance): dispatches promptly.
+        color_provider.set(Some(RgbColor::new(0x02, 0xFD, 0x03)));
+        let wait_start = Instant::now();
+        while count.load(Ordering::SeqCst) == 0 && wait_start.elapsed() < Duration::from_secs(1) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(count.load(Ordering::SeqCst) >= 1);
+
+        engine.stop(run_gen);
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+        assert_eq!(
+            engine.shutdown(Duration::from_secs(1)),
             ShutdownResult::Clean
         );
     }

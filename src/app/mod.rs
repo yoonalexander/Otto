@@ -21,8 +21,8 @@ pub use crate::automation::engine::{
     ActionTrigger, DEFAULT_CLICK_SPACING, ExecutionOptions, MAX_CLICKS, WallClock,
 };
 use crate::display::{
-    DisplayProvider, ForegroundProvider, MonitorTarget, TargetWindowRule, TopologyGuard,
-    TopologyStatus,
+    DisplayProvider, ForegroundProvider, MonitorTarget, PixelCondition, ScreenColorProvider,
+    TargetWindowRule, TopologyGuard, TopologyStatus,
 };
 use crate::hotkeys::conflict::{
     ControlHotkeyRole, HotkeyBinding, HotkeyConflict, validate_actions_against_hotkeys,
@@ -548,6 +548,8 @@ pub fn parse_execution_options(
         immediate_first,
         target_rule: None,
         foreground_provider: None,
+        pixel_condition: None,
+        color_provider: None,
     })
 }
 
@@ -999,6 +1001,8 @@ pub struct AppController {
     execution_options: ExecutionOptions,
     target_rule: Option<TargetWindowRule>,
     foreground_provider: Option<Arc<dyn ForegroundProvider>>,
+    pixel_condition: Option<PixelCondition>,
+    color_provider: Option<Arc<dyn ScreenColorProvider>>,
     schedule_plan: SchedulePlan,
     wall_clock: Arc<dyn WallClock>,
     hotkeys: Vec<HotkeyBinding>,
@@ -1049,6 +1053,8 @@ impl AppController {
             execution_options: ExecutionOptions::default(),
             target_rule: None,
             foreground_provider: None,
+            pixel_condition: None,
+            color_provider: None,
             schedule_plan: default_schedule_plan(),
             wall_clock: Arc::new(FallbackWallClock),
             hotkeys: HotkeyBinding::default_bindings(),
@@ -1153,6 +1159,22 @@ impl AppController {
     /// Installs the hook-free [`ForegroundProvider`] used when a target-window rule is active.
     pub fn set_foreground_provider(&mut self, provider: Arc<dyn ForegroundProvider>) {
         self.foreground_provider = Some(provider);
+    }
+
+    pub fn pixel_condition(&self) -> Option<&PixelCondition> {
+        self.pixel_condition.as_ref()
+    }
+
+    /// Updates the optional screen-pixel color condition (Idle-only).
+    pub fn set_pixel_condition(&mut self, cond: Option<PixelCondition>) -> Result<(), AppError> {
+        self.ensure_idle()?;
+        self.pixel_condition = cond;
+        Ok(())
+    }
+
+    /// Installs the hook-free [`ScreenColorProvider`] used when a pixel condition is active.
+    pub fn set_color_provider(&mut self, provider: Arc<dyn ScreenColorProvider>) {
+        self.color_provider = Some(provider);
     }
 
     pub fn schedule_plan(&self) -> &SchedulePlan {
@@ -1995,6 +2017,8 @@ impl AppController {
                 let mut opts = self.execution_options.clone();
                 opts.target_rule = self.target_rule.clone();
                 opts.foreground_provider = self.foreground_provider.clone();
+                opts.pixel_condition = self.pixel_condition;
+                opts.color_provider = self.color_provider.clone();
                 let plan = match self.rebuild_plan() {
                     Ok(p) => p.with_options(opts),
                     Err(err) => {

@@ -55,8 +55,9 @@ use crate::app::{
 use crate::automation::control::Phase;
 use crate::display::win::WinDisplayProvider;
 use crate::display::{
-    DisplayProvider, FocusLossPolicy, MonitorTarget, PickerOutcome, TargetWindowRule,
-    WinForegroundProvider, confirm_pick,
+    ColorMatchMode, DisplayProvider, FocusLossPolicy, MonitorTarget, PickerOutcome, PixelCondition,
+    RgbColor, ScreenColorProvider, TargetWindowRule, WinForegroundProvider, WinScreenColorProvider,
+    confirm_pick,
 };
 use crate::hotkeys::backend::{HotkeyEvent, hotkey_id, role_from_id};
 use crate::hotkeys::conflict::{ControlHotkeyRole, HotkeyBinding, HotkeyModifiers};
@@ -168,6 +169,16 @@ const ID_TGT_POLICY_COMBO: usize = 1082;
 const ID_TGT_APPLY: usize = 1083;
 const ID_TGT_CLEAR: usize = 1084;
 const ID_TGT_CANCEL: usize = 1085;
+const ID_BTN_PIXEL_COND: usize = 1086;
+const ID_PX_X_EDIT: usize = 1087;
+const ID_PX_Y_EDIT: usize = 1088;
+const ID_PX_HEX_EDIT: usize = 1089;
+const ID_PX_TOL_EDIT: usize = 1090;
+const ID_PX_MODE_COMBO: usize = 1091;
+const ID_PX_SAMPLE: usize = 1092;
+const ID_PX_APPLY: usize = 1093;
+const ID_PX_CLEAR: usize = 1094;
+const ID_PX_CANCEL: usize = 1095;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
@@ -2022,6 +2033,532 @@ fn open_hotkeys_window(owner: HWND, bindings: &[HotkeyBinding]) {
     );
 }
 
+unsafe extern "system" fn color_sample_overlay_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_LBUTTONDOWN => {
+            // SAFETY: Target dialog HWND was stored in `GWLP_USERDATA` on creation.
+            let dlg_raw = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+            let dlg = HWND(dlg_raw as *mut _);
+            let pos = query_cursor_pos().ok();
+            // CRITICAL: Hide and destroy the semi-transparent overlay BEFORE sampling
+            // so the overlay never tints the sampled RGB pixel color.
+            // SAFETY: Hides and destroys this overlay window.
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                let _ = DestroyWindow(hwnd);
+            }
+            if let Some((sx, sy)) = pos {
+                let sampled = WinScreenColorProvider::new().pixel_at(sx, sy);
+                // SAFETY: Populates valid child EDIT controls on the owning dialog.
+                unsafe {
+                    if let Ok(x_ed) = GetDlgItem(Some(dlg), ID_PX_X_EDIT as i32) {
+                        let w = wide(&sx.to_string());
+                        let _ = SetWindowTextW(x_ed, PCWSTR(w.as_ptr()));
+                    }
+                    if let Ok(y_ed) = GetDlgItem(Some(dlg), ID_PX_Y_EDIT as i32) {
+                        let w = wide(&sy.to_string());
+                        let _ = SetWindowTextW(y_ed, PCWSTR(w.as_ptr()));
+                    }
+                    if let Some(rgb) = sampled
+                        && let Ok(h_ed) = GetDlgItem(Some(dlg), ID_PX_HEX_EDIT as i32)
+                    {
+                        let w = wide(&rgb.to_hex());
+                        let _ = SetWindowTextW(h_ed, PCWSTR(w.as_ptr()));
+                    }
+                    let _ = ShowWindow(dlg, SW_SHOW);
+                    let _ = SetForegroundWindow(dlg);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN | WM_RBUTTONDOWN => {
+            if msg == WM_RBUTTONDOWN || (wparam.0 as u16) == VK_ESCAPE.0 {
+                // SAFETY: Target dialog HWND was stored in `GWLP_USERDATA` on creation.
+                let dlg_raw = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+                let dlg = HWND(dlg_raw as *mut _);
+                // SAFETY: Cancels overlay and restores dialog.
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                    let _ = ShowWindow(dlg, SW_SHOW);
+                    let _ = SetForegroundWindow(dlg);
+                }
+                return LRESULT(0);
+            }
+            LRESULT(0)
+        }
+        // SAFETY: Delegates unhandled messages to default Win32 window procedure.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn open_color_sample_overlay(dlg: HWND) {
+    // SAFETY: Queries current module instance handle.
+    let Ok(hmodule) = (unsafe { GetModuleHandleW(None) }) else {
+        return;
+    };
+    let hinstance = HINSTANCE(hmodule.0);
+    // SAFETY: Loads standard crosshair cursor.
+    let cursor = unsafe { LoadCursorW(None, IDC_CROSS) }.unwrap_or_default();
+    let class_name = wide("OttoColorSampleOverlay");
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(color_sample_overlay_proc),
+        hInstance: hinstance,
+        hCursor: cursor,
+        hbrBackground: HBRUSH((windows::Win32::Graphics::Gdi::COLOR_WINDOWTEXT.0 + 1) as *mut _),
+        lpszClassName: PCWSTR(class_name.as_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: Safe to call repeatedly.
+    let _ = unsafe { RegisterClassExW(&wc) };
+
+    let bounds = query_virtual_desktop_bounds()
+        .map(|b| (b.left, b.top, b.width, b.height))
+        .unwrap_or((0, 0, 1920, 1080));
+    // SAFETY: Hides dialog so user can click underneath, then shows topmost overlay.
+    let _ = unsafe { ShowWindow(dlg, SW_HIDE) };
+    let Ok(overlay) = (unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_LAYERED,
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR::null(),
+            WS_POPUP | WS_VISIBLE,
+            bounds.0,
+            bounds.1,
+            bounds.2,
+            bounds.3,
+            Some(dlg),
+            None,
+            Some(hinstance),
+            None,
+        )
+    }) else {
+        // SAFETY: Restores dialog if overlay creation failed.
+        let _ = unsafe { ShowWindow(dlg, SW_SHOW) };
+        return;
+    };
+    // SAFETY: Stores dialog HWND in overlay's `GWLP_USERDATA` and sets translucent alpha.
+    unsafe {
+        SetWindowLongPtrW(overlay, GWLP_USERDATA, dlg.0 as isize);
+        let _ = SetLayeredWindowAttributes(overlay, COLORREF(0), 60, LWA_ALPHA);
+        let _ = SetForegroundWindow(overlay);
+        let _ = SetFocus(Some(overlay));
+    }
+}
+
+unsafe extern "system" fn pixel_cond_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let id = wparam.0 & 0xFFFF;
+            match id {
+                ID_PX_SAMPLE => {
+                    open_color_sample_overlay(hwnd);
+                    LRESULT(0)
+                }
+                ID_PX_APPLY | ID_PX_CLEAR => {
+                    // SAFETY: Owner HWND was stored in `GWLP_USERDATA` on creation.
+                    let owner_raw = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+                    let owner = HWND(owner_raw as *mut _);
+                    // SAFETY: Retrieves live `AppWindowState` pointer from owner.
+                    let st_ptr =
+                        unsafe { GetWindowLongPtrW(owner, GWLP_USERDATA) } as *mut AppWindowState;
+                    if !st_ptr.is_null() {
+                        // SAFETY: Main UI thread owns `AppWindowState` exclusively.
+                        let st = unsafe { &mut *st_ptr };
+                        if id == ID_PX_CLEAR {
+                            match st.controller.set_pixel_condition(None) {
+                                Ok(()) => {
+                                    st.controller.log_info("Pixel condition cleared.");
+                                    sync_ui(st);
+                                    // SAFETY: Closes dialog after clearing.
+                                    let _ = unsafe { DestroyWindow(hwnd) };
+                                }
+                                Err(err) => show_error(st, err.to_string()),
+                            }
+                        } else {
+                            let parse_res = (|| -> Result<PixelCondition, String> {
+                                // SAFETY: Queries valid dialog child EDIT/COMBOBOX controls.
+                                let x_str = unsafe { GetDlgItem(Some(hwnd), ID_PX_X_EDIT as i32) }
+                                    .map(get_edit_text)
+                                    .unwrap_or_default();
+                                // SAFETY: Queries valid dialog child EDIT control.
+                                let y_str = unsafe { GetDlgItem(Some(hwnd), ID_PX_Y_EDIT as i32) }
+                                    .map(get_edit_text)
+                                    .unwrap_or_default();
+                                // SAFETY: Queries valid dialog child EDIT control.
+                                let hex_str =
+                                    unsafe { GetDlgItem(Some(hwnd), ID_PX_HEX_EDIT as i32) }
+                                        .map(get_edit_text)
+                                        .unwrap_or_default();
+                                // SAFETY: Queries valid dialog child EDIT control.
+                                let tol_str =
+                                    unsafe { GetDlgItem(Some(hwnd), ID_PX_TOL_EDIT as i32) }
+                                        .map(get_edit_text)
+                                        .unwrap_or_default();
+                                // SAFETY: Queries valid dialog child COMBOBOX.
+                                let mode_idx =
+                                    unsafe { GetDlgItem(Some(hwnd), ID_PX_MODE_COMBO as i32) }
+                                        .map(|cb| {
+                                            // SAFETY: Reads selected index.
+                                            unsafe {
+                                                SendMessageW(
+                                                    cb,
+                                                    CB_GETCURSEL,
+                                                    Some(WPARAM(0)),
+                                                    Some(LPARAM(0)),
+                                                )
+                                            }
+                                            .0
+                                        })
+                                        .unwrap_or(0);
+                                let x: i32 = x_str
+                                    .trim()
+                                    .parse()
+                                    .map_err(|_| "X must be a valid integer.".to_string())?;
+                                let y: i32 = y_str
+                                    .trim()
+                                    .parse()
+                                    .map_err(|_| "Y must be a valid integer.".to_string())?;
+                                let color = RgbColor::from_hex(&hex_str)?;
+                                let tolerance: u8 = tol_str
+                                    .trim()
+                                    .parse()
+                                    .map_err(|_| "Tolerance must be 0-255.".to_string())?;
+                                let mode = if mode_idx == 1 {
+                                    ColorMatchMode::NotEquals
+                                } else {
+                                    ColorMatchMode::Equals
+                                };
+                                Ok(PixelCondition {
+                                    x,
+                                    y,
+                                    color,
+                                    tolerance,
+                                    mode,
+                                })
+                            })();
+                            match parse_res {
+                                Ok(cond) => match st.controller.set_pixel_condition(Some(cond)) {
+                                    Ok(()) => {
+                                        st.controller.log_info(format!(
+                                            "Pixel condition set: {}.",
+                                            cond.summary()
+                                        ));
+                                        sync_ui(st);
+                                        // SAFETY: Closes dialog after applying.
+                                        let _ = unsafe { DestroyWindow(hwnd) };
+                                    }
+                                    Err(err) => show_error(st, err.to_string()),
+                                },
+                                Err(msg) => show_error(st, msg),
+                            }
+                        }
+                    }
+                    LRESULT(0)
+                }
+                ID_PX_CANCEL => {
+                    // SAFETY: Closes dialog without applying changes.
+                    let _ = unsafe { DestroyWindow(hwnd) };
+                    LRESULT(0)
+                }
+                _ => LRESULT(0),
+            }
+        }
+        WM_CLOSE => {
+            // SAFETY: Closes dialog cleanly on title-bar X.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            LRESULT(0)
+        }
+        // SAFETY: Delegates unhandled messages to default Win32 window procedure.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn open_pixel_cond_window(owner: HWND, current: Option<&PixelCondition>) {
+    // SAFETY: Queries current module instance handle.
+    let Ok(hmodule) = (unsafe { GetModuleHandleW(None) }) else {
+        return;
+    };
+    let hinstance = HINSTANCE(hmodule.0);
+    // SAFETY: Retrieves default GUI font stock object.
+    let font = unsafe { GetStockObject(DEFAULT_GUI_FONT) }.0 as isize;
+    let class_name = wide("OttoPixelConditionWindow");
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(pixel_cond_wnd_proc),
+        hInstance: hinstance,
+        hbrBackground: HBRUSH((windows::Win32::Graphics::Gdi::COLOR_BTNFACE.0 + 1) as *mut _),
+        lpszClassName: PCWSTR(class_name.as_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: Safe to call repeatedly.
+    let _ = unsafe { RegisterClassExW(&wc) };
+
+    let title = wide("Pixel Color Condition");
+    // SAFETY: Creates compact owned popup dialog.
+    let Ok(dlg) = (unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            370,
+            200,
+            Some(owner),
+            None,
+            Some(hinstance),
+            None,
+        )
+    }) else {
+        return;
+    };
+    // SAFETY: Stores owner HWND in dialog's `GWLP_USERDATA`.
+    unsafe { SetWindowLongPtrW(dlg, GWLP_USERDATA, owner.0 as isize) };
+
+    let x_s = current
+        .map(|c| c.x.to_string())
+        .unwrap_or_else(|| "0".to_string());
+    let y_s = current
+        .map(|c| c.y.to_string())
+        .unwrap_or_else(|| "0".to_string());
+    let hex_s = current
+        .map(|c| c.color.to_hex())
+        .unwrap_or_else(|| "#FFFFFF".to_string());
+    let tol_s = current
+        .map(|c| c.tolerance.to_string())
+        .unwrap_or_else(|| "10".to_string());
+
+    create_child(
+        "STATIC",
+        "X:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        14,
+        18,
+        20,
+        20,
+        dlg,
+        0,
+        hinstance,
+        font,
+    );
+    create_child(
+        "EDIT",
+        &x_s,
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        36,
+        14,
+        70,
+        24,
+        dlg,
+        ID_PX_X_EDIT,
+        hinstance,
+        font,
+    );
+    create_child(
+        "STATIC",
+        "Y:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        118,
+        18,
+        20,
+        20,
+        dlg,
+        0,
+        hinstance,
+        font,
+    );
+    create_child(
+        "EDIT",
+        &y_s,
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        140,
+        14,
+        70,
+        24,
+        dlg,
+        ID_PX_Y_EDIT,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "Sample",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        224,
+        13,
+        114,
+        26,
+        dlg,
+        ID_PX_SAMPLE,
+        hinstance,
+        font,
+    );
+
+    create_child(
+        "STATIC",
+        "Color (#RRGGBB):",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        14,
+        54,
+        108,
+        20,
+        dlg,
+        0,
+        hinstance,
+        font,
+    );
+    create_child(
+        "EDIT",
+        &hex_s,
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        124,
+        50,
+        90,
+        24,
+        dlg,
+        ID_PX_HEX_EDIT,
+        hinstance,
+        font,
+    );
+    create_child(
+        "STATIC",
+        "Tol:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        224,
+        54,
+        28,
+        20,
+        dlg,
+        0,
+        hinstance,
+        font,
+    );
+    create_child(
+        "EDIT",
+        &tol_s,
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        254,
+        50,
+        84,
+        24,
+        dlg,
+        ID_PX_TOL_EDIT,
+        hinstance,
+        font,
+    );
+
+    create_child(
+        "STATIC",
+        "Mode:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        14,
+        90,
+        44,
+        20,
+        dlg,
+        0,
+        hinstance,
+        font,
+    );
+    let mode_cb = create_child(
+        "COMBOBOX",
+        "",
+        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
+        WINDOW_EX_STYLE(0),
+        62,
+        86,
+        120,
+        100,
+        dlg,
+        ID_PX_MODE_COMBO,
+        hinstance,
+        font,
+    );
+    for m in ColorMatchMode::ALL {
+        let s = wide(m.label());
+        // SAFETY: Valid COMBOBOX and NUL-terminated UTF-16.
+        let _ = unsafe {
+            SendMessageW(
+                mode_cb,
+                CB_ADDSTRING,
+                Some(WPARAM(0)),
+                Some(LPARAM(s.as_ptr() as isize)),
+            )
+        };
+    }
+    let m_idx = match current.map(|c| c.mode).unwrap_or_default() {
+        ColorMatchMode::Equals => 0,
+        ColorMatchMode::NotEquals => 1,
+    };
+    // SAFETY: Selects active mode.
+    let _ = unsafe { SendMessageW(mode_cb, CB_SETCURSEL, Some(WPARAM(m_idx)), Some(LPARAM(0))) };
+
+    create_child(
+        "BUTTON",
+        "Apply",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        108,
+        126,
+        72,
+        26,
+        dlg,
+        ID_PX_APPLY,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "Clear",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        186,
+        126,
+        72,
+        26,
+        dlg,
+        ID_PX_CLEAR,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "Cancel",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        264,
+        126,
+        74,
+        26,
+        dlg,
+        ID_PX_CANCEL,
+        hinstance,
+        font,
+    );
+}
+
 unsafe extern "system" fn target_app_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -2854,6 +3391,10 @@ unsafe extern "system" fn wnd_proc(
                         let current = st.controller.target_rule().cloned();
                         open_target_app_window(hwnd, current.as_ref());
                     }
+                    ID_BTN_PIXEL_COND => {
+                        let current = st.controller.pixel_condition().copied();
+                        open_pixel_cond_window(hwnd, current.as_ref());
+                    }
                     ID_BTN_REMOVE => {
                         let Some(idx) = selected_list_index(st.list_hwnd) else {
                             show_error(st, "Select an action to remove.".to_string());
@@ -3233,6 +3774,7 @@ pub fn run_app() -> Result<(), String> {
     );
     controller.set_wall_clock(std::sync::Arc::new(WinWallClock));
     controller.set_foreground_provider(std::sync::Arc::new(WinForegroundProvider::new()));
+    controller.set_color_provider(std::sync::Arc::new(WinScreenColorProvider::new()));
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
@@ -4606,6 +5148,20 @@ pub fn run_app() -> Result<(), String> {
         22,
         hwnd,
         ID_CHK_IMMEDIATE_FIRST,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "Color",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        554,
+        384,
+        74,
+        24,
+        hwnd,
+        ID_BTN_PIXEL_COND,
         hinstance,
         font,
     );
