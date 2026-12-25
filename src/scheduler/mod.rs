@@ -3,4 +3,5 @@
 
 pub mod clock;
 pub mod interval;
+pub mod schedule;
 pub mod sequence;
