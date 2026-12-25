@@ -18,7 +18,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::input::mouse::{MouseButton, MouseEvent, MouseSink};
 use crate::input::sink::DispatchError;
 
-use super::mouse_math::{BoundsError, VirtualDesktopBounds, normalize_virtual_desktop};
+use super::mouse_math::{
+    BoundsError, VirtualDesktopBounds, normalize_virtual_desktop, validate_point_in_bounds,
+};
 
 /// Raw return count and optional last error code from a single `SendInput` call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +115,7 @@ pub fn build_mouse_input_with_cursor(
         MouseEvent::ButtonDown(MouseButton::X2) => (0, 0, u32::from(XBUTTON2), MOUSEEVENTF_XDOWN),
         MouseEvent::ButtonUp(MouseButton::X2) => (0, 0, u32::from(XBUTTON2), MOUSEEVENTF_XUP),
         MouseEvent::MoveTo { x, y } => {
+            validate_point_in_bounds(x, y, bounds)?;
             let norm = normalize_virtual_desktop(x, y, bounds)?;
             (
                 norm.dx,
@@ -384,6 +387,24 @@ mod tests {
             mi.dwFlags,
             MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
         );
+    }
+
+    #[test]
+    fn dispatch_mouse_with_rejects_out_of_bounds_move_to() {
+        let mut sender = ScriptedMouseSender::new(MouseSendOutcome {
+            sent: 1,
+            last_error: None,
+        });
+        let err = dispatch_mouse_with(
+            &[MouseEvent::MoveTo { x: 5000, y: 500 }],
+            bounds(),
+            None,
+            &mut sender,
+        )
+        .unwrap_err();
+        assert!(matches!(err, DispatchError::Failed { .. }));
+        assert!(err.to_string().contains("outside virtual desktop bounds"));
+        assert_eq!(sender.calls, 0);
     }
 
     #[test]

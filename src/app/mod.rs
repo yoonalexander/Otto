@@ -189,6 +189,13 @@ impl EditableAction {
                     format!("after #{}, delay {:?}", target_index + 1, delay)
                 }
             }
+            ActionTrigger::Broken {
+                deleted_target_1based,
+            } => {
+                format!(
+                    "Broken link: target #{deleted_target_1based} deleted — fix or delete this action"
+                )
+            }
         };
         if self.hold.is_zero() {
             format!("{flag} {}. {target} ({timing})", index + 1)
@@ -906,22 +913,22 @@ impl AppController {
             removed.summary()
         ));
 
-        // Adjust triggers referencing actions after `index`, and reset any trigger that
-        // pointed directly at the deleted action so it never silently targets another row.
+        // Adjust triggers referencing actions after `index`, and mark any trigger that
+        // pointed directly at the deleted action as `Broken` so Otto never silently
+        // converts it into an unintended repeating `Interval` action.
         for (i, item) in self.actions.iter_mut().enumerate() {
             match item.trigger {
-                ActionTrigger::Interval => {}
+                ActionTrigger::Interval | ActionTrigger::Broken { .. } => {}
                 ActionTrigger::Before {
                     target_index,
                     delay,
                 } => {
                     if target_index == index {
-                        item.trigger = ActionTrigger::Interval;
-                        if item.interval.is_zero() {
-                            item.interval = Duration::from_secs(1);
-                        }
+                        item.trigger = ActionTrigger::Broken {
+                            deleted_target_1based: index + 1,
+                        };
                         self.log.warn(format!(
-                            "Action {} targeted removed action {}; reset to On interval.",
+                            "Action {} targeted removed action {}; marked Broken link (fix or delete before starting).",
                             i + 1,
                             index + 1
                         ));
@@ -937,12 +944,11 @@ impl AppController {
                     delay,
                 } => {
                     if target_index == index {
-                        item.trigger = ActionTrigger::Interval;
-                        if item.interval.is_zero() {
-                            item.interval = Duration::from_secs(1);
-                        }
+                        item.trigger = ActionTrigger::Broken {
+                            deleted_target_1based: index + 1,
+                        };
                         self.log.warn(format!(
-                            "Action {} targeted removed action {}; reset to On interval.",
+                            "Action {} targeted removed action {}; marked Broken link (fix or delete before starting).",
                             i + 1,
                             index + 1
                         ));
@@ -993,8 +999,32 @@ impl AppController {
     }
 
     fn rebuild_plan(&mut self) -> Result<IntervalPlan, AppError> {
-        let all_triggers: Vec<ActionTrigger> = self.actions.iter().map(|a| a.trigger).collect();
-        validate_triggers(&all_triggers).map_err(AppError::Validation)?;
+        // Reject any enabled broken link clearly before running full trigger validation.
+        for (orig_idx, item) in self.actions.iter().enumerate() {
+            if item.enabled
+                && let ActionTrigger::Broken {
+                    deleted_target_1based,
+                } = item.trigger
+            {
+                return Err(AppError::Validation(format!(
+                    "Action {} has a broken link (target #{deleted_target_1based} was deleted). Fix or disable it before starting.",
+                    orig_idx + 1
+                )));
+            }
+        }
+
+        let enabled_triggers: Vec<ActionTrigger> = self
+            .actions
+            .iter()
+            .map(|a| {
+                if a.enabled {
+                    a.trigger
+                } else {
+                    ActionTrigger::Interval
+                }
+            })
+            .collect();
+        validate_triggers(&enabled_triggers).map_err(AppError::Validation)?;
 
         // Map original action indices -> compact indices inside `enabled_items`.
         let mut index_map: Vec<Option<usize>> = Vec::with_capacity(self.actions.len());
@@ -1019,6 +1049,14 @@ impl AppController {
                 ActionTrigger::Interval => {
                     has_enabled_root = true;
                     ActionTrigger::Interval
+                }
+                ActionTrigger::Broken {
+                    deleted_target_1based,
+                } => {
+                    return Err(AppError::Validation(format!(
+                        "Action {} has a broken link (target #{deleted_target_1based} was deleted). Fix or disable it before starting.",
+                        orig_idx + 1
+                    )));
                 }
                 ActionTrigger::Before {
                     target_index,
@@ -1750,7 +1788,7 @@ mod tests {
         assert!(ctrl.snapshot().actions[2].contains("after #2"));
         assert!(ctrl.snapshot().actions[3].contains("before #1"));
 
-        // Removing #1 resets #4 (which targeted #1) to Interval, and shifts #3's target 1 -> 0.
+        // Removing #1 marks #4 (which targeted #1) as Broken (NOT Interval), and shifts #3's target 1 -> 0.
         ctrl.remove_action(0).unwrap();
         assert_eq!(
             ctrl.actions()[1].trigger,
@@ -1759,8 +1797,16 @@ mod tests {
                 delay: Duration::from_millis(100)
             }
         );
-        assert_eq!(ctrl.actions()[2].trigger, ActionTrigger::Interval);
-        assert!(ctrl.actions()[2].interval > Duration::ZERO);
+        assert_eq!(
+            ctrl.actions()[2].trigger,
+            ActionTrigger::Broken {
+                deleted_target_1based: 1
+            }
+        );
+        assert!(ctrl.snapshot().actions[2].contains("Broken link"));
+        // Starting while an enabled Broken link exists must fail.
+        assert!(matches!(ctrl.start(), Err(AppError::Validation(_))));
+        assert_eq!(ctrl.snapshot().phase, Phase::Idle);
 
         assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
     }

@@ -223,10 +223,27 @@ pub fn save_atomic(location: &StorageLocation, store: &ProfileStore) -> Result<(
     Ok(())
 }
 
-/// Loads `location.config_path` with resilient handling for missing, corrupt, and newer
-/// schema-version files.
+/// Loads `location.config_path` with resilient handling for missing, lingering `.bak`
+/// recovery after mid-save crash, corrupt, and newer schema-version files.
 pub fn load_store(location: &StorageLocation) -> LoadOutcome {
     if !location.config_path.exists() {
+        let bak_path = location.dir.join(BACKUP_FILE_NAME);
+        if bak_path.exists() {
+            if let Ok(bak_content) = fs::read_to_string(&bak_path)
+                && let Ok(store) = parse_store(&bak_content)
+            {
+                let _ = fs::rename(&bak_path, &location.config_path);
+                return LoadOutcome::Loaded { store };
+            }
+            return LoadOutcome::DefaultLoaded {
+                store: ProfileStore::default_store(),
+                warning: Some(format!(
+                    "Configuration '{}' was missing and backup '{}' was corrupt; defaults loaded.",
+                    location.config_path.display(),
+                    bak_path.display()
+                )),
+            };
+        }
         return LoadOutcome::DefaultLoaded {
             store: ProfileStore::default_store(),
             warning: None,
@@ -432,6 +449,13 @@ pub fn serialize_store(store: &ProfileStore) -> String {
                         delay.as_millis() as u64
                     ));
                 }
+                ActionTrigger::Broken {
+                    deleted_target_1based,
+                } => {
+                    out.push_str(&format!(
+                        "          \"trigger\": {{\"kind\": \"broken\", \"target\": {deleted_target_1based}}},\n"
+                    ));
+                }
             }
             out.push_str(&format!("          \"interval_ms\": {interval_ms},\n"));
             out.push_str(&format!("          \"hold_ms\": {hold_ms}\n"));
@@ -590,25 +614,35 @@ pub fn parse_store(input: &str) -> Result<ProfileStore, StorageError> {
                             detail: "trigger 'target' must be >= 1".to_string(),
                         });
                     }
-                    let delay_ms = get_u64(t_obj, "delay_ms")?;
-                    let target_index =
-                        usize::try_from(target_num - 1).map_err(|_| StorageError::Corrupt {
-                            detail: "trigger 'target' out of range".to_string(),
-                        })?;
-                    let delay = Duration::from_millis(delay_ms);
-                    match kind.as_str() {
-                        "before" => ActionTrigger::Before {
-                            target_index,
-                            delay,
-                        },
-                        "after" => ActionTrigger::After {
-                            target_index,
-                            delay,
-                        },
-                        other => {
-                            return Err(StorageError::Corrupt {
-                                detail: format!("unknown trigger kind '{other}'"),
-                            });
+                    if kind == "broken" {
+                        let deleted_target_1based =
+                            usize::try_from(target_num).map_err(|_| StorageError::Corrupt {
+                                detail: "trigger 'target' out of range".to_string(),
+                            })?;
+                        ActionTrigger::Broken {
+                            deleted_target_1based,
+                        }
+                    } else {
+                        let delay_ms = get_u64(t_obj, "delay_ms")?;
+                        let target_index =
+                            usize::try_from(target_num - 1).map_err(|_| StorageError::Corrupt {
+                                detail: "trigger 'target' out of range".to_string(),
+                            })?;
+                        let delay = Duration::from_millis(delay_ms);
+                        match kind.as_str() {
+                            "before" => ActionTrigger::Before {
+                                target_index,
+                                delay,
+                            },
+                            "after" => ActionTrigger::After {
+                                target_index,
+                                delay,
+                            },
+                            other => {
+                                return Err(StorageError::Corrupt {
+                                    detail: format!("unknown trigger kind '{other}'"),
+                                });
+                            }
                         }
                     }
                 }
@@ -1270,6 +1304,15 @@ mod tests {
                         target_index: 0,
                         delay: Duration::from_millis(50),
                     }),
+                    EditableAction::keyboard(
+                        false,
+                        KeyChord::key(Key::C),
+                        Duration::ZERO,
+                        Duration::ZERO,
+                    )
+                    .with_trigger(ActionTrigger::Broken {
+                        deleted_target_1based: 2,
+                    }),
                 ],
             )
             .unwrap();
@@ -1296,5 +1339,30 @@ mod tests {
                 Duration::ZERO,
             )]
         );
+    }
+
+    #[test]
+    fn load_store_recovers_lingering_bak_when_config_missing() {
+        let dir = unique_temp_dir("bak_recovery");
+        let loc = StorageLocation {
+            mode: StorageMode::Portable,
+            dir: dir.clone(),
+            config_path: dir.join(CONFIG_FILE_NAME),
+        };
+        let mut store = ProfileStore::default_store();
+        store.create_profile("Saved Profile", vec![]).unwrap();
+        let json = serialize_store(&store);
+        fs::write(dir.join(BACKUP_FILE_NAME), json.as_bytes()).unwrap();
+        assert!(!loc.config_path.exists());
+
+        match load_store(&loc) {
+            LoadOutcome::Loaded { store: recovered } => {
+                assert_eq!(recovered, store);
+                assert!(loc.config_path.exists());
+            }
+            other => panic!("expected Loaded from backup, got {other:?}"),
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

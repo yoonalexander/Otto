@@ -57,15 +57,25 @@ pub enum ActionTrigger {
         target_index: usize,
         delay: Duration,
     },
+    /// Previous target action was deleted; refuses to run until fixed or removed.
+    Broken { deleted_target_1based: usize },
 }
 
 /// Validates that all `Before`/`After` triggers reference in-bounds targets, have no
-/// self-reference, and form no cycles.
+/// broken links, no self-reference, and form no cycles.
 pub fn validate_triggers(triggers: &[ActionTrigger]) -> Result<(), String> {
     let len = triggers.len();
     for (idx, trigger) in triggers.iter().enumerate() {
         let target = match *trigger {
             ActionTrigger::Interval => continue,
+            ActionTrigger::Broken {
+                deleted_target_1based,
+            } => {
+                return Err(format!(
+                    "Action {} has a broken link (target #{deleted_target_1based} was deleted). Fix or disable it before starting.",
+                    idx + 1
+                ));
+            }
             ActionTrigger::Before { target_index, .. }
             | ActionTrigger::After { target_index, .. } => target_index,
         };
@@ -105,7 +115,7 @@ pub fn validate_triggers(triggers: &[ActionTrigger]) -> Result<(), String> {
                     state[cur] = 1;
                     path.push(cur);
                     match triggers[cur] {
-                        ActionTrigger::Interval => break,
+                        ActionTrigger::Interval | ActionTrigger::Broken { .. } => break,
                         ActionTrigger::Before { target_index, .. }
                         | ActionTrigger::After { target_index, .. } => {
                             cur = target_index;

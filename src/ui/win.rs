@@ -603,7 +603,7 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
         }
     }
     match item.trigger {
-        ActionTrigger::Interval => {
+        ActionTrigger::Interval | ActionTrigger::Broken { .. } => {
             // SAFETY: Selects `On interval` (index 0) in `st.when_combo`.
             let _ = unsafe {
                 SendMessageW(

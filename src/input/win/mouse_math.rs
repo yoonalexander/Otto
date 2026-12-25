@@ -20,10 +20,19 @@ pub struct NormalizedPoint {
     pub dy: i32,
 }
 
-/// Returned when virtual-desktop dimensions are invalid (`<= 0`).
+/// Returned when virtual-desktop dimensions are invalid (`<= 0`) or a point falls
+/// outside the virtual desktop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoundsError {
-    InvalidDimensions { width: i32, height: i32 },
+    InvalidDimensions {
+        width: i32,
+        height: i32,
+    },
+    OutOfBounds {
+        x: i32,
+        y: i32,
+        bounds: VirtualDesktopBounds,
+    },
 }
 
 impl fmt::Display for BoundsError {
@@ -33,11 +42,41 @@ impl fmt::Display for BoundsError {
                 f,
                 "Invalid virtual desktop dimensions ({width}x{height}); width and height must be positive"
             ),
+            BoundsError::OutOfBounds { x, y, bounds } => write!(
+                f,
+                "Mouse target ({x}, {y}) is outside virtual desktop bounds (left={}, top={}, width={}, height={})",
+                bounds.left, bounds.top, bounds.width, bounds.height
+            ),
         }
     }
 }
 
 impl std::error::Error for BoundsError {}
+
+/// Validates that `(x, y)` lies strictly within `bounds` (`left <= x < left + width` and
+/// `top <= y < top + height`) using `i64` arithmetic to avoid overflow.
+pub fn validate_point_in_bounds(
+    x: i32,
+    y: i32,
+    bounds: VirtualDesktopBounds,
+) -> Result<(), BoundsError> {
+    if bounds.width <= 0 || bounds.height <= 0 {
+        return Err(BoundsError::InvalidDimensions {
+            width: bounds.width,
+            height: bounds.height,
+        });
+    }
+    let min_x = i64::from(bounds.left);
+    let max_x = min_x + i64::from(bounds.width);
+    let min_y = i64::from(bounds.top);
+    let max_y = min_y + i64::from(bounds.height);
+    let px = i64::from(x);
+    let py = i64::from(y);
+    if px < min_x || px >= max_x || py < min_y || py >= max_y {
+        return Err(BoundsError::OutOfBounds { x, y, bounds });
+    }
+    Ok(())
+}
 
 /// Converts a virtual-desktop pixel coordinate `(x, y)` into Win32 normalized `[0..=65535]`
 /// space for `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK`.
