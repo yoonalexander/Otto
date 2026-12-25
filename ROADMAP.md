@@ -1,6 +1,6 @@
 # Roadmap
 
-Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **P4-4** (P6-2 reviewed; Phase 6 complete!).
+Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **P5-5** (P4-4 reviewed — Phases 3–6 goal sequence).
 
 ## Phase 0 – Foundation: **Reviewed (approved and closed at `40cb37f`)**
 - P0-1 Environment inspection, stack evaluation, docs – reviewed.
@@ -27,7 +27,8 @@ Statuses: planned → implemented → verified → reviewed. Currently authorize
 
 ## Phase 4 – Display (in progress)
 - **P4-1 `DisplayProvider` trait, monitor model, and Win32 monitor enumeration (Reviewed).** Pure `display::model` (`#![forbid(unsafe_code)]`, zero Win32: `MonitorId`, `MonitorRect`, `MonitorInfo`, `DisplayError`, `DisplayProvider`, `MockDisplayProvider`, deterministic `sort_monitors`) and `display::win::WinDisplayProvider` (`EnumDisplayMonitors`, `GetMonitorInfoW`, `GetDpiForMonitor` with 96 DPI fallback). *AC:* unit tests for `contains`, sorting, and mock provider; read-only live query gated behind `windows-integration` + `#[ignore]`. DPI manifest deferred to P7/P4 polish.
-- **P4-2 Pure coordinate conversion and topology revalidation (Reviewed).** `display::coords` (`#![forbid(unsafe_code)]`, zero Win32/deps): `MonitorTarget`, `CoordinateError`, `virtual_to_target`, `target_to_virtual` (strict `MonitorId` lookup, never redirects), `revalidate_targets`, and `logical_to_physical` / `physical_to_logical` (96 DPI base, zero fallback). *AC:* round-trip, missing-monitor, shrunk-monitor, gap, revalidation, and mixed-DPI unit tests pass. P4-3 picker and P4-4 notifications remain planned.
+- **P4-2 Pure coordinate conversion and topology revalidation (Reviewed).** `display::coords` (`#![forbid(unsafe_code)]`, zero Win32/deps): `MonitorTarget`, `CoordinateError`, `virtual_to_target`, `target_to_virtual` (strict `MonitorId` lookup, never redirects), `revalidate_targets`, and `logical_to_physical` / `physical_to_logical` (96 DPI base, zero fallback). *AC:* round-trip, missing-monitor, shrunk-monitor, gap, revalidation, and mixed-DPI unit tests pass.
+- **P4-4 Display topology change handling (Reviewed).** `display::topology` (`#![forbid(unsafe_code)]`, zero Win32): `TopologyStatus` (`Valid`, `Invalid`, `QueryFailed`), `TopologyGuard::validate_targets` (never silently redirects), and `format_topology_warning`. Wired `AppController::handle_display_change` (logs warning and stops active automation on invalid/query failure) and `WM_DISPLAYCHANGE` in `src/ui/win.rs`. *AC:* unit tests for valid, missing/shrunk, and provider-failure cases pass. P4-3 picker remains planned.
 
 ## Phase 5 – Hotkeys and tray (in progress)
 - **P5-1 Win32 `RegisterHotKey` message-thread wrapper (Reviewed).** `hotkeys::backend` (`#![forbid(unsafe_code)]`: `HotkeyEvent`, `HotkeyError`, ID round-trip, `1409` error formatting) and `hotkeys::win` (`HotkeyThreadHandle`, `MOD_NOREPEAT`, `PeekMessageW` queue init, `GetMessageW`/`PostThreadMessageW(WM_QUIT)` shutdown, rollback on partial registration failure via `RawHotkeyRegistrar` seam; zero global hooks). *AC:* unit tests for modifier flags, IDs, `1409` formatting, duplicate rejection, and partial rollback pass; live hotkey test gated behind `windows-integration` + `#[ignore]`.

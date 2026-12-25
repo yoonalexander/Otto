@@ -12,6 +12,7 @@ use crate::automation::control::{Control, ControlError, Phase};
 use crate::automation::engine::{
     EngineEvent, EngineHandle, IntervalAction, IntervalPlan, ShutdownResult,
 };
+use crate::display::{DisplayProvider, MonitorTarget, TopologyGuard, TopologyStatus};
 use crate::hotkeys::conflict::{
     ControlHotkeyRole, HotkeyBinding, HotkeyConflict, validate_actions_against_hotkeys,
     validate_hotkey_bindings,
@@ -612,6 +613,29 @@ impl AppController {
         }
     }
 
+    /// Revalidates `targets` when the display topology changes (`WM_DISPLAYCHANGE`).
+    ///
+    /// Stops active automation (`Running`/`Paused`) immediately if any target becomes
+    /// invalid or if monitor enumeration fails. Never silently redirects targets.
+    pub fn handle_display_change(
+        &mut self,
+        provider: &dyn DisplayProvider,
+        targets: &[MonitorTarget],
+    ) -> TopologyStatus {
+        let status = TopologyGuard::validate_targets(provider, targets);
+        if let Some(warning) = TopologyGuard::format_topology_warning(&status) {
+            self.log.warn(warning);
+            let phase = self.snapshot().phase;
+            if phase == Phase::Running || phase == Phase::Paused {
+                self.stop();
+            }
+        } else {
+            self.log
+                .info("Display topology changed; all targets remain valid.");
+        }
+        status
+    }
+
     /// Handles a global control hotkey press.
     ///
     /// - `EmergencyStop` is **always** honored immediately and never suppressed.
@@ -1028,5 +1052,63 @@ mod tests {
         assert_eq!(c3.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn display_change_stops_automation_on_invalid_or_query_error() {
+        use crate::display::{
+            DEFAULT_DPI, DisplayError, MockDisplayProvider, MonitorId, MonitorInfo, MonitorRect,
+        };
+
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        let mon1 = MonitorInfo {
+            id: MonitorId("\\\\.\\DISPLAY1".to_string()),
+            bounds: MonitorRect {
+                left: 0,
+                top: 0,
+                width: 1920,
+                height: 1080,
+            },
+            work_area: MonitorRect {
+                left: 0,
+                top: 0,
+                width: 1920,
+                height: 1080,
+            },
+            is_primary: true,
+            dpi_x: DEFAULT_DPI,
+            dpi_y: DEFAULT_DPI,
+        };
+        let valid_provider = MockDisplayProvider::new(vec![mon1]);
+        let target_on_2 = [MonitorTarget {
+            monitor_id: MonitorId("\\\\.\\DISPLAY2".to_string()),
+            rel_x: 10,
+            rel_y: 10,
+        }];
+
+        // Valid case keeps automation running.
+        ctrl.start().unwrap();
+        assert_eq!(
+            ctrl.handle_display_change(&valid_provider, &[]),
+            TopologyStatus::Valid
+        );
+        assert_eq!(ctrl.snapshot().phase, Phase::Running);
+
+        // Missing monitor stops active automation.
+        let status = ctrl.handle_display_change(&valid_provider, &target_on_2);
+        assert!(matches!(status, TopologyStatus::Invalid { .. }));
+        wait_phase(&mut ctrl, Phase::Idle);
+
+        // Provider failure also stops active automation safely.
+        ctrl.start().unwrap();
+        let failing = MockDisplayProvider::failing(DisplayError::EnumerationFailed {
+            detail: "no dc".to_string(),
+        });
+        let status = ctrl.handle_display_change(&failing, &[]);
+        assert!(matches!(status, TopologyStatus::QueryFailed { .. }));
+        wait_phase(&mut ctrl, Phase::Idle);
+
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
     }
 }

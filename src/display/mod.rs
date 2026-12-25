@@ -5,6 +5,7 @@
 
 pub mod coords;
 pub mod model;
+pub mod topology;
 pub mod win;
 
 pub use coords::{
@@ -15,3 +16,4 @@ pub use model::{
     DEFAULT_DPI, DisplayError, DisplayProvider, MockDisplayProvider, MonitorId, MonitorInfo,
     MonitorRect, sort_monitors,
 };
+pub use topology::{TopologyGuard, TopologyStatus};

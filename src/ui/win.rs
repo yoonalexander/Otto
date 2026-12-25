@@ -20,14 +20,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE, LoadCursorW, LoadIconW, MSG,
     PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW,
     SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK,
-    WM_LBUTTONUP, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WS_BORDER,
+    WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WS_VSCROLL,
 };
 use windows::core::PCWSTR;
 
 use crate::app::{AppController, EditableAction, parse_action_fields};
 use crate::automation::control::Phase;
+use crate::display::win::WinDisplayProvider;
 use crate::hotkeys::backend::{HotkeyEvent, hotkey_id, role_from_id};
 use crate::hotkeys::conflict::{ControlHotkeyRole, HotkeyBinding};
 use crate::hotkeys::win::HotkeyThreadHandle;
@@ -421,6 +423,14 @@ unsafe extern "system" fn wnd_proc(
                 && let Some(role) = role_from_id(wparam.0 as i32)
             {
                 st.controller.handle_hotkey_event(role);
+                sync_ui(st);
+            }
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE => {
+            if let Some(st) = window_state_mut(hwnd) {
+                st.controller
+                    .handle_display_change(&WinDisplayProvider::new(), &[]);
                 sync_ui(st);
             }
             LRESULT(0)
