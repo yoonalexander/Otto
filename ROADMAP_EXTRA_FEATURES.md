@@ -41,19 +41,19 @@ Before adopting any item below, check it against Otto's existing contracts ([AGE
 
 Complete the existing product before adding new features:
 
-| ID | Item | Priority | Notes |
-| --- | --- | --- | --- |
-| FIX-1 | Wire `Sequence` mode end-to-end (engine + UI) | Critical | Connects `scheduler::sequence` to `EngineHandle` and UI mode selector. |
-| FIX-2 | Wire `Scheduled` mode end-to-end (engine + UI) | Critical | Connects `scheduler::schedule` to `EngineHandle` and UI mode selector. |
-| FIX-3 | Subscribe to `WTSRegisterSessionNotification` (or hide/label lock protection honestly) | Critical | Requires adding `Win32_System_RemoteDesktop` feature to `windows` crate (document in `docs/ARCHITECTURE.md`). |
-| FIX-4 | Add `Recover` button in UI when `Phase::Faulted` | High | Exposes existing `AppController::recover()`. |
-| FIX-5 | Expose `Rename` profile button/dialog in UI | Medium | Exposes existing `ProfileStore::rename_profile()` so users can rename profiles directly. |
-| FIX-11 | Fix `New Prof` auto-naming collision bug | High | `src/ui/win.rs` (`ID_BTN_NEW_PROF`) uses `profiles.len() + 1`, failing when only `"Profile 2"` exists (`[ERROR] A profile named 'Profile 2' already exists.`). Pick the lowest unused `Profile N` (case-insensitive) instead. |
-| FIX-6 | Expose left/right and standalone modifiers in UI editor | High | Brings editor parity with `input::key::Modifier::ALL` & `KeyChord::Standalone`. |
-| FIX-7 | Guard `remove_action` from silently creating repeating interval actions | High | Mark dependent triggers broken/invalidated and block `Start` until user repairs them. |
-| FIX-8 | Upstream bounds check before `WinMouseSink` clamping | High | Ensure out-of-bounds fixed targets are rejected rather than clamped to screen edges. |
-| FIX-9 | Recover lingering `config.json.bak` on startup after crash mid-save | High | Check `.bak` if `config.json` is missing during `load_store`. |
-| FIX-10 | Single-instance protection | High | Named Win32 mutex so two Otto processes cannot dispatch conflicting input. |
+| ID | Item | Priority | Status | Notes |
+| --- | --- | --- | --- | --- |
+| FIX-1 | Wire `Sequence` mode end-to-end (engine + UI) | Critical | **Complete** | Connects `scheduler::sequence` to `EngineHandle` and UI mode selector. |
+| FIX-2 | Wire `Scheduled` mode end-to-end (engine + UI) | Critical | **Complete** | Connects `scheduler::schedule` to `EngineHandle`, `WinWallClock`, and UI mode selector. |
+| FIX-3 | Subscribe to `WTSRegisterSessionNotification` | Critical | **Complete** | Added `Win32_System_RemoteDesktop` + RAII `SessionNotificationGuard`. |
+| FIX-4 | Add `Recover` button in UI when `Phase::Faulted` | High | **Complete** | Exposes existing `AppController::recover()`. |
+| FIX-5 | Expose `Rename` profile button/dialog in UI | Medium | **Complete** | Exposes existing `ProfileStore::rename_profile()`. |
+| FIX-11 | Fix `New Prof` auto-naming collision bug | High | **Complete** | `AppController::next_unused_profile_name()` picks lowest unused `Profile N` (case-insensitive). |
+| FIX-6 | Expose left/right and standalone modifiers in UI editor | High | **Complete** | `[Off | L | R]` combos + `(Modifier only)` entry in Key combo. |
+| FIX-7 | Guard `remove_action` from silently creating repeating interval actions | High | **Complete** | Marks direct dependents `ActionTrigger::Broken` and blocks `Start`. |
+| FIX-8 | Upstream bounds check before `WinMouseSink` clamping | High | **Complete** | `validate_point_in_bounds` rejects out-of-bounds `MoveTo`. |
+| FIX-9 | Recover lingering `config.json.bak` on startup after crash mid-save | High | **Complete** | `load_store` recovers valid `.bak` when `config.json` is missing. |
+| FIX-10 | Single-instance protection | High | **Complete** | Named Win32 mutex (`Win32_Security`, `SingleInstanceGuard`). |
 
 ---
 

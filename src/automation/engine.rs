@@ -22,6 +22,7 @@ use crate::input::mouse::{HeldMouseButtons, MouseAction, MouseEvent, MousePositi
 use crate::input::sink::{DispatchError, InputSink};
 use crate::scheduler::clock::Clock;
 use crate::scheduler::interval::{IntervalScheduler, IntervalSpec, ScheduleError};
+use crate::scheduler::schedule::{LocalDateTime, SchedulePlan, ScheduleRecurrence, evaluate_tick};
 use crate::scheduler::sequence::{SequencePlan, SequenceRunner};
 
 use super::control::{Control, ControlError, DispatchRefused, Phase, WaitOutcome};
@@ -235,14 +236,52 @@ impl IntervalPlan {
     }
 }
 
+/// Platform-independent local wall-clock source for [`RunPlan::Scheduled`].
+pub trait WallClock: Send + Sync {
+    fn local_now(&self) -> LocalDateTime;
+}
+
 /// Execution plan passed to [`EngineHandle::start_run`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum RunPlan {
     Interval(IntervalPlan),
     Sequence {
         actions: Vec<ActionTarget>,
         plan: SequencePlan,
     },
+    Scheduled {
+        schedule: SchedulePlan,
+        actions: Vec<ActionTarget>,
+        wall_clock: Arc<dyn WallClock>,
+        grace_secs: u64,
+        poll_interval: Duration,
+    },
+}
+
+impl fmt::Debug for RunPlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RunPlan::Interval(p) => f.debug_tuple("Interval").field(p).finish(),
+            RunPlan::Sequence { actions, plan } => f
+                .debug_struct("Sequence")
+                .field("actions", actions)
+                .field("plan", plan)
+                .finish(),
+            RunPlan::Scheduled {
+                schedule,
+                actions,
+                grace_secs,
+                poll_interval,
+                ..
+            } => f
+                .debug_struct("Scheduled")
+                .field("schedule", schedule)
+                .field("actions", actions)
+                .field("grace_secs", grace_secs)
+                .field("poll_interval", poll_interval)
+                .finish(),
+        }
+    }
 }
 
 /// Commands sent to the engine thread.
@@ -577,6 +616,25 @@ fn engine_loop(
                     ),
                     RunPlan::Sequence { actions, plan } => run_sequence_generation(
                         control, res, clock, cmd_rx, event_tx, actions, plan, run_gen,
+                    ),
+                    RunPlan::Scheduled {
+                        schedule,
+                        actions,
+                        wall_clock,
+                        grace_secs,
+                        poll_interval,
+                    } => run_scheduled_generation(
+                        control,
+                        res,
+                        clock,
+                        cmd_rx,
+                        event_tx,
+                        schedule,
+                        actions,
+                        wall_clock,
+                        grace_secs,
+                        poll_interval,
+                        run_gen,
                     ),
                 };
                 if let Some(exit) = exit {
@@ -1141,6 +1199,95 @@ fn run_sequence_generation(
     transition_phase(control, Phase::Idle);
     let _ = event_tx.send(EngineEvent::Stopped { run_gen });
     None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_scheduled_generation(
+    control: &Control,
+    res: &mut EngineResources<'_>,
+    clock: &dyn Clock,
+    cmd_rx: &Receiver<EngineCommand>,
+    event_tx: &Sender<EngineEvent>,
+    schedule: SchedulePlan,
+    actions: Vec<ActionTarget>,
+    wall_clock: Arc<dyn WallClock>,
+    grace_secs: u64,
+    poll_interval: Duration,
+    run_gen: u64,
+) -> Option<ShutdownNotice> {
+    let snap = control.snapshot();
+    if snap.shutdown {
+        return Some(finish_shutdown(control, res, event_tx));
+    }
+    if snap.cancelled_gen >= run_gen || snap.run_gen != run_gen {
+        return handle_cancel(control, res, event_tx, run_gen);
+    }
+
+    let _ = event_tx.send(EngineEvent::Started { run_gen });
+    let wait_step = if poll_interval.is_zero() {
+        Duration::from_millis(250)
+    } else {
+        poll_interval
+    };
+    let mut last_check = Some(wall_clock.local_now());
+
+    loop {
+        match control.wait_until(clock, clock.now() + wait_step, run_gen) {
+            WaitOutcome::Shutdown => return Some(finish_shutdown(control, res, event_tx)),
+            WaitOutcome::Cancelled | WaitOutcome::Superseded => {
+                return handle_cancel(control, res, event_tx, run_gen);
+            }
+            WaitOutcome::Paused => match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
+                PauseOutcome::Shutdown(exit) => return Some(exit),
+                PauseOutcome::Ended => return None,
+                PauseOutcome::Resumed => {
+                    // Refresh anchor on resume so we do not replay missed runs.
+                    last_check = Some(wall_clock.local_now());
+                    continue;
+                }
+            },
+            WaitOutcome::Deadline => {}
+        }
+
+        let now = wall_clock.local_now();
+        let eval = evaluate_tick(&schedule, last_check.as_ref(), &now, grace_secs);
+        last_check = Some(now);
+
+        if eval.due_now {
+            for (action_index, &target) in actions.iter().enumerate() {
+                match dispatch_single_target(
+                    control,
+                    res,
+                    clock,
+                    cmd_rx,
+                    event_tx,
+                    run_gen,
+                    action_index,
+                    target,
+                    target.hold(),
+                ) {
+                    ChainOutcome::Continue | ChainOutcome::BreakBatch => {}
+                    ChainOutcome::Ended => return None,
+                    ChainOutcome::Shutdown(exit) => return Some(exit),
+                }
+            }
+        }
+
+        let once_done = matches!(schedule.recurrence, ScheduleRecurrence::Once { .. })
+            && (eval.due_now || eval.next_run.is_none());
+        if once_done || eval.next_run.is_none() {
+            if let Err(err) = res.release_all() {
+                transition_phase(control, Phase::Faulted);
+                let _ = event_tx.send(EngineEvent::Faulted {
+                    detail: format!("Held-input cleanup failed at end of schedule: {err}"),
+                });
+                return None;
+            }
+            transition_phase(control, Phase::Idle);
+            let _ = event_tx.send(EngineEvent::Stopped { run_gen });
+            return None;
+        }
+    }
 }
 
 enum PauseOutcome {
@@ -1839,6 +1986,120 @@ mod tests {
             }
         }
         assert!(!saw_dispatch);
+        assert_eq!(
+            engine.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+    }
+
+    #[test]
+    fn scheduled_once_fires_within_grace_and_returns_idle() {
+        struct FakeWallClock(Mutex<LocalDateTime>);
+        impl WallClock for FakeWallClock {
+            fn local_now(&self) -> LocalDateTime {
+                *self.0.lock().unwrap()
+            }
+        }
+
+        let start_dt = LocalDateTime::new(2026, 12, 25, 8, 59, 55).unwrap();
+        let target_dt = LocalDateTime::new(2026, 12, 25, 9, 0, 0).unwrap();
+        let wc = Arc::new(FakeWallClock(Mutex::new(start_dt)));
+
+        let engine = EngineHandle::spawn_with_mouse(
+            Box::new(MockInput::new()),
+            Box::new(NoopMouseSink),
+            Box::new(MonotonicClock::new()),
+        );
+        let schedule = SchedulePlan {
+            recurrence: ScheduleRecurrence::Once { at: target_dt },
+            enabled: true,
+        };
+        let actions = vec![ActionTarget::Keyboard(KeyboardAction::press(
+            KeyChord::key(Key::Space),
+        ))];
+
+        let run_gen = engine
+            .start_run(RunPlan::Scheduled {
+                schedule,
+                actions,
+                wall_clock: Arc::clone(&wc) as Arc<dyn WallClock>,
+                grace_secs: 30,
+                poll_interval: Duration::from_millis(5),
+            })
+            .unwrap();
+
+        // Advance wall clock inside grace window past target.
+        thread::sleep(Duration::from_millis(10));
+        *wc.0.lock().unwrap() = LocalDateTime::new(2026, 12, 25, 9, 0, 5).unwrap();
+
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+        let mut dispatched = 0usize;
+        while let Some(ev) = engine.try_recv_event() {
+            if matches!(ev, EngineEvent::ActionDispatched { run_gen: g, .. } if g == run_gen) {
+                dispatched += 1;
+            }
+        }
+        assert_eq!(dispatched, 1);
+        assert_eq!(
+            engine.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+    }
+
+    #[test]
+    fn scheduled_daily_skips_missed_runs_after_large_forward_jump() {
+        struct FakeWallClock(Mutex<LocalDateTime>);
+        impl WallClock for FakeWallClock {
+            fn local_now(&self) -> LocalDateTime {
+                *self.0.lock().unwrap()
+            }
+        }
+
+        let start_dt = LocalDateTime::new(2026, 12, 25, 8, 59, 0).unwrap();
+        let wc = Arc::new(FakeWallClock(Mutex::new(start_dt)));
+
+        let engine = EngineHandle::spawn_with_mouse(
+            Box::new(MockInput::new()),
+            Box::new(NoopMouseSink),
+            Box::new(MonotonicClock::new()),
+        );
+        let schedule = SchedulePlan {
+            recurrence: ScheduleRecurrence::Daily {
+                hour: 9,
+                minute: 0,
+                second: 0,
+            },
+            enabled: true,
+        };
+        let actions = vec![ActionTarget::Keyboard(KeyboardAction::press(
+            KeyChord::key(Key::Space),
+        ))];
+
+        let run_gen = engine
+            .start_run(RunPlan::Scheduled {
+                schedule,
+                actions,
+                wall_clock: Arc::clone(&wc) as Arc<dyn WallClock>,
+                grace_secs: 60,
+                poll_interval: Duration::from_millis(5),
+            })
+            .unwrap();
+
+        // Jump forward 3 days outside grace window -> must NOT fire a backlog burst.
+        thread::sleep(Duration::from_millis(10));
+        *wc.0.lock().unwrap() = LocalDateTime::new(2026, 12, 28, 12, 0, 0).unwrap();
+        thread::sleep(Duration::from_millis(25));
+
+        engine.stop(run_gen);
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+
+        let mut dispatched = 0usize;
+        while let Some(ev) = engine.try_recv_event() {
+            if matches!(ev, EngineEvent::ActionDispatched { .. }) {
+                dispatched += 1;
+            }
+        }
+        assert_eq!(dispatched, 0);
         assert_eq!(
             engine.shutdown(Duration::from_secs(1)),
             ShutdownResult::Clean

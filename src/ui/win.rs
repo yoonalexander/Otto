@@ -19,6 +19,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
 };
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU,
     VK_RWIN, VK_SHIFT,
@@ -44,8 +45,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use crate::app::{
-    ActionTrigger, AppController, EditableAction, EditableActionKind, MousePosMode, RunMode,
-    STANDALONE_MODIFIER_KEY_LABEL, SystemPowerEvent, duration_to_hmsms,
+    ActionTrigger, AppController, EditableAction, EditableActionKind, LocalDateTime, MousePosMode,
+    RunMode, STANDALONE_MODIFIER_KEY_LABEL, SystemPowerEvent, WallClock, duration_to_hmsms,
     parse_action_fields_with_modifiers, parse_interval_hmsms, parse_mouse_action_fields_with_mode,
     parse_trigger_fields,
 };
@@ -195,6 +196,24 @@ struct AppWindowState {
     tray: Option<TrayIcon>,
     hotkey_thread: Option<HotkeyThreadHandle>,
     session_guard: Option<SessionNotificationGuard>,
+}
+
+struct WinWallClock;
+
+impl WallClock for WinWallClock {
+    fn local_now(&self) -> LocalDateTime {
+        // SAFETY: `GetLocalTime` returns the current local system time by value.
+        let st = unsafe { GetLocalTime() };
+        LocalDateTime::new(
+            i32::from(st.wYear),
+            st.wMonth as u8,
+            st.wDay as u8,
+            st.wHour as u8,
+            st.wMinute as u8,
+            st.wSecond as u8,
+        )
+        .unwrap_or_else(|_| LocalDateTime::new(2026, 1, 1, 0, 0, 0).expect("valid fallback date"))
+    }
 }
 
 struct SessionNotificationGuard {
@@ -1531,66 +1550,29 @@ unsafe extern "system" fn wnd_proc(
                             SendMessageW(st.mode_cb, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0)))
                         }
                         .0;
-                        match sel {
-                            0 => {
-                                if let Err(err) = st.controller.set_mode(RunMode::Interval) {
-                                    show_error(st, err.to_string());
-                                    let prev = match st.controller.mode() {
-                                        RunMode::Interval => 0,
-                                        RunMode::Sequence => 1,
-                                    };
-                                    // SAFETY: Reverts selection on error.
-                                    let _ = unsafe {
-                                        SendMessageW(
-                                            st.mode_cb,
-                                            CB_SETCURSEL,
-                                            Some(WPARAM(prev)),
-                                            Some(LPARAM(0)),
-                                        )
-                                    };
-                                } else {
-                                    sync_ui(st);
-                                }
-                            }
-                            1 => {
-                                if let Err(err) = st.controller.set_mode(RunMode::Sequence) {
-                                    show_error(st, err.to_string());
-                                    let prev = match st.controller.mode() {
-                                        RunMode::Interval => 0,
-                                        RunMode::Sequence => 1,
-                                    };
-                                    // SAFETY: Reverts selection on error.
-                                    let _ = unsafe {
-                                        SendMessageW(
-                                            st.mode_cb,
-                                            CB_SETCURSEL,
-                                            Some(WPARAM(prev)),
-                                            Some(LPARAM(0)),
-                                        )
-                                    };
-                                } else {
-                                    sync_ui(st);
-                                }
-                            }
-                            _ => {
-                                st.controller.log_info(
-                                    "Scheduled mode is coming next; staying in current mode.",
-                                );
-                                let prev = match st.controller.mode() {
-                                    RunMode::Interval => 0,
-                                    RunMode::Sequence => 1,
-                                };
-                                // SAFETY: Reverts selection to current active mode.
-                                let _ = unsafe {
-                                    SendMessageW(
-                                        st.mode_cb,
-                                        CB_SETCURSEL,
-                                        Some(WPARAM(prev)),
-                                        Some(LPARAM(0)),
-                                    )
-                                };
-                                sync_ui(st);
-                            }
+                        let target_mode = match sel {
+                            0 => RunMode::Interval,
+                            1 => RunMode::Sequence,
+                            _ => RunMode::Scheduled,
+                        };
+                        if let Err(err) = st.controller.set_mode(target_mode) {
+                            show_error(st, err.to_string());
+                            let prev = match st.controller.mode() {
+                                RunMode::Interval => 0,
+                                RunMode::Sequence => 1,
+                                RunMode::Scheduled => 2,
+                            };
+                            // SAFETY: Reverts selection on error.
+                            let _ = unsafe {
+                                SendMessageW(
+                                    st.mode_cb,
+                                    CB_SETCURSEL,
+                                    Some(WPARAM(prev)),
+                                    Some(LPARAM(0)),
+                                )
+                            };
+                        } else {
+                            sync_ui(st);
                         }
                     }
                     ID_BTN_NEW_PROF => {
@@ -2018,6 +2000,7 @@ pub fn run_app() -> Result<(), String> {
         Box::new(WinMouseSink::new()),
         Box::new(MonotonicClock),
     );
+    controller.set_wall_clock(std::sync::Arc::new(WinWallClock));
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(std::path::Path::to_path_buf))

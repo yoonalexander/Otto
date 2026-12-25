@@ -9,11 +9,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::automation::control::{Control, ControlError, Phase};
-pub use crate::automation::engine::ActionTrigger;
 use crate::automation::engine::{
     ActionTarget, EngineEvent, EngineHandle, IntervalAction, IntervalPlan, RunPlan, ShutdownResult,
     validate_triggers,
 };
+pub use crate::automation::engine::{ActionTrigger, WallClock};
 use crate::display::{DisplayProvider, MonitorTarget, TopologyGuard, TopologyStatus};
 use crate::hotkeys::conflict::{
     ControlHotkeyRole, HotkeyBinding, HotkeyConflict, validate_actions_against_hotkeys,
@@ -30,6 +30,7 @@ use crate::profiles::{
     load_store, save_atomic,
 };
 use crate::scheduler::clock::Clock;
+pub use crate::scheduler::schedule::{LocalDateTime, SchedulePlan, ScheduleRecurrence};
 pub use crate::scheduler::sequence::SequenceRepeat;
 use crate::scheduler::sequence::{SequencePlan, SequenceStep};
 
@@ -39,6 +40,26 @@ pub enum RunMode {
     #[default]
     Interval,
     Sequence,
+    Scheduled,
+}
+
+struct FallbackWallClock;
+
+impl WallClock for FallbackWallClock {
+    fn local_now(&self) -> LocalDateTime {
+        LocalDateTime::new(2026, 1, 1, 0, 0, 0).expect("valid constant date")
+    }
+}
+
+fn default_schedule_plan() -> SchedulePlan {
+    SchedulePlan {
+        recurrence: ScheduleRecurrence::Daily {
+            hour: 9,
+            minute: 0,
+            second: 0,
+        },
+        enabled: true,
+    }
 }
 
 /// System power or session state notification delivered by Windows.
@@ -632,6 +653,8 @@ pub struct AppController {
     plan: IntervalPlan,
     mode: RunMode,
     sequence_repeat: SequenceRepeat,
+    schedule_plan: SchedulePlan,
+    wall_clock: Arc<dyn WallClock>,
     hotkeys: Vec<HotkeyBinding>,
     active_run_gen: Option<u64>,
     emergency_stop_available: bool,
@@ -663,6 +686,8 @@ impl AppController {
             plan: default_plan(),
             mode: RunMode::Interval,
             sequence_repeat: SequenceRepeat::Once,
+            schedule_plan: default_schedule_plan(),
+            wall_clock: Arc::new(FallbackWallClock),
             hotkeys: HotkeyBinding::default_bindings(),
             active_run_gen: None,
             emergency_stop_available: true,
@@ -729,9 +754,26 @@ impl AppController {
         let label = match mode {
             RunMode::Interval => "Interval",
             RunMode::Sequence => "Sequence",
+            RunMode::Scheduled => "Scheduled (Daily 09:00:00 default)",
         };
         self.log.info(format!("Mode set to {label}."));
         Ok(())
+    }
+
+    pub fn schedule_plan(&self) -> &SchedulePlan {
+        &self.schedule_plan
+    }
+
+    /// Updates the [`SchedulePlan`] used in [`RunMode::Scheduled`] (Idle-only).
+    pub fn set_schedule_plan(&mut self, plan: SchedulePlan) -> Result<(), AppError> {
+        self.ensure_idle()?;
+        self.schedule_plan = plan;
+        Ok(())
+    }
+
+    /// Overrides the local wall-clock source (production wires Win32 `GetLocalTime`).
+    pub fn set_wall_clock(&mut self, wall_clock: Arc<dyn WallClock>) {
+        self.wall_clock = wall_clock;
     }
 
     pub fn sequence_repeat(&self) -> SequenceRepeat {
@@ -1309,6 +1351,57 @@ impl AppController {
                     }
                 };
                 (RunPlan::Sequence { actions, plan }, kbs)
+            }
+            RunMode::Scheduled => {
+                if !self.schedule_plan.enabled {
+                    let err = AppError::Validation("Schedule is disabled.".to_string());
+                    self.log.error(err.to_string());
+                    return Err(err);
+                }
+                let mut actions = Vec::new();
+                let mut kbs = Vec::new();
+                for item in &self.actions {
+                    if !item.enabled {
+                        continue;
+                    }
+                    if let ActionTrigger::Broken {
+                        deleted_target_1based,
+                    } = item.trigger
+                    {
+                        let err = AppError::Validation(format!(
+                            "Action has a broken link (target #{deleted_target_1based} was deleted). Fix or disable it before starting."
+                        ));
+                        self.log.error(err.to_string());
+                        return Err(err);
+                    }
+                    let ia = match item.to_interval_action() {
+                        Ok(a) => a,
+                        Err(msg) => {
+                            let err = AppError::Validation(msg);
+                            self.log.error(err.to_string());
+                            return Err(err);
+                        }
+                    };
+                    if let ActionTarget::Keyboard(kb) = ia.target {
+                        kbs.push(kb);
+                    }
+                    actions.push(ia.target);
+                }
+                if actions.is_empty() {
+                    let err = AppError::NoEnabledActions;
+                    self.log.error(err.to_string());
+                    return Err(err);
+                }
+                (
+                    RunPlan::Scheduled {
+                        schedule: self.schedule_plan,
+                        actions,
+                        wall_clock: Arc::clone(&self.wall_clock),
+                        grace_secs: 60,
+                        poll_interval: Duration::from_millis(250),
+                    },
+                    kbs,
+                )
             }
         };
 
@@ -2316,6 +2409,53 @@ mod tests {
         ctrl.set_mode(RunMode::Sequence).unwrap();
         assert_eq!(ctrl.mode(), RunMode::Sequence);
         let _ = ctrl.start().unwrap();
+        wait_phase(&mut ctrl, Phase::Idle);
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn scheduled_mode_validates_and_starts_cleanly() {
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        ctrl.set_mode(RunMode::Scheduled).unwrap();
+        assert_eq!(ctrl.mode(), RunMode::Scheduled);
+
+        // Disabling all actions blocks start.
+        assert!(!ctrl.toggle_action_enabled(0).unwrap());
+        assert!(!ctrl.toggle_action_enabled(1).unwrap());
+        assert_eq!(ctrl.start().unwrap_err(), AppError::NoEnabledActions);
+
+        // Re-enable one conflicting action (F9) -> hotkey conflict blocks start.
+        assert!(ctrl.toggle_action_enabled(0).unwrap());
+        ctrl.update_action(
+            0,
+            EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::F9),
+                Duration::from_secs(5),
+                Duration::ZERO,
+            ),
+        )
+        .unwrap();
+        assert!(matches!(
+            ctrl.start().unwrap_err(),
+            AppError::HotkeyConflict(_)
+        ));
+
+        // Fix key to Space -> starts cleanly and stops cleanly.
+        ctrl.update_action(
+            0,
+            EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::Space),
+                Duration::from_secs(5),
+                Duration::ZERO,
+            ),
+        )
+        .unwrap();
+        let _ = ctrl.start().unwrap();
+        assert_eq!(ctrl.snapshot().phase, Phase::Running);
+        ctrl.stop();
         wait_phase(&mut ctrl, Phase::Idle);
         assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
     }
