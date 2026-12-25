@@ -12,6 +12,9 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, DEFAULT_GUI_FONT, GetStockObject, HBRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL,
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
@@ -21,10 +24,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage,
     RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow,
     SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-    WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_WTSSESSION_CHANGE, WNDCLASSEXW,
-    WS_BORDER, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    WM_LBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_SYSKEYDOWN,
+    WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX,
+    WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL, WTS_SESSION_LOCK,
+    WTS_SESSION_UNLOCK,
 };
 use windows::core::PCWSTR;
 
@@ -42,6 +46,7 @@ use crate::tray::{
     format_tray_tooltip, show_tray_menu,
 };
 
+use super::capture::{CaptureResult, evaluate_capture_key};
 use super::model::{SAMPLE_MODES, SAMPLE_PROFILES};
 
 /// Posted by the hotkey forwarder thread when a registered global hotkey fires.
@@ -68,6 +73,7 @@ const ID_BTN_ADD: usize = 1017;
 const ID_BTN_UPDATE: usize = 1018;
 const ID_BTN_REMOVE: usize = 1019;
 const ID_BTN_TOGGLE_ACTION: usize = 1020;
+const ID_BTN_CAPTURE: usize = 1021;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
@@ -314,6 +320,123 @@ fn create_child(
     hwnd
 }
 
+fn key_down(vk: VIRTUAL_KEY) -> bool {
+    // SAFETY: `GetKeyState` has no pointer parameters or preconditions.
+    (unsafe { GetKeyState(i32::from(vk.0)) } as u16 & 0x8000) != 0
+}
+
+unsafe extern "system" fn capture_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            // SAFETY: Reads parent HWND stored in `GWLP_USERDATA` for this capture popup.
+            let main_raw = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+            let vk = VIRTUAL_KEY(wparam.0 as u16);
+            let extended = (lparam.0 & (1 << 24)) != 0;
+            let ctrl = key_down(VK_CONTROL);
+            let shift = key_down(VK_SHIFT);
+            let alt = key_down(VK_MENU);
+            let win = key_down(VK_LWIN) || key_down(VK_RWIN);
+            if let Some(result) = evaluate_capture_key(vk, extended, ctrl, shift, alt, win) {
+                let main_hwnd = HWND(main_raw as *mut _);
+                if let Some(st) = window_state_mut(main_hwnd) {
+                    match result {
+                        CaptureResult::Captured {
+                            key,
+                            ctrl,
+                            shift,
+                            alt,
+                            win,
+                        } => {
+                            if let Some(pos) = Key::ALL.iter().position(|&k| k == key) {
+                                // SAFETY: `st.key_combo` is a valid COMBOBOX.
+                                let _ = unsafe {
+                                    SendMessageW(
+                                        st.key_combo,
+                                        CB_SETCURSEL,
+                                        Some(WPARAM(pos)),
+                                        Some(LPARAM(0)),
+                                    )
+                                };
+                            }
+                            set_checked(st.chk_ctrl, ctrl);
+                            set_checked(st.chk_shift, shift);
+                            set_checked(st.chk_alt, alt);
+                            set_checked(st.chk_win, win);
+                            st.controller
+                                .log_info(format!("Captured key: {}", key.label()));
+                            sync_ui(st);
+                        }
+                        CaptureResult::Cancelled => {
+                            st.controller.log_info("Key capture cancelled.");
+                            sync_ui(st);
+                        }
+                    }
+                }
+                // SAFETY: Closes the capture popup window once capture completes or cancels.
+                let _ = unsafe { DestroyWindow(hwnd) };
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            // SAFETY: Closes the capture popup window cleanly without exiting Otto.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            LRESULT(0)
+        }
+        // SAFETY: Delegates unhandled messages to default Win32 window procedure.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn open_capture_window(owner: HWND) {
+    // SAFETY: Queries the current module instance handle.
+    let Ok(hmodule) = (unsafe { GetModuleHandleW(None) }) else {
+        return;
+    };
+    let hinstance = HINSTANCE(hmodule.0);
+    let class_name = wide("OttoKeyCaptureWindow");
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(capture_wnd_proc),
+        hInstance: hinstance,
+        hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as *mut _),
+        lpszClassName: PCWSTR(class_name.as_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: Safe to call repeatedly; returns 0 if class is already registered.
+    let _ = unsafe { RegisterClassExW(&wc) };
+
+    let title = wide("Press a key or chord… (Esc to cancel)");
+    // SAFETY: Creates a small owned capture popup window that receives keyboard focus.
+    let Ok(cap_hwnd) = (unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            380,
+            100,
+            Some(owner),
+            None,
+            Some(hinstance),
+            None,
+        )
+    }) else {
+        return;
+    };
+    // SAFETY: Stores owner HWND in capture window's `GWLP_USERDATA`.
+    unsafe { SetWindowLongPtrW(cap_hwnd, GWLP_USERDATA, owner.0 as isize) };
+    // SAFETY: Focuses the capture popup window so it receives `WM_KEYDOWN` directly.
+    let _ = unsafe { SetForegroundWindow(cap_hwnd) };
+    let _ = unsafe { SetFocus(Some(cap_hwnd)) };
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -360,6 +483,9 @@ unsafe extern "system" fn wnd_proc(
                             Ok(()) => sync_ui(st),
                             Err(err) => show_error(st, err.to_string()),
                         }
+                    }
+                    ID_BTN_CAPTURE => {
+                        open_capture_window(hwnd);
                     }
                     ID_BTN_TOGGLE_ACTION => {
                         let Some(idx) = selected_list_index(st.list_hwnd) else {
@@ -823,6 +949,20 @@ pub fn run_app() -> Result<(), String> {
         22,
         hwnd,
         ID_CHK_WIN,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "Capture",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        436,
+        242,
+        82,
+        26,
+        hwnd,
+        ID_BTN_CAPTURE,
         hinstance,
         font,
     );

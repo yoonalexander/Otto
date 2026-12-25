@@ -13,16 +13,17 @@
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_0, VK_1, VK_2, VK_3, VK_4, VK_5, VK_6, VK_7, VK_8, VK_9, VK_A,
-    VK_ADD, VK_B, VK_BACK, VK_C, VK_CAPITAL, VK_D, VK_DECIMAL, VK_DELETE, VK_DIVIDE, VK_DOWN, VK_E,
-    VK_END, VK_ESCAPE, VK_F, VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10,
-    VK_F11, VK_F12, VK_F13, VK_F14, VK_F15, VK_F16, VK_F17, VK_F18, VK_F19, VK_F20, VK_F21, VK_F22,
-    VK_F23, VK_F24, VK_G, VK_H, VK_HOME, VK_I, VK_INSERT, VK_J, VK_K, VK_L, VK_LCONTROL, VK_LEFT,
-    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_M, VK_MULTIPLY, VK_N, VK_NEXT, VK_NUMLOCK, VK_NUMPAD0,
-    VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8,
-    VK_NUMPAD9, VK_O, VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7,
-    VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_P, VK_PAUSE, VK_PRIOR, VK_Q, VK_R,
-    VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_S, VK_SCROLL, VK_SNAPSHOT,
-    VK_SPACE, VK_SUBTRACT, VK_T, VK_TAB, VK_U, VK_UP, VK_V, VK_W, VK_X, VK_Y, VK_Z,
+    VK_ADD, VK_B, VK_BACK, VK_C, VK_CAPITAL, VK_CONTROL, VK_D, VK_DECIMAL, VK_DELETE, VK_DIVIDE,
+    VK_DOWN, VK_E, VK_END, VK_ESCAPE, VK_F, VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8,
+    VK_F9, VK_F10, VK_F11, VK_F12, VK_F13, VK_F14, VK_F15, VK_F16, VK_F17, VK_F18, VK_F19, VK_F20,
+    VK_F21, VK_F22, VK_F23, VK_F24, VK_G, VK_H, VK_HOME, VK_I, VK_INSERT, VK_J, VK_K, VK_L,
+    VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_M, VK_MENU, VK_MULTIPLY, VK_N, VK_NEXT,
+    VK_NUMLOCK, VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6,
+    VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_O, VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5,
+    VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_P, VK_PAUSE,
+    VK_PRIOR, VK_Q, VK_R, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_S,
+    VK_SCROLL, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_SUBTRACT, VK_T, VK_TAB, VK_U, VK_UP, VK_V, VK_W,
+    VK_X, VK_Y, VK_Z,
 };
 
 use crate::input::event::{InputEvent, KeyboardInput};
@@ -191,6 +192,38 @@ pub const fn translate_modifier(modifier: Modifier) -> WinKeySpec {
     }
 }
 
+/// Returns `true` for generic or side-specific modifier virtual-key codes.
+pub const fn is_modifier_vk(vk: VIRTUAL_KEY) -> bool {
+    matches!(
+        vk,
+        VK_SHIFT
+            | VK_CONTROL
+            | VK_MENU
+            | VK_LSHIFT
+            | VK_RSHIFT
+            | VK_LCONTROL
+            | VK_RCONTROL
+            | VK_LMENU
+            | VK_RMENU
+            | VK_LWIN
+            | VK_RWIN
+    )
+}
+
+/// Reverse-translates a Win32 virtual-key code and extended-key flag back to Otto's [`Key`].
+///
+/// Uses [`Key::ALL`] and [`translate_key`] directly so forward and reverse mappings cannot
+/// drift. Returns `None` for modifier-only or unsupported virtual-key codes.
+pub fn vk_to_key(vk: VIRTUAL_KEY, extended: bool) -> Option<Key> {
+    if is_modifier_vk(vk) {
+        return None;
+    }
+    Key::ALL.iter().copied().find(|&key| {
+        let spec = translate_key(key);
+        spec.vk == vk && spec.extended == extended
+    })
+}
+
 /// Builds a Win32 keyboard `INPUT` structure for a single [`InputEvent`].
 pub fn build_input_event(event: InputEvent) -> INPUT {
     let spec = translate_input(event.input());
@@ -330,5 +363,25 @@ mod tests {
                 "{key} must not set KEYEVENTF_EXTENDEDKEY"
             );
         }
+    }
+
+    #[test]
+    fn vk_to_key_round_trips_all_107_keys_and_rejects_modifiers() {
+        for &key in Key::ALL {
+            let spec = translate_key(key);
+            assert_eq!(
+                vk_to_key(spec.vk, spec.extended),
+                Some(key),
+                "round-trip failed for {key}"
+            );
+        }
+        assert_eq!(vk_to_key(VK_RETURN, false), Some(Key::Enter));
+        assert_eq!(vk_to_key(VK_RETURN, true), Some(Key::NumpadEnter));
+        assert_eq!(vk_to_key(VK_DIVIDE, true), Some(Key::NumpadDivide));
+        assert!(is_modifier_vk(VK_CONTROL));
+        assert!(is_modifier_vk(VK_LSHIFT));
+        assert!(is_modifier_vk(VK_RWIN));
+        assert_eq!(vk_to_key(VK_CONTROL, false), None);
+        assert_eq!(vk_to_key(VK_LSHIFT, false), None);
     }
 }

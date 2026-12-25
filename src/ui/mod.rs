@@ -3,5 +3,6 @@
 //! Pure spike model lives in [`model`] (`#![forbid(unsafe_code)]`).
 //! Native Win32 window implementation lives in [`win`].
 
+pub mod capture;
 pub mod model;
 pub mod win;
