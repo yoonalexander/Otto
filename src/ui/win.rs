@@ -47,8 +47,8 @@ use windows::core::PCWSTR;
 use crate::app::{
     ActionTrigger, AppController, EditableAction, EditableActionKind, LocalDateTime, MousePosMode,
     RunMode, STANDALONE_MODIFIER_KEY_LABEL, SystemPowerEvent, WallClock, duration_to_hmsms,
-    parse_action_fields_with_modifiers, parse_interval_hmsms, parse_mouse_action_fields_with_mode,
-    parse_trigger_fields,
+    parse_action_fields_with_modifiers, parse_execution_options, parse_interval_hmsms,
+    parse_mouse_action_fields_with_mode, parse_trigger_fields,
 };
 use crate::automation::control::Phase;
 use crate::display::win::WinDisplayProvider;
@@ -122,6 +122,10 @@ const ID_BTN_RENAME_PROF: usize = 1045;
 const ID_RENAME_EDIT: usize = 1046;
 const ID_RENAME_OK: usize = 1047;
 const ID_RENAME_CANCEL: usize = 1048;
+const ID_EDIT_COUNTDOWN: usize = 1049;
+const ID_EDIT_MAX_RUNS: usize = 1050;
+const ID_EDIT_MAX_DUR: usize = 1051;
+const ID_CHK_IMMEDIATE_FIRST: usize = 1052;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
@@ -179,6 +183,10 @@ struct AppWindowState {
     interval_ms_edit: HWND,
     interval_ms_unit: HWND,
     hold_edit: HWND,
+    edit_countdown: HWND,
+    edit_max_runs: HWND,
+    edit_max_dur: HWND,
+    chk_immediate_first: HWND,
     status_hwnd: HWND,
     log_hwnd: HWND,
     toggle_log_hwnd: HWND,
@@ -1702,7 +1710,21 @@ unsafe extern "system" fn wnd_proc(
                         let res = match phase {
                             Phase::Running => st.controller.pause(),
                             Phase::Paused => st.controller.resume(),
-                            _ => st.controller.start().map(|_| ()),
+                            _ => match parse_execution_options(
+                                &get_edit_text(st.edit_countdown),
+                                &get_edit_text(st.edit_max_runs),
+                                &get_edit_text(st.edit_max_dur),
+                                is_checked(st.chk_immediate_first),
+                            ) {
+                                Ok(opts) => {
+                                    let _ = st.controller.set_execution_options(opts);
+                                    st.controller.start().map(|_| ())
+                                }
+                                Err(msg) => {
+                                    show_error(st, msg);
+                                    return LRESULT(0);
+                                }
+                            },
                         };
                         if let Err(err) = res {
                             show_error(st, err.to_string());
@@ -1986,7 +2008,7 @@ pub fn run_app() -> Result<(), String> {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             660,
-            676,
+            710,
             None,
             None,
             Some(hinstance),
@@ -2982,6 +3004,106 @@ pub fn run_app() -> Result<(), String> {
         font,
     );
 
+    // Row 4b: Run options strip (countdown, limits, immediate-first)
+    create_child(
+        "STATIC",
+        "Countdown (s):",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        16,
+        388,
+        82,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let edit_countdown = create_child(
+        "EDIT",
+        "0",
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        100,
+        384,
+        40,
+        24,
+        hwnd,
+        ID_EDIT_COUNTDOWN,
+        hinstance,
+        font,
+    );
+    create_child(
+        "STATIC",
+        "Max runs:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        148,
+        388,
+        56,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let edit_max_runs = create_child(
+        "EDIT",
+        "",
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        206,
+        384,
+        46,
+        24,
+        hwnd,
+        ID_EDIT_MAX_RUNS,
+        hinstance,
+        font,
+    );
+    create_child(
+        "STATIC",
+        "Max dur (s):",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        260,
+        388,
+        68,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let edit_max_dur = create_child(
+        "EDIT",
+        "",
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        330,
+        384,
+        46,
+        24,
+        hwnd,
+        ID_EDIT_MAX_DUR,
+        hinstance,
+        font,
+    );
+    let chk_immediate_first = create_child(
+        "BUTTON",
+        "Immediate first",
+        WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        386,
+        386,
+        120,
+        22,
+        hwnd,
+        ID_CHK_IMMEDIATE_FIRST,
+        hinstance,
+        font,
+    );
+
     // Row 5: Run controls + Recover + accessible status label
     create_child(
         "BUTTON",
@@ -2989,7 +3111,7 @@ pub fn run_app() -> Result<(), String> {
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         16,
-        392,
+        426,
         110,
         28,
         hwnd,
@@ -3003,7 +3125,7 @@ pub fn run_app() -> Result<(), String> {
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         132,
-        392,
+        426,
         72,
         28,
         hwnd,
@@ -3017,7 +3139,7 @@ pub fn run_app() -> Result<(), String> {
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         210,
-        392,
+        426,
         70,
         28,
         hwnd,
@@ -3031,7 +3153,7 @@ pub fn run_app() -> Result<(), String> {
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         286,
-        392,
+        426,
         62,
         28,
         hwnd,
@@ -3047,7 +3169,7 @@ pub fn run_app() -> Result<(), String> {
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         356,
-        398,
+        432,
         272,
         24,
         hwnd,
@@ -3063,7 +3185,7 @@ pub fn run_app() -> Result<(), String> {
         WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32) | WS_BORDER | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
         16,
-        432,
+        466,
         612,
         186,
         hwnd,
@@ -3179,6 +3301,10 @@ pub fn run_app() -> Result<(), String> {
         interval_ms_edit,
         interval_ms_unit,
         hold_edit,
+        edit_countdown,
+        edit_max_runs,
+        edit_max_dur,
+        chk_immediate_first,
         status_hwnd,
         log_hwnd,
         toggle_log_hwnd,

@@ -13,7 +13,7 @@ use crate::automation::engine::{
     ActionTarget, EngineEvent, EngineHandle, IntervalAction, IntervalPlan, RunPlan, ShutdownResult,
     validate_triggers,
 };
-pub use crate::automation::engine::{ActionTrigger, WallClock};
+pub use crate::automation::engine::{ActionTrigger, ExecutionOptions, WallClock};
 use crate::display::{DisplayProvider, MonitorTarget, TopologyGuard, TopologyStatus};
 use crate::hotkeys::conflict::{
     ControlHotkeyRole, HotkeyBinding, HotkeyConflict, validate_actions_against_hotkeys,
@@ -280,6 +280,68 @@ pub fn parse_trigger_fields(
         }
         _ => Err("Invalid trigger mode.".to_string()),
     }
+}
+
+/// Parses the Run Options strip (`countdown_secs`, `max_exec_str`, `max_dur_secs`,
+/// `immediate_first`). Empty strings mean `0` / unlimited.
+pub fn parse_execution_options(
+    countdown_secs: &str,
+    max_exec_str: &str,
+    max_dur_secs: &str,
+    immediate_first: bool,
+) -> Result<ExecutionOptions, String> {
+    let cd_trimmed = countdown_secs.trim();
+    let start_countdown = if cd_trimmed.is_empty() {
+        Duration::ZERO
+    } else {
+        let secs: f64 = cd_trimmed
+            .parse()
+            .map_err(|_| "Start countdown must be a valid number of seconds.".to_string())?;
+        if !secs.is_finite() || secs < 0.0 {
+            return Err("Start countdown must be 0 or greater.".to_string());
+        }
+        Duration::try_from_secs_f64(secs)
+            .map_err(|_| "Start countdown is too large.".to_string())?
+    };
+
+    let max_trimmed = max_exec_str.trim();
+    let max_executions = if max_trimmed.is_empty() {
+        None
+    } else {
+        let count: u64 = max_trimmed
+            .parse()
+            .map_err(|_| "Max runs must be a positive whole number.".to_string())?;
+        if count == 0 {
+            return Err("Max runs must be at least 1 (or leave blank for unlimited).".to_string());
+        }
+        Some(count)
+    };
+
+    let dur_trimmed = max_dur_secs.trim();
+    let max_duration = if dur_trimmed.is_empty() {
+        None
+    } else {
+        let secs: f64 = dur_trimmed
+            .parse()
+            .map_err(|_| "Max duration must be a valid number of seconds.".to_string())?;
+        if !secs.is_finite() || secs <= 0.0 {
+            return Err(
+                "Max duration must be greater than 0 seconds (or leave blank for unlimited)."
+                    .to_string(),
+            );
+        }
+        Some(
+            Duration::try_from_secs_f64(secs)
+                .map_err(|_| "Max duration is too large.".to_string())?,
+        )
+    };
+
+    Ok(ExecutionOptions {
+        start_countdown,
+        max_executions,
+        max_duration,
+        immediate_first,
+    })
 }
 
 /// 3-way mouse position mode shown in the editor UI.
@@ -653,6 +715,7 @@ pub struct AppController {
     plan: IntervalPlan,
     mode: RunMode,
     sequence_repeat: SequenceRepeat,
+    execution_options: ExecutionOptions,
     schedule_plan: SchedulePlan,
     wall_clock: Arc<dyn WallClock>,
     hotkeys: Vec<HotkeyBinding>,
@@ -686,6 +749,7 @@ impl AppController {
             plan: default_plan(),
             mode: RunMode::Interval,
             sequence_repeat: SequenceRepeat::Once,
+            execution_options: ExecutionOptions::default(),
             schedule_plan: default_schedule_plan(),
             wall_clock: Arc::new(FallbackWallClock),
             hotkeys: HotkeyBinding::default_bindings(),
@@ -757,6 +821,17 @@ impl AppController {
             RunMode::Scheduled => "Scheduled (Daily 09:00:00 default)",
         };
         self.log.info(format!("Mode set to {label}."));
+        Ok(())
+    }
+
+    pub fn execution_options(&self) -> ExecutionOptions {
+        self.execution_options
+    }
+
+    /// Updates [`ExecutionOptions`] (Idle-only).
+    pub fn set_execution_options(&mut self, options: ExecutionOptions) -> Result<(), AppError> {
+        self.ensure_idle()?;
+        self.execution_options = options;
         Ok(())
     }
 
@@ -1280,7 +1355,7 @@ impl AppController {
         let (run_plan, kb_actions): (RunPlan, Vec<KeyboardAction>) = match self.mode {
             RunMode::Interval => {
                 let plan = match self.rebuild_plan() {
-                    Ok(p) => p,
+                    Ok(p) => p.with_options(self.execution_options),
                     Err(err) => {
                         self.log.error(err.to_string());
                         return Err(err);
@@ -2458,5 +2533,24 @@ mod tests {
         ctrl.stop();
         wait_phase(&mut ctrl, Phase::Idle);
         assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn parse_execution_options_validates_defaults_limits_and_flags() {
+        assert_eq!(
+            parse_execution_options("", "", "", false).unwrap(),
+            ExecutionOptions::default()
+        );
+        let opts = parse_execution_options("3", "5", "60", true).unwrap();
+        assert_eq!(opts.start_countdown, Duration::from_secs(3));
+        assert_eq!(opts.max_executions, Some(5));
+        assert_eq!(opts.max_duration, Some(Duration::from_secs(60)));
+        assert!(opts.immediate_first);
+
+        assert!(parse_execution_options("-1", "", "", false).is_err());
+        assert!(parse_execution_options("", "0", "", false).is_err());
+        assert!(parse_execution_options("", "abc", "", false).is_err());
+        assert!(parse_execution_options("", "", "0", false).is_err());
+        assert!(parse_execution_options("", "", "-5", false).is_err());
     }
 }

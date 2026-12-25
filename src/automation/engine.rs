@@ -215,10 +215,24 @@ impl EngineResources<'_> {
     }
 }
 
-/// A list of repeating keyboard actions for a run.
+/// Optional execution limits and start behavior for an automation run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ExecutionOptions {
+    /// Interruptible delay before the first execution begins.
+    pub start_countdown: Duration,
+    /// Stop cleanly after dispatching this many root executions (`None` = unlimited).
+    pub max_executions: Option<u64>,
+    /// Stop cleanly once elapsed runtime reaches this limit (`None` = unlimited).
+    pub max_duration: Option<Duration>,
+    /// When `true`, root interval actions fire immediately after countdown before waiting.
+    pub immediate_first: bool,
+}
+
+/// A list of repeating keyboard/mouse actions for a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntervalPlan {
     pub actions: Vec<IntervalAction>,
+    pub options: ExecutionOptions,
 }
 
 impl IntervalPlan {
@@ -228,7 +242,15 @@ impl IntervalPlan {
                 let _ = IntervalSpec::new(idx, item.interval)?;
             }
         }
-        Ok(Self { actions })
+        Ok(Self {
+            actions,
+            options: ExecutionOptions::default(),
+        })
+    }
+
+    pub const fn with_options(mut self, options: ExecutionOptions) -> Self {
+        self.options = options;
+        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -687,6 +709,23 @@ fn run_generation(
 
     let _ = event_tx.send(EngineEvent::Started { run_gen });
 
+    let options = plan.options;
+    if !options.start_countdown.is_zero() {
+        let countdown_deadline = clock.now() + options.start_countdown;
+        match control.wait_until(clock, countdown_deadline, run_gen) {
+            WaitOutcome::Shutdown => return Some(finish_shutdown(control, res, event_tx)),
+            WaitOutcome::Cancelled | WaitOutcome::Superseded => {
+                return handle_cancel(control, res, event_tx, run_gen);
+            }
+            WaitOutcome::Paused => match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
+                PauseOutcome::Shutdown(exit) => return Some(exit),
+                PauseOutcome::Ended => return None,
+                PauseOutcome::Resumed => {}
+            },
+            WaitOutcome::Deadline => {}
+        }
+    }
+
     let specs: Vec<IntervalSpec> = plan
         .actions
         .iter()
@@ -700,7 +739,12 @@ fn run_generation(
     if specs.is_empty() {
         return handle_cancel(control, res, event_tx, run_gen);
     }
-    let mut scheduler = match IntervalScheduler::new(clock.now(), &specs) {
+
+    let run_start = clock.now();
+    let end_deadline = options.max_duration.and_then(|d| run_start.checked_add(d));
+    let mut executed: u64 = 0;
+
+    let mut scheduler = match IntervalScheduler::new(run_start, &specs) {
         Ok(s) => s,
         Err(err) => {
             transition_phase(control, Phase::Faulted);
@@ -711,9 +755,51 @@ fn run_generation(
         }
     };
 
+    if options.immediate_first {
+        for spec in &specs {
+            if let Some(end) = end_deadline
+                && clock.now() >= end
+            {
+                return finish_run_cleanly(control, res, event_tx, run_gen);
+            }
+            match execute_chain(
+                control,
+                res,
+                clock,
+                cmd_rx,
+                event_tx,
+                &plan,
+                run_gen,
+                spec.action_index,
+                0,
+            ) {
+                ChainOutcome::Continue => {
+                    executed = executed.saturating_add(1);
+                    if let Some(limit) = options.max_executions
+                        && executed >= limit
+                    {
+                        return finish_run_cleanly(control, res, event_tx, run_gen);
+                    }
+                }
+                ChainOutcome::BreakBatch => break,
+                ChainOutcome::Ended => return None,
+                ChainOutcome::Shutdown(exit) => return Some(exit),
+            }
+        }
+    }
+
     loop {
-        let Some(deadline) = scheduler.next_deadline() else {
+        if let Some(end) = end_deadline
+            && clock.now() >= end
+        {
+            return finish_run_cleanly(control, res, event_tx, run_gen);
+        }
+        let Some(next_tick) = scheduler.next_deadline() else {
             return handle_cancel(control, res, event_tx, run_gen);
+        };
+        let deadline = match end_deadline {
+            Some(end) if end < next_tick => end,
+            _ => next_tick,
         };
 
         match control.wait_until(clock, deadline, run_gen) {
@@ -729,7 +815,14 @@ fn run_generation(
             WaitOutcome::Deadline => {}
         }
 
-        let due = scheduler.pop_due(clock.now());
+        let now = clock.now();
+        if let Some(end) = end_deadline
+            && now >= end
+        {
+            return finish_run_cleanly(control, res, event_tx, run_gen);
+        }
+
+        let due = scheduler.pop_due(now);
         for event in due {
             match execute_chain(
                 control,
@@ -742,13 +835,38 @@ fn run_generation(
                 event.action_index,
                 0,
             ) {
-                ChainOutcome::Continue => {}
+                ChainOutcome::Continue => {
+                    executed = executed.saturating_add(1);
+                    if let Some(limit) = options.max_executions
+                        && executed >= limit
+                    {
+                        return finish_run_cleanly(control, res, event_tx, run_gen);
+                    }
+                }
                 ChainOutcome::BreakBatch => break,
                 ChainOutcome::Ended => return None,
                 ChainOutcome::Shutdown(exit) => return Some(exit),
             }
         }
     }
+}
+
+fn finish_run_cleanly(
+    control: &Control,
+    res: &mut EngineResources<'_>,
+    event_tx: &Sender<EngineEvent>,
+    run_gen: u64,
+) -> Option<ShutdownNotice> {
+    if let Err(err) = res.release_all() {
+        transition_phase(control, Phase::Faulted);
+        let _ = event_tx.send(EngineEvent::Faulted {
+            detail: format!("Held-input cleanup failed at end of run: {err}"),
+        });
+        return None;
+    }
+    transition_phase(control, Phase::Idle);
+    let _ = event_tx.send(EngineEvent::Stopped { run_gen });
+    None
 }
 
 const MAX_CHAIN_DEPTH: usize = 64;
@@ -2100,6 +2218,119 @@ mod tests {
             }
         }
         assert_eq!(dispatched, 0);
+        assert_eq!(
+            engine.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+    }
+
+    #[test]
+    fn execution_options_max_executions_max_duration_countdown_and_immediate_first() {
+        // 1. max_executions = Some(3) stops cleanly at Idle after exactly 3 dispatches.
+        let engine = EngineHandle::spawn_with_mouse(
+            Box::new(MockInput::new()),
+            Box::new(NoopMouseSink),
+            Box::new(MonotonicClock::new()),
+        );
+        let plan = IntervalPlan::new(vec![
+            IntervalAction::keyboard(
+                0,
+                KeyboardAction::press(KeyChord::key(Key::Space)),
+                Duration::from_millis(5),
+            )
+            .unwrap(),
+        ])
+        .unwrap()
+        .with_options(ExecutionOptions {
+            start_countdown: Duration::ZERO,
+            max_executions: Some(3),
+            max_duration: None,
+            immediate_first: false,
+        });
+        let g1 = engine.start(plan).unwrap();
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+        let mut count = 0usize;
+        while let Some(ev) = engine.try_recv_event() {
+            if matches!(ev, EngineEvent::ActionDispatched { run_gen, .. } if run_gen == g1) {
+                count += 1;
+            }
+        }
+        assert_eq!(count, 3);
+
+        // 2. max_duration stops cleanly at Idle.
+        let plan_dur = IntervalPlan::new(vec![
+            IntervalAction::keyboard(
+                0,
+                KeyboardAction::press(KeyChord::key(Key::Space)),
+                Duration::from_millis(10),
+            )
+            .unwrap(),
+        ])
+        .unwrap()
+        .with_options(ExecutionOptions {
+            start_countdown: Duration::ZERO,
+            max_executions: None,
+            max_duration: Some(Duration::from_millis(30)),
+            immediate_first: false,
+        });
+        let _ = engine.start(plan_dur).unwrap();
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+        while engine.try_recv_event().is_some() {}
+
+        // 3. Cancel during start_countdown dispatches 0 actions.
+        let plan_cd = IntervalPlan::new(vec![
+            IntervalAction::keyboard(
+                0,
+                KeyboardAction::press(KeyChord::key(Key::Space)),
+                Duration::from_millis(5),
+            )
+            .unwrap(),
+        ])
+        .unwrap()
+        .with_options(ExecutionOptions {
+            start_countdown: Duration::from_secs(5),
+            max_executions: None,
+            max_duration: None,
+            immediate_first: true,
+        });
+        let g3 = engine.start(plan_cd).unwrap();
+        thread::sleep(Duration::from_millis(10));
+        engine.stop(g3);
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+        let mut cd_count = 0usize;
+        while let Some(ev) = engine.try_recv_event() {
+            if matches!(ev, EngineEvent::ActionDispatched { .. }) {
+                cd_count += 1;
+            }
+        }
+        assert_eq!(cd_count, 0);
+
+        // 4. immediate_first fires at t=0 before waiting a long interval.
+        let plan_imm = IntervalPlan::new(vec![
+            IntervalAction::keyboard(
+                0,
+                KeyboardAction::press(KeyChord::key(Key::Space)),
+                Duration::from_secs(10),
+            )
+            .unwrap(),
+        ])
+        .unwrap()
+        .with_options(ExecutionOptions {
+            start_countdown: Duration::ZERO,
+            max_executions: Some(1),
+            max_duration: None,
+            immediate_first: true,
+        });
+        let g4 = engine.start(plan_imm).unwrap();
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+        let mut imm_count = 0usize;
+        while let Some(ev) = engine.try_recv_event() {
+            if matches!(ev, EngineEvent::ActionDispatched { run_gen, .. } if run_gen == g4) {
+                imm_count += 1;
+            }
+        }
+        assert_eq!(imm_count, 1);
+
         assert_eq!(
             engine.shutdown(Duration::from_secs(1)),
             ShutdownResult::Clean
