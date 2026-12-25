@@ -1,6 +1,6 @@
 //! Native Win32 main window (`windows` crate only).
 //!
-//! Uses `GWLP_USERDATA` (`SetWindowLongPtrW` / `GetWindowLongPtrW`) â€” zero `static mut`.
+//! Uses `GWLP_USERDATA` (`SetWindowLongPtrW` / `GetWindowLongPtrW`) Ã¢â‚¬â€ zero `static mut`.
 //! Strictly message-driven (`GetMessageW` / `TranslateMessage` / `DispatchMessageW`):
 //! zero `SetTimer` polling and zero continuous repaint. All `unsafe` Win32 calls live in
 //! this module with `// SAFETY:` comments.
@@ -27,17 +27,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_OWNERDRAW, CB_ADDSTRING,
-    CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
-    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
-    ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, FindWindowW, GWLP_USERDATA, GetClientRect,
-    GetDlgItem, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HMENU, IDC_ARROW,
-    IDC_CROSS, IDI_APPLICATION, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL,
-    LBN_SELCHANGE, LBS_NOTIFY, LBS_OWNERDRAWFIXED, LWA_ALPHA, LoadCursorW, LoadIconW,
-    MB_ICONINFORMATION, MB_OK, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PBT_APMRESUMEAUTOMATIC,
-    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes,
-    SetWindowLongPtrW, SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_TOPALIGN, TrackPopupMenu,
-    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    CB_GETCURSEL, CB_SETCURSEL, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreatePopupMenu,
+    CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL,
+    ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, GetClientRect, GetDlgItem,
+    GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HMENU, IDC_ARROW, IDC_CROSS,
+    IDI_APPLICATION, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE,
+    LBS_NOTIFY, LBS_OWNERDRAWFIXED, LWA_ALPHA, LoadCursorW, LoadIconW, MB_ICONINFORMATION, MB_OK,
+    MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
+    PBT_APMSUSPEND, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW,
+    SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
+    SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_TOPALIGN, TrackPopupMenu, TranslateMessage,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
     WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_DRAWITEM,
     WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
     WM_MEASUREITEM, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SIZE,
@@ -77,12 +77,13 @@ use crate::tray::{
 use super::capture::{CaptureResult, evaluate_capture_key};
 use super::draw::{
     ACTION_ROW_HEIGHT, ACTIONS_CARD_RECT, ButtonVariant, CANVAS_LEFT, CANVAS_WIDTH, DrawItemStruct,
-    EDITOR_CARD_RECT, GUARDS_CARD_RECT, LB_SETITEMHEIGHT, LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT,
-    LOG_CARD_RECT, MeasureItemStruct, ODT_BUTTON, ODT_LISTBOX, ODT_STATIC, PIXEL_SWATCH_RECT,
-    PROFILE_ROW_HEIGHT, SS_OWNERDRAW, apply_dwm_dark_mode, draw_action_row, draw_owner_button,
-    draw_profile_row, draw_status_pill, install_button_hover, is_button_hovered,
-    paint_workspace_chrome,
+    EDITOR_CARD_RECT, GUARDS_CARD_RECT, GdiPlusGuard, LB_SETITEMHEIGHT, LBS_HASSTRINGS,
+    LBS_NOINTEGRALHEIGHT, LOG_CARD_RECT, MeasureItemStruct, ODT_BUTTON, ODT_LISTBOX, ODT_STATIC,
+    PIXEL_SWATCH_RECT, PROFILE_ROW_HEIGHT, SS_OWNERDRAW, apply_dwm_dark_mode, draw_action_row,
+    draw_dropdown_field, draw_owner_button, draw_profile_row, draw_status_pill, draw_toggle_switch,
+    install_button_hover, is_button_hovered, paint_workspace_chrome,
 };
+use super::dropdown::{DropdownRegistry, WM_DROPDOWN_CLOSED, WM_DROPDOWN_PICK};
 use super::instance::{InstanceError, SingleInstanceGuard};
 use super::model::{
     SAMPLE_MODES, ThemeMode, format_pixel_condition_badge, format_target_app_badge,
@@ -193,6 +194,9 @@ const ID_PX_CLEAR: usize = 1094;
 const ID_PX_CANCEL: usize = 1095;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
+const BN_CLICKED: u32 = 0;
+const EN_SETFOCUS: u32 = 0x0100;
+const EN_KILLFOCUS: u32 = 0x0200;
 const BST_CHECKED: usize = 1;
 const BST_UNCHECKED: usize = 0;
 const SIZE_MINIMIZED: usize = 1;
@@ -202,9 +206,7 @@ struct AppWindowState {
     controller: AppController,
     main_hwnd: HWND,
     profile_cb: HWND,
-    mode_cb: HWND,
     list_hwnd: HWND,
-    type_combo: HWND,
     action_name_edit: HWND,
     kb_key_label: HWND,
     key_combo: HWND,
@@ -243,7 +245,6 @@ struct AppWindowState {
     text_label: HWND,
     text_edit: HWND,
     text_hint_label: HWND,
-    when_combo: HWND,
     trigger_target_label: HWND,
     trigger_target_edit: HWND,
     trigger_delay_label: HWND,
@@ -279,6 +280,11 @@ struct AppWindowState {
     sidebar_statics: Vec<isize>,
     card_statics: Vec<isize>,
     muted_statics: Vec<isize>,
+    edit_hwnds: Vec<HWND>,
+    focused_edit: Option<HWND>,
+    dropdowns: DropdownRegistry,
+    restore_cursor_checked: bool,
+    immediate_first_checked: bool,
     font_regular: HFONT,
     font_semibold: HFONT,
     font_bold: HFONT,
@@ -367,18 +373,6 @@ fn get_edit_text(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..len.min(buf.len())])
 }
 
-fn is_checked(hwnd: HWND) -> bool {
-    // SAFETY: `hwnd` is a valid checkbox BUTTON control.
-    unsafe { SendMessageW(hwnd, BM_GETCHECK, Some(WPARAM(0)), Some(LPARAM(0))) }.0 as usize
-        == BST_CHECKED
-}
-
-fn set_checked(hwnd: HWND, checked: bool) {
-    let state = if checked { BST_CHECKED } else { BST_UNCHECKED };
-    // SAFETY: `hwnd` is a valid checkbox BUTTON control.
-    let _ = unsafe { SendMessageW(hwnd, BM_SETCHECK, Some(WPARAM(state)), Some(LPARAM(0))) };
-}
-
 fn selected_list_index(hwnd: HWND) -> Option<usize> {
     // SAFETY: `hwnd` is a valid LISTBOX control.
     let idx = unsafe { SendMessageW(hwnd, LB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) }.0;
@@ -386,16 +380,7 @@ fn selected_list_index(hwnd: HWND) -> Option<usize> {
 }
 
 fn sync_editor_visibility(st: &AppWindowState) {
-    // SAFETY: `st.type_combo` is a valid COMBOBOX (`0 = Keyboard`, `1 = Mouse`, `2 = Scroll`, `3 = Mouse Move`).
-    let type_sel = unsafe {
-        SendMessageW(
-            st.type_combo,
-            CB_GETCURSEL,
-            Some(WPARAM(0)),
-            Some(LPARAM(0)),
-        )
-    }
-    .0;
+    let type_sel = st.dropdowns.selected(ID_TYPE_COMBO);
     let is_kb = type_sel == 0;
     let is_mouse = type_sel == 1;
     let is_scroll = type_sel == 2;
@@ -453,16 +438,7 @@ fn sync_editor_visibility(st: &AppWindowState) {
         let _ = unsafe { ShowWindow(hwnd, text_show) };
     }
 
-    // SAFETY: `st.mouse_pos_combo` is a valid COMBOBOX (`0 = Current`, `1 = Fixed`, `2 = Relative`).
-    let pos_sel = unsafe {
-        SendMessageW(
-            st.mouse_pos_combo,
-            CB_GETCURSEL,
-            Some(WPARAM(0)),
-            Some(LPARAM(0)),
-        )
-    }
-    .0;
+    let pos_sel = st.dropdowns.selected(ID_MOUSE_POS_COMBO);
     let fixed_show = if is_pos_mode && pos_sel == 1 {
         SW_SHOW
     } else {
@@ -503,17 +479,8 @@ fn sync_editor_visibility(st: &AppWindowState) {
         let _ = unsafe { ShowWindow(hwnd, rel_show) };
     }
 
-    // SAFETY: `st.when_combo` is a valid COMBOBOX (`0 = On interval`, `1 = Before #`, `2 = After #`).
-    let when_sel = unsafe {
-        SendMessageW(
-            st.when_combo,
-            CB_GETCURSEL,
-            Some(WPARAM(0)),
-            Some(LPARAM(0)),
-        )
-    }
-    .0;
-    let is_interval = when_sel <= 0;
+    let when_sel = st.dropdowns.selected(ID_WHEN_COMBO);
+    let is_interval = when_sel == 0;
     let interval_show = if is_interval { SW_SHOW } else { SW_HIDE };
     let trigger_show = if is_interval { SW_HIDE } else { SW_SHOW };
 
@@ -542,22 +509,12 @@ fn sync_editor_visibility(st: &AppWindowState) {
     }
 
     // SAFETY: Redraws main window cleanly after toggling overlapping controls so neither
-    // Light nor Dark mode leaves visual artifacts.
+    // Light nor Dark mode leaves visual artifacts or stale edit wells.
     let _ = unsafe { InvalidateRect(Some(st.main_hwnd), None, true) };
 }
 
 fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
-    // SAFETY: `st.when_combo` is a valid COMBOBOX (`0 = On interval`, `1 = Before #`, `2 = After #`).
-    let when_sel = unsafe {
-        SendMessageW(
-            st.when_combo,
-            CB_GETCURSEL,
-            Some(WPARAM(0)),
-            Some(LPARAM(0)),
-        )
-    }
-    .0;
-    let mode_idx = if when_sel >= 0 { when_sel as usize } else { 0 };
+    let mode_idx = st.dropdowns.selected(ID_WHEN_COMBO);
     let trigger = parse_trigger_fields(
         mode_idx,
         &get_edit_text(st.trigger_target_edit),
@@ -584,42 +541,11 @@ fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
     } else {
         Duration::from_secs(1)
     };
-    // SAFETY: `st.type_combo` is a valid COMBOBOX (`0 = Keyboard`, `1 = Mouse`).
-    let type_sel = unsafe {
-        SendMessageW(
-            st.type_combo,
-            CB_GETCURSEL,
-            Some(WPARAM(0)),
-            Some(LPARAM(0)),
-        )
-    }
-    .0;
+    let type_sel = st.dropdowns.selected(ID_TYPE_COMBO);
     if type_sel == 1 {
-        // SAFETY: `st.mouse_btn_combo` is a valid COMBOBOX populated from `MouseButton::ALL`.
-        let btn_sel = unsafe {
-            SendMessageW(
-                st.mouse_btn_combo,
-                CB_GETCURSEL,
-                Some(WPARAM(0)),
-                Some(LPARAM(0)),
-            )
-        }
-        .0;
-        let btn_label = if btn_sel >= 0 && (btn_sel as usize) < MouseButton::ALL.len() {
-            MouseButton::ALL[btn_sel as usize].label()
-        } else {
-            ""
-        };
-        // SAFETY: `st.mouse_pos_combo` is a valid COMBOBOX (`0 = Current`, `1 = Fixed`, `2 = Relative`).
-        let pos_sel = unsafe {
-            SendMessageW(
-                st.mouse_pos_combo,
-                CB_GETCURSEL,
-                Some(WPARAM(0)),
-                Some(LPARAM(0)),
-            )
-        }
-        .0;
+        let btn_sel = st.dropdowns.selected(ID_MOUSE_BTN_COMBO);
+        let btn_label = MouseButton::ALL.get(btn_sel).map_or("", |b| b.label());
+        let pos_sel = st.dropdowns.selected(ID_MOUSE_POS_COMBO);
         let (mode, x_or_dx, y_or_dy) = match pos_sel {
             1 => (
                 MousePosMode::Fixed,
@@ -646,7 +572,7 @@ fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
             mode,
             &x_or_dx,
             &y_or_dy,
-            is_checked(st.chk_restore_cursor),
+            st.restore_cursor_checked,
             parsed_interval,
             &get_edit_text(st.hold_edit),
         )?;
@@ -665,16 +591,7 @@ fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
     }
 
     if type_sel == 3 {
-        // SAFETY: `st.mouse_pos_combo` is a valid COMBOBOX (`0 = Current`, `1 = Fixed`, `2 = Relative`).
-        let pos_sel = unsafe {
-            SendMessageW(
-                st.mouse_pos_combo,
-                CB_GETCURSEL,
-                Some(WPARAM(0)),
-                Some(LPARAM(0)),
-            )
-        }
-        .0;
+        let pos_sel = st.dropdowns.selected(ID_MOUSE_POS_COMBO);
         let position = match pos_sel {
             1 => {
                 let x: i32 = get_edit_text(st.mouse_x_edit)
@@ -717,17 +634,7 @@ fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
     }
 
     if type_sel == 2 {
-        // SAFETY: `st.scroll_dir_combo` is a valid COMBOBOX (`Up`, `Down`, `Right`, `Left`).
-        let dir_sel = unsafe {
-            SendMessageW(
-                st.scroll_dir_combo,
-                CB_GETCURSEL,
-                Some(WPARAM(0)),
-                Some(LPARAM(0)),
-            )
-        }
-        .0;
-        let dir_idx = if dir_sel >= 0 { dir_sel as usize } else { 0 };
+        let dir_idx = st.dropdowns.selected(ID_SCROLL_DIR_COMBO);
         let mut action = parse_scroll_action_fields(
             dir_idx,
             &get_edit_text(st.scroll_amount_edit),
@@ -738,26 +645,22 @@ fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
         return Ok(action);
     }
 
-    // SAFETY: `st.key_combo` is a valid COMBOBOX (`0 = (Modifier only)`, `1.. = Key::ALL`).
-    let sel =
-        unsafe { SendMessageW(st.key_combo, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) }.0;
+    let sel = st.dropdowns.selected(ID_KEY_COMBO);
     let key_label = if sel == 0 {
         STANDALONE_MODIFIER_KEY_LABEL
-    } else if sel > 0 && (sel as usize - 1) < Key::ALL.len() {
-        Key::ALL[sel as usize - 1].label()
+    } else if sel - 1 < Key::ALL.len() {
+        Key::ALL[sel - 1].label()
     } else {
         ""
     };
     let mut modifiers = Vec::new();
-    for (cb, left, right) in [
-        (st.cb_ctrl, Modifier::LeftCtrl, Modifier::RightCtrl),
-        (st.cb_shift, Modifier::LeftShift, Modifier::RightShift),
-        (st.cb_alt, Modifier::LeftAlt, Modifier::RightAlt),
-        (st.cb_win, Modifier::LeftWin, Modifier::RightWin),
+    for (id, left, right) in [
+        (ID_CHK_CTRL, Modifier::LeftCtrl, Modifier::RightCtrl),
+        (ID_CHK_SHIFT, Modifier::LeftShift, Modifier::RightShift),
+        (ID_CHK_ALT, Modifier::LeftAlt, Modifier::RightAlt),
+        (ID_CHK_WIN, Modifier::LeftWin, Modifier::RightWin),
     ] {
-        // SAFETY: `cb` is a valid `[Off | L | R]` COMBOBOX.
-        let m_sel = unsafe { SendMessageW(cb, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) }.0;
-        match m_sel {
+        match st.dropdowns.selected(id) {
             1 => modifiers.push(left),
             2 => modifiers.push(right),
             _ => {}
@@ -773,7 +676,7 @@ fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
     Ok(action.with_trigger(trigger))
 }
 
-fn set_mod_combo(cb: HWND, has_left: bool, has_right: bool) {
+fn set_mod_dropdown(dropdowns: &mut DropdownRegistry, id: usize, has_left: bool, has_right: bool) {
     let idx = if has_left {
         1
     } else if has_right {
@@ -781,12 +684,11 @@ fn set_mod_combo(cb: HWND, has_left: bool, has_right: bool) {
     } else {
         0
     };
-    // SAFETY: `cb` is a valid `[Off | L | R]` COMBOBOX.
-    let _ = unsafe { SendMessageW(cb, CB_SETCURSEL, Some(WPARAM(idx)), Some(LPARAM(0))) };
+    dropdowns.set_selected(id, idx);
 }
 
-fn load_action_into_editor(st: &AppWindowState, index: usize) {
-    let Some(item) = st.controller.actions().get(index) else {
+fn load_action_into_editor(st: &mut AppWindowState, index: usize) {
+    let Some(item) = st.controller.actions().get(index).cloned() else {
         return;
     };
     let name_w = wide(item.name.as_deref().unwrap_or(""));
@@ -794,37 +696,30 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
     let _ = unsafe { SetWindowTextW(st.action_name_edit, PCWSTR(name_w.as_ptr())) };
     match item.kind {
         EditableActionKind::Keyboard { chord } => {
-            // SAFETY: Selects `Keyboard` (index 0) in `st.type_combo`.
-            let _ = unsafe {
-                SendMessageW(
-                    st.type_combo,
-                    CB_SETCURSEL,
-                    Some(WPARAM(0)),
-                    Some(LPARAM(0)),
-                )
-            };
+            st.dropdowns.set_selected(ID_TYPE_COMBO, 0);
             if let Some(standalone) = chord.standalone_modifier() {
-                // SAFETY: Index 0 is `(Modifier only)`.
-                let _ = unsafe {
-                    SendMessageW(st.key_combo, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0)))
-                };
-                set_mod_combo(
-                    st.cb_ctrl,
+                st.dropdowns.set_selected(ID_KEY_COMBO, 0);
+                set_mod_dropdown(
+                    &mut st.dropdowns,
+                    ID_CHK_CTRL,
                     standalone == Modifier::LeftCtrl,
                     standalone == Modifier::RightCtrl,
                 );
-                set_mod_combo(
-                    st.cb_shift,
+                set_mod_dropdown(
+                    &mut st.dropdowns,
+                    ID_CHK_SHIFT,
                     standalone == Modifier::LeftShift,
                     standalone == Modifier::RightShift,
                 );
-                set_mod_combo(
-                    st.cb_alt,
+                set_mod_dropdown(
+                    &mut st.dropdowns,
+                    ID_CHK_ALT,
                     standalone == Modifier::LeftAlt,
                     standalone == Modifier::RightAlt,
                 );
-                set_mod_combo(
-                    st.cb_win,
+                set_mod_dropdown(
+                    &mut st.dropdowns,
+                    ID_CHK_WIN,
                     standalone == Modifier::LeftWin,
                     standalone == Modifier::RightWin,
                 );
@@ -832,34 +727,30 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
                 if let Some(primary) = chord.primary_key()
                     && let Some(pos) = Key::ALL.iter().position(|&k| k == primary)
                 {
-                    // SAFETY: `Key::ALL[pos]` lives at combo index `pos + 1`.
-                    let _ = unsafe {
-                        SendMessageW(
-                            st.key_combo,
-                            CB_SETCURSEL,
-                            Some(WPARAM(pos + 1)),
-                            Some(LPARAM(0)),
-                        )
-                    };
+                    st.dropdowns.set_selected(ID_KEY_COMBO, pos + 1);
                 }
                 let mods = chord.modifiers();
-                set_mod_combo(
-                    st.cb_ctrl,
+                set_mod_dropdown(
+                    &mut st.dropdowns,
+                    ID_CHK_CTRL,
                     mods.contains(Modifier::LeftCtrl),
                     mods.contains(Modifier::RightCtrl),
                 );
-                set_mod_combo(
-                    st.cb_shift,
+                set_mod_dropdown(
+                    &mut st.dropdowns,
+                    ID_CHK_SHIFT,
                     mods.contains(Modifier::LeftShift),
                     mods.contains(Modifier::RightShift),
                 );
-                set_mod_combo(
-                    st.cb_alt,
+                set_mod_dropdown(
+                    &mut st.dropdowns,
+                    ID_CHK_ALT,
                     mods.contains(Modifier::LeftAlt),
                     mods.contains(Modifier::RightAlt),
                 );
-                set_mod_combo(
-                    st.cb_win,
+                set_mod_dropdown(
+                    &mut st.dropdowns,
+                    ID_CHK_WIN,
                     mods.contains(Modifier::LeftWin),
                     mods.contains(Modifier::RightWin),
                 );
@@ -872,51 +763,19 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
             clicks,
             ..
         } => {
-            // SAFETY: Selects `Mouse` (index 1) in `st.type_combo`.
-            let _ = unsafe {
-                SendMessageW(
-                    st.type_combo,
-                    CB_SETCURSEL,
-                    Some(WPARAM(1)),
-                    Some(LPARAM(0)),
-                )
-            };
+            st.dropdowns.set_selected(ID_TYPE_COMBO, 1);
             let cs = wide(&clicks.to_string());
             // SAFETY: `st.mouse_clicks_edit` is a valid EDIT control.
             let _ = unsafe { SetWindowTextW(st.mouse_clicks_edit, PCWSTR(cs.as_ptr())) };
             if let Some(pos) = MouseButton::ALL.iter().position(|&b| b == button) {
-                // SAFETY: `st.mouse_btn_combo` is a valid COMBOBOX populated from `MouseButton::ALL`.
-                let _ = unsafe {
-                    SendMessageW(
-                        st.mouse_btn_combo,
-                        CB_SETCURSEL,
-                        Some(WPARAM(pos)),
-                        Some(LPARAM(0)),
-                    )
-                };
+                st.dropdowns.set_selected(ID_MOUSE_BTN_COMBO, pos);
             }
             match position {
                 MousePosition::Current => {
-                    // SAFETY: Selects `Current` (index 0) in `st.mouse_pos_combo`.
-                    let _ = unsafe {
-                        SendMessageW(
-                            st.mouse_pos_combo,
-                            CB_SETCURSEL,
-                            Some(WPARAM(0)),
-                            Some(LPARAM(0)),
-                        )
-                    };
+                    st.dropdowns.set_selected(ID_MOUSE_POS_COMBO, 0);
                 }
                 MousePosition::Fixed { x, y } => {
-                    // SAFETY: Selects `Fixed (X, Y)` (index 1) in `st.mouse_pos_combo`.
-                    let _ = unsafe {
-                        SendMessageW(
-                            st.mouse_pos_combo,
-                            CB_SETCURSEL,
-                            Some(WPARAM(1)),
-                            Some(LPARAM(0)),
-                        )
-                    };
+                    st.dropdowns.set_selected(ID_MOUSE_POS_COMBO, 1);
                     let xs = wide(&x.to_string());
                     let ys = wide(&y.to_string());
                     // SAFETY: `mouse_x_edit` and `mouse_y_edit` are valid EDIT controls.
@@ -925,15 +784,7 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
                     let _ = unsafe { SetWindowTextW(st.mouse_y_edit, PCWSTR(ys.as_ptr())) };
                 }
                 MousePosition::Relative { dx, dy } => {
-                    // SAFETY: Selects `Relative` (index 2) in `st.mouse_pos_combo`.
-                    let _ = unsafe {
-                        SendMessageW(
-                            st.mouse_pos_combo,
-                            CB_SETCURSEL,
-                            Some(WPARAM(2)),
-                            Some(LPARAM(0)),
-                        )
-                    };
+                    st.dropdowns.set_selected(ID_MOUSE_POS_COMBO, 2);
                     let dxs = wide(&dx.to_string());
                     // Convert stored screen-space dy (down+) back to UI Cartesian Y (up+).
                     let dys = wide(&dy.saturating_neg().to_string());
@@ -943,40 +794,18 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
                     let _ = unsafe { SetWindowTextW(st.mouse_dy_edit, PCWSTR(dys.as_ptr())) };
                 }
             }
-            set_checked(st.chk_restore_cursor, restore_cursor);
+            st.restore_cursor_checked = restore_cursor;
+            // SAFETY: Repaints toggle switch cleanly.
+            let _ = unsafe { InvalidateRect(Some(st.chk_restore_cursor), None, false) };
         }
         EditableActionKind::MouseMove { position } => {
-            // SAFETY: Selects `Mouse Move` (index 3) in `st.type_combo`.
-            let _ = unsafe {
-                SendMessageW(
-                    st.type_combo,
-                    CB_SETCURSEL,
-                    Some(WPARAM(3)),
-                    Some(LPARAM(0)),
-                )
-            };
+            st.dropdowns.set_selected(ID_TYPE_COMBO, 3);
             match position {
                 MousePosition::Current => {
-                    // SAFETY: Selects `Current` (index 0).
-                    let _ = unsafe {
-                        SendMessageW(
-                            st.mouse_pos_combo,
-                            CB_SETCURSEL,
-                            Some(WPARAM(0)),
-                            Some(LPARAM(0)),
-                        )
-                    };
+                    st.dropdowns.set_selected(ID_MOUSE_POS_COMBO, 0);
                 }
                 MousePosition::Fixed { x, y } => {
-                    // SAFETY: Selects `Fixed (X, Y)` (index 1).
-                    let _ = unsafe {
-                        SendMessageW(
-                            st.mouse_pos_combo,
-                            CB_SETCURSEL,
-                            Some(WPARAM(1)),
-                            Some(LPARAM(0)),
-                        )
-                    };
+                    st.dropdowns.set_selected(ID_MOUSE_POS_COMBO, 1);
                     let xs = wide(&x.to_string());
                     let ys = wide(&y.to_string());
                     // SAFETY: Valid EDIT controls.
@@ -985,15 +814,7 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
                     let _ = unsafe { SetWindowTextW(st.mouse_y_edit, PCWSTR(ys.as_ptr())) };
                 }
                 MousePosition::Relative { dx, dy } => {
-                    // SAFETY: Selects `Relative` (index 2).
-                    let _ = unsafe {
-                        SendMessageW(
-                            st.mouse_pos_combo,
-                            CB_SETCURSEL,
-                            Some(WPARAM(2)),
-                            Some(LPARAM(0)),
-                        )
-                    };
+                    st.dropdowns.set_selected(ID_MOUSE_POS_COMBO, 2);
                     let dxs = wide(&dx.to_string());
                     let dys = wide(&dy.saturating_neg().to_string());
                     // SAFETY: Valid EDIT controls.
@@ -1004,44 +825,20 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
             }
         }
         EditableActionKind::TypeText { ref text } => {
-            // SAFETY: Selects `Type Text` (index 4) in `st.type_combo`.
-            let _ = unsafe {
-                SendMessageW(
-                    st.type_combo,
-                    CB_SETCURSEL,
-                    Some(WPARAM(4)),
-                    Some(LPARAM(0)),
-                )
-            };
+            st.dropdowns.set_selected(ID_TYPE_COMBO, 4);
             let ws = wide(text);
             // SAFETY: `st.text_edit` is a valid EDIT control.
             let _ = unsafe { SetWindowTextW(st.text_edit, PCWSTR(ws.as_ptr())) };
         }
         EditableActionKind::Scroll { vertical, delta } => {
-            // SAFETY: Selects `Scroll` (index 2) in `st.type_combo`.
-            let _ = unsafe {
-                SendMessageW(
-                    st.type_combo,
-                    CB_SETCURSEL,
-                    Some(WPARAM(2)),
-                    Some(LPARAM(0)),
-                )
-            };
+            st.dropdowns.set_selected(ID_TYPE_COMBO, 2);
             let dir_idx = match (vertical, delta >= 0) {
                 (true, true) => 0,
                 (true, false) => 1,
                 (false, true) => 2,
                 (false, false) => 3,
             };
-            // SAFETY: `st.scroll_dir_combo` is a valid COMBOBOX.
-            let _ = unsafe {
-                SendMessageW(
-                    st.scroll_dir_combo,
-                    CB_SETCURSEL,
-                    Some(WPARAM(dir_idx)),
-                    Some(LPARAM(0)),
-                )
-            };
+            st.dropdowns.set_selected(ID_SCROLL_DIR_COMBO, dir_idx);
             let amt = wide(&delta.unsigned_abs().to_string());
             // SAFETY: `st.scroll_amount_edit` is a valid EDIT control.
             let _ = unsafe { SetWindowTextW(st.scroll_amount_edit, PCWSTR(amt.as_ptr())) };
@@ -1049,29 +846,13 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
     }
     match item.trigger {
         ActionTrigger::Interval | ActionTrigger::Broken { .. } => {
-            // SAFETY: Selects `On interval` (index 0) in `st.when_combo`.
-            let _ = unsafe {
-                SendMessageW(
-                    st.when_combo,
-                    CB_SETCURSEL,
-                    Some(WPARAM(0)),
-                    Some(LPARAM(0)),
-                )
-            };
+            st.dropdowns.set_selected(ID_WHEN_COMBO, 0);
         }
         ActionTrigger::Before {
             target_index,
             delay,
         } => {
-            // SAFETY: Selects `Before #` (index 1) in `st.when_combo`.
-            let _ = unsafe {
-                SendMessageW(
-                    st.when_combo,
-                    CB_SETCURSEL,
-                    Some(WPARAM(1)),
-                    Some(LPARAM(0)),
-                )
-            };
+            st.dropdowns.set_selected(ID_WHEN_COMBO, 1);
             let ts = wide(&(target_index + 1).to_string());
             let ds = wide(&(delay.as_millis() as u64).to_string());
             // SAFETY: `trigger_target_edit` and `trigger_delay_edit` are valid EDIT controls.
@@ -1083,15 +864,7 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
             target_index,
             delay,
         } => {
-            // SAFETY: Selects `After #` (index 2) in `st.when_combo`.
-            let _ = unsafe {
-                SendMessageW(
-                    st.when_combo,
-                    CB_SETCURSEL,
-                    Some(WPARAM(2)),
-                    Some(LPARAM(0)),
-                )
-            };
+            st.dropdowns.set_selected(ID_WHEN_COMBO, 2);
             let ts = wide(&(target_index + 1).to_string());
             let ds = wide(&(delay.as_millis() as u64).to_string());
             // SAFETY: `trigger_target_edit` and `trigger_delay_edit` are valid EDIT controls.
@@ -1367,20 +1140,12 @@ unsafe extern "system" fn capture_wnd_proc(
                             win,
                         } => {
                             if let Some(pos) = Key::ALL.iter().position(|&k| k == key) {
-                                // SAFETY: `Key::ALL[pos]` lives at combo index `pos + 1`.
-                                let _ = unsafe {
-                                    SendMessageW(
-                                        st.key_combo,
-                                        CB_SETCURSEL,
-                                        Some(WPARAM(pos + 1)),
-                                        Some(LPARAM(0)),
-                                    )
-                                };
+                                st.dropdowns.set_selected(ID_KEY_COMBO, pos + 1);
                             }
-                            set_mod_combo(st.cb_ctrl, ctrl, false);
-                            set_mod_combo(st.cb_shift, shift, false);
-                            set_mod_combo(st.cb_alt, alt, false);
-                            set_mod_combo(st.cb_win, win, false);
+                            set_mod_dropdown(&mut st.dropdowns, ID_CHK_CTRL, ctrl, false);
+                            set_mod_dropdown(&mut st.dropdowns, ID_CHK_SHIFT, shift, false);
+                            set_mod_dropdown(&mut st.dropdowns, ID_CHK_ALT, alt, false);
+                            set_mod_dropdown(&mut st.dropdowns, ID_CHK_WIN, win, false);
                             st.controller
                                 .log_info(format!("Captured key: {}", key.label()));
                             sync_ui(st);
@@ -1424,7 +1189,7 @@ fn open_capture_window(owner: HWND) {
     // SAFETY: Safe to call repeatedly; returns 0 if class is already registered.
     let _ = unsafe { RegisterClassExW(&wc) };
 
-    let title = wide("Press a key or chordâ€¦ (Esc to cancel)");
+    let title = wide("Press a key or chordÃ¢â‚¬Â¦ (Esc to cancel)");
     // SAFETY: Creates a small owned capture popup window that receives keyboard focus.
     let Ok(cap_hwnd) = (unsafe {
         CreateWindowExW(
@@ -1473,15 +1238,7 @@ unsafe extern "system" fn mouse_capture_wnd_proc(
         let owner = HWND(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut _);
         if let Some(st) = window_state_mut(owner) {
             if let Some(pos) = MouseButton::ALL.iter().position(|&b| b == button) {
-                // SAFETY: `st.mouse_btn_combo` is a valid COMBOBOX populated from `MouseButton::ALL`.
-                let _ = unsafe {
-                    SendMessageW(
-                        st.mouse_btn_combo,
-                        CB_SETCURSEL,
-                        Some(WPARAM(pos)),
-                        Some(LPARAM(0)),
-                    )
-                };
+                st.dropdowns.set_selected(ID_MOUSE_BTN_COMBO, pos);
             }
             st.controller
                 .log_info(format!("Captured mouse button: {}", button.label()));
@@ -1531,7 +1288,7 @@ fn open_mouse_capture_window(owner: HWND) {
     // SAFETY: Safe to call repeatedly; returns 0 if class is already registered.
     let _ = unsafe { RegisterClassExW(&wc) };
 
-    let title = wide("Press a mouse buttonâ€¦ (Esc to cancel)");
+    let title = wide("Press a mouse buttonÃ¢â‚¬Â¦ (Esc to cancel)");
     // SAFETY: Creates a small owned capture popup window that receives mouse clicks directly.
     let Ok(cap_hwnd) = (unsafe {
         CreateWindowExW(
@@ -1585,24 +1342,8 @@ unsafe extern "system" fn picker_wnd_proc(
                             )
                         }
                     };
-                    // SAFETY: Switches editor Type dropdown to `Mouse` (index 1).
-                    let _ = unsafe {
-                        SendMessageW(
-                            st.type_combo,
-                            CB_SETCURSEL,
-                            Some(WPARAM(1)),
-                            Some(LPARAM(0)),
-                        )
-                    };
-                    // SAFETY: Switches Position dropdown to `Fixed (X, Y)` (index 1).
-                    let _ = unsafe {
-                        SendMessageW(
-                            st.mouse_pos_combo,
-                            CB_SETCURSEL,
-                            Some(WPARAM(1)),
-                            Some(LPARAM(0)),
-                        )
-                    };
+                    st.dropdowns.set_selected(ID_TYPE_COMBO, 1);
+                    st.dropdowns.set_selected(ID_MOUSE_POS_COMBO, 1);
                     let xs = wide(&x.to_string());
                     let ys = wide(&y.to_string());
                     // SAFETY: `mouse_x_edit` and `mouse_y_edit` are valid EDIT controls.
@@ -3181,6 +2922,28 @@ unsafe extern "system" fn wnd_proc(
             let cmd = wparam.0 & 0xFFFF;
             let notify = ((wparam.0 >> 16) & 0xFFFF) as u32;
             if let Some(st) = window_state_mut(hwnd) {
+                if notify == EN_SETFOCUS || notify == EN_KILLFOCUS {
+                    let edit_hwnd = HWND(lparam.0 as *mut _);
+                    if st.edit_hwnds.contains(&edit_hwnd) {
+                        st.focused_edit = if notify == EN_SETFOCUS {
+                            Some(edit_hwnd)
+                        } else if st.focused_edit == Some(edit_hwnd) {
+                            None
+                        } else {
+                            st.focused_edit
+                        };
+                        // SAFETY: Repaints editor card input well border cleanly on focus change.
+                        let _ =
+                            unsafe { InvalidateRect(Some(hwnd), Some(&EDITOR_CARD_RECT), true) };
+                    }
+                    return LRESULT(0);
+                }
+                if notify == BN_CLICKED && st.dropdowns.contains(cmd) {
+                    let pal = st.theme.palette();
+                    st.dropdowns
+                        .open_popup(hwnd, cmd, pal, st.font_regular, st.font_semibold);
+                    return LRESULT(0);
+                }
                 match cmd {
                     ID_PROFILE_COMBO if notify == LBN_SELCHANGE => {
                         // SAFETY: Reads selected index from sidebar profile LISTBOX.
@@ -3204,36 +2967,16 @@ unsafe extern "system" fn wnd_proc(
                             }
                         }
                     }
-                    ID_MODE_COMBO if notify == CBN_SELCHANGE => {
-                        // SAFETY: Reads selected index from mode COMBOBOX.
-                        let sel = unsafe {
-                            SendMessageW(st.mode_cb, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0)))
-                        }
-                        .0;
-                        let target_mode = match sel {
-                            0 => RunMode::Interval,
-                            1 => RunMode::Sequence,
-                            _ => RunMode::Scheduled,
-                        };
-                        if let Err(err) = st.controller.set_mode(target_mode) {
-                            show_error(st, err.to_string());
-                            let prev = match st.controller.mode() {
-                                RunMode::Interval => 0,
-                                RunMode::Sequence => 1,
-                                RunMode::Scheduled => 2,
-                            };
-                            // SAFETY: Reverts selection on error.
-                            let _ = unsafe {
-                                SendMessageW(
-                                    st.mode_cb,
-                                    CB_SETCURSEL,
-                                    Some(WPARAM(prev)),
-                                    Some(LPARAM(0)),
-                                )
-                            };
-                        } else {
-                            sync_ui(st);
-                        }
+                    ID_CHK_RESTORE_CURSOR if notify == BN_CLICKED => {
+                        st.restore_cursor_checked = !st.restore_cursor_checked;
+                        // SAFETY: Repaints custom pill toggle switch immediately.
+                        let _ = unsafe { InvalidateRect(Some(st.chk_restore_cursor), None, false) };
+                    }
+                    ID_CHK_IMMEDIATE_FIRST if notify == BN_CLICKED => {
+                        st.immediate_first_checked = !st.immediate_first_checked;
+                        // SAFETY: Repaints custom pill toggle switch immediately.
+                        let _ =
+                            unsafe { InvalidateRect(Some(st.chk_immediate_first), None, false) };
                     }
                     ID_BTN_PROF_MORE => {
                         // SAFETY: `GetDlgItem` returns the valid `More` button child HWND.
@@ -3388,15 +3131,6 @@ unsafe extern "system" fn wnd_proc(
                         if let Some(idx) = selected_list_index(st.list_hwnd) {
                             load_action_into_editor(st, idx);
                         }
-                    }
-                    ID_TYPE_COMBO if notify == CBN_SELCHANGE => {
-                        sync_editor_visibility(st);
-                    }
-                    ID_MOUSE_POS_COMBO if notify == CBN_SELCHANGE => {
-                        sync_editor_visibility(st);
-                    }
-                    ID_WHEN_COMBO if notify == CBN_SELCHANGE => {
-                        sync_editor_visibility(st);
                     }
                     ID_BTN_ADD => match parse_editor(st) {
                         Ok(action) => {
@@ -3576,7 +3310,7 @@ unsafe extern "system" fn wnd_proc(
                                 &get_edit_text(st.edit_countdown),
                                 &get_edit_text(st.edit_max_runs),
                                 &get_edit_text(st.edit_max_dur),
-                                is_checked(st.chk_immediate_first),
+                                st.immediate_first_checked,
                             ) {
                                 Ok(opts) => {
                                     let _ = st.controller.set_execution_options(opts);
@@ -3643,6 +3377,45 @@ unsafe extern "system" fn wnd_proc(
                     }
                     _ => {}
                 }
+            }
+            LRESULT(0)
+        }
+        WM_DROPDOWN_PICK => {
+            if let Some(st) = window_state_mut(hwnd) {
+                let id = wparam.0;
+                let idx = lparam.0.max(0) as usize;
+                st.dropdowns.clear_open(id);
+                st.dropdowns.set_selected(id, idx);
+                match id {
+                    ID_MODE_COMBO => {
+                        let target_mode = match idx {
+                            0 => RunMode::Interval,
+                            1 => RunMode::Sequence,
+                            _ => RunMode::Scheduled,
+                        };
+                        if let Err(err) = st.controller.set_mode(target_mode) {
+                            show_error(st, err.to_string());
+                            let prev = match st.controller.mode() {
+                                RunMode::Interval => 0,
+                                RunMode::Sequence => 1,
+                                RunMode::Scheduled => 2,
+                            };
+                            st.dropdowns.set_selected(ID_MODE_COMBO, prev);
+                        } else {
+                            sync_ui(st);
+                        }
+                    }
+                    ID_TYPE_COMBO | ID_MOUSE_POS_COMBO | ID_WHEN_COMBO => {
+                        sync_editor_visibility(st);
+                    }
+                    _ => {}
+                }
+            }
+            LRESULT(0)
+        }
+        WM_DROPDOWN_CLOSED => {
+            if let Some(st) = window_state_mut(hwnd) {
+                st.dropdowns.clear_open(wparam.0);
             }
             LRESULT(0)
         }
@@ -3756,20 +3529,52 @@ unsafe extern "system" fn wnd_proc(
                 let pal = st.theme.palette();
                 match dis.ctl_type {
                     ODT_BUTTON => {
-                        let (variant, parent_bg) = button_style_for_id(dis.ctl_id as usize, &pal);
-                        let font = if matches!(variant, ButtonVariant::Primary) {
-                            st.font_semibold
+                        let id = dis.ctl_id as usize;
+                        if st.dropdowns.contains(id) {
+                            let parent_bg = if id == ID_MODE_COMBO {
+                                pal.bg_rgb
+                            } else {
+                                pal.card_bg_rgb
+                            };
+                            draw_dropdown_field(
+                                dis,
+                                &pal,
+                                parent_bg,
+                                st.dropdowns.selected_label(id),
+                                is_button_hovered(dis.hwnd_item),
+                                st.dropdowns.is_open(id),
+                                st.font_regular,
+                            );
+                        } else if id == ID_CHK_RESTORE_CURSOR || id == ID_CHK_IMMEDIATE_FIRST {
+                            let checked = if id == ID_CHK_RESTORE_CURSOR {
+                                st.restore_cursor_checked
+                            } else {
+                                st.immediate_first_checked
+                            };
+                            draw_toggle_switch(
+                                dis,
+                                &pal,
+                                pal.card_bg_rgb,
+                                checked,
+                                is_button_hovered(dis.hwnd_item),
+                                st.font_regular,
+                            );
                         } else {
-                            st.font_regular
-                        };
-                        draw_owner_button(
-                            dis,
-                            &pal,
-                            variant,
-                            parent_bg,
-                            is_button_hovered(dis.hwnd_item),
-                            font,
-                        );
+                            let (variant, parent_bg) = button_style_for_id(id, &pal);
+                            let font = if matches!(variant, ButtonVariant::Primary) {
+                                st.font_semibold
+                            } else {
+                                st.font_regular
+                            };
+                            draw_owner_button(
+                                dis,
+                                &pal,
+                                variant,
+                                parent_bg,
+                                is_button_hovered(dis.hwnd_item),
+                                font,
+                            );
+                        }
                         return LRESULT(1);
                     }
                     ODT_STATIC if dis.ctl_id as usize == ID_STATUS_LABEL => {
@@ -3803,7 +3608,16 @@ unsafe extern "system" fn wnd_proc(
                 let _ = unsafe { GetClientRect(hwnd, &mut rect) };
                 let pal = st.theme.palette();
                 let pixel_color = st.controller.pixel_condition().map(|c| c.color);
-                paint_workspace_chrome(hdc, rect, &pal, pixel_color, st.log_visible);
+                paint_workspace_chrome(
+                    hwnd,
+                    hdc,
+                    rect,
+                    &pal,
+                    pixel_color,
+                    st.log_visible,
+                    &st.edit_hwnds,
+                    st.focused_edit,
+                );
                 return LRESULT(1);
             }
             // SAFETY: Delegates to default handler if state is unavailable.
@@ -3932,25 +3746,6 @@ pub fn run_app() -> Result<(), String> {
     let _instance_guard = match SingleInstanceGuard::acquire_default() {
         Ok(guard) => guard,
         Err(InstanceError::AlreadyRunning) => {
-            let class_name = wide("OttoMainWindow");
-            // SAFETY: `class_name` is a valid NUL-terminated UTF-16 string.
-            if let Ok(existing) = unsafe { FindWindowW(PCWSTR(class_name.as_ptr()), None) }
-                && !existing.0.is_null()
-            {
-                // SAFETY: Restores and focuses the already-running Otto main window, then posts
-                // `MENU_OPEN_OTTO` so its UI thread syncs state safely.
-                let _ = unsafe { ShowWindow(existing, SW_RESTORE) };
-                let _ = unsafe { SetForegroundWindow(existing) };
-                let _ = unsafe {
-                    PostMessageW(
-                        Some(existing),
-                        WM_COMMAND,
-                        WPARAM(MENU_OPEN_OTTO),
-                        LPARAM(0),
-                    )
-                };
-                return Ok(());
-            }
             let text = wide("Otto is already running. Check your system tray.");
             let title = wide("Otto");
             // SAFETY: Displays an informational modal message box with NUL-terminated UTF-16 strings.
@@ -3966,6 +3761,9 @@ pub fn run_app() -> Result<(), String> {
         }
         Err(err) => return Err(err.to_string()),
     };
+
+    // Initialize GDI+ once for anti-aliased rendering; shut down cleanly on drop.
+    let _gdiplus = GdiPlusGuard::start();
 
     // SAFETY: Queries the current module instance handle for window class registration.
     let hmodule = unsafe { GetModuleHandleW(None) }.map_err(|e| e.to_string())?;
@@ -4022,7 +3820,7 @@ pub fn run_app() -> Result<(), String> {
     }
     .map_err(|e| e.to_string())?;
 
-    // Start in Dark mode with matching Windows 10/11 immersive dark title bar.
+    // Start in Dark mode with matching Windows 10/11 immersive dark title bar + Win11 rounded corners.
     apply_dwm_dark_mode(hwnd, true);
 
     let mut controller = AppController::new_with_all_sinks(
@@ -4080,6 +3878,8 @@ pub fn run_app() -> Result<(), String> {
     let mut sidebar_statics: Vec<isize> = Vec::new();
     let mut card_statics: Vec<isize> = Vec::new();
     let mut muted_statics: Vec<isize> = Vec::new();
+    let mut edit_hwnds: Vec<HWND> = Vec::new();
+    let mut dropdowns = DropdownRegistry::default();
 
     let make_owner_btn = |text: &str, x: i32, y: i32, w: i32, h: i32, id: usize| -> HWND {
         let btn = create_child(
@@ -4098,6 +3898,33 @@ pub fn run_app() -> Result<(), String> {
         );
         install_button_hover(btn);
         btn
+    };
+
+    let mut make_dropdown =
+        |id: usize, x: i32, y: i32, w: i32, h: i32, items: Vec<String>, selected: usize| -> HWND {
+            let btn = make_owner_btn("", x, y, w, h, id);
+            dropdowns.register(id, btn, items, selected);
+            btn
+        };
+
+    // Creates a borderless EDIT inset inside a `24px`-tall GDI+ rounded input well.
+    let mut make_edit = |text: &str, x: i32, y: i32, w: i32, h: i32, id: usize| -> HWND {
+        let ed = create_child(
+            "EDIT",
+            text,
+            WINDOW_STYLE(ES_AUTOHSCROLL as u32) | WS_TABSTOP,
+            WINDOW_EX_STYLE(0),
+            x + 6,
+            y + 4,
+            (w - 12).max(16),
+            (h - 8).max(14),
+            hwnd,
+            id,
+            hinstance,
+            f_reg,
+        );
+        edit_hwnds.push(ed);
+        ed
     };
 
     let mut make_card_label = |text: &str, x: i32, y: i32, w: i32, h: i32, muted: bool| -> HWND {
@@ -4310,34 +4137,15 @@ pub fn run_app() -> Result<(), String> {
         hinstance,
         f_reg,
     );
-    let mode_cb = create_child(
-        "COMBOBOX",
-        "",
-        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
-        WINDOW_EX_STYLE(0),
-        496,
-        22,
-        114,
-        160,
-        hwnd,
+    let _ = make_dropdown(
         ID_MODE_COMBO,
-        hinstance,
-        f_reg,
+        496,
+        20,
+        114,
+        30,
+        SAMPLE_MODES.iter().map(|s| (*s).to_string()).collect(),
+        0,
     );
-    for m in SAMPLE_MODES {
-        let s = wide(m);
-        // SAFETY: `mode_cb` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
-        let _ = unsafe {
-            SendMessageW(
-                mode_cb,
-                CB_ADDSTRING,
-                Some(WPARAM(0)),
-                Some(LPARAM(s.as_ptr() as isize)),
-            )
-        };
-    }
-    // SAFETY: Selects the first mode item (`Interval`).
-    let _ = unsafe { SendMessageW(mode_cb, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) };
 
     let btn_start = make_owner_btn("Start/Pause (F8)", 620, 18, 152, 34, ID_BTN_START);
     let btn_stop = make_owner_btn("Stop (F9)", 780, 18, 98, 34, ID_BTN_STOP);
@@ -4423,50 +4231,21 @@ pub fn run_app() -> Result<(), String> {
 
     // Row 1: Type + Name + contextual Capture / Pick Pos
     make_card_label("Type:", ed_x, r1_y + 4, 36, 20, true);
-    let type_combo = create_child(
-        "COMBOBOX",
-        "",
-        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
-        WINDOW_EX_STYLE(0),
+    let _ = make_dropdown(
+        ID_TYPE_COMBO,
         ed_x + 38,
         r1_y,
-        104,
-        140,
-        hwnd,
-        ID_TYPE_COMBO,
-        hinstance,
-        f_reg,
-    );
-    for label in ["Keyboard", "Mouse", "Scroll", "Mouse Move", "Type Text"] {
-        let s = wide(label);
-        // SAFETY: `type_combo` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
-        let _ = unsafe {
-            SendMessageW(
-                type_combo,
-                CB_ADDSTRING,
-                Some(WPARAM(0)),
-                Some(LPARAM(s.as_ptr() as isize)),
-            )
-        };
-    }
-    // SAFETY: Defaults `type_combo` to `Keyboard` (index 0).
-    let _ = unsafe { SendMessageW(type_combo, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) };
-
-    make_card_label("Name:", ed_x + 154, r1_y + 4, 42, 20, true);
-    let action_name_edit = create_child(
-        "EDIT",
-        "",
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        ed_x + 198,
-        r1_y,
-        264,
+        106,
         24,
-        hwnd,
-        ID_EDIT_ACTION_NAME,
-        hinstance,
-        f_reg,
+        ["Keyboard", "Mouse", "Scroll", "Mouse Move", "Type Text"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+        0,
     );
+
+    make_card_label("Name:", ed_x + 156, r1_y + 4, 42, 20, true);
+    let action_name_edit = make_edit("", ed_x + 200, r1_y, 262, 24, ID_EDIT_ACTION_NAME);
 
     let btn_mouse_capture = make_owner_btn("Capture", 744, r1_y - 1, 100, 26, ID_BTN_MOUSE_CAPTURE);
     let btn_capture = make_owner_btn("Capture", 852, r1_y - 1, 100, 26, ID_BTN_CAPTURE);
@@ -4474,473 +4253,137 @@ pub fn run_app() -> Result<(), String> {
 
     // Row 2a (Keyboard group — shown ONLY when Type == Keyboard)
     let kb_key_label = make_card_label("Key:", ed_x, r2_y + 4, 28, 20, true);
-    let key_combo = create_child(
-        "COMBOBOX",
-        "",
-        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
-        WINDOW_EX_STYLE(0),
+    let mut key_items = Vec::with_capacity(Key::ALL.len() + 1);
+    key_items.push(STANDALONE_MODIFIER_KEY_LABEL.to_string());
+    for key in Key::ALL {
+        key_items.push(key.label().to_string());
+    }
+    let default_key_idx = Key::ALL.iter().position(|&k| k == Key::Space).unwrap_or(0) + 1;
+    let key_combo = make_dropdown(
+        ID_KEY_COMBO,
         ed_x + 32,
         r2_y,
         146,
-        220,
-        hwnd,
-        ID_KEY_COMBO,
-        hinstance,
-        f_reg,
+        24,
+        key_items,
+        default_key_idx,
     );
-    let solo_label = wide(STANDALONE_MODIFIER_KEY_LABEL);
-    // SAFETY: Adds `(Modifier only)` at index 0 of `key_combo`.
-    let _ = unsafe {
-        SendMessageW(
-            key_combo,
-            CB_ADDSTRING,
-            Some(WPARAM(0)),
-            Some(LPARAM(solo_label.as_ptr() as isize)),
-        )
-    };
-    for key in Key::ALL {
-        let s = wide(key.label());
-        // SAFETY: `key_combo` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
-        let _ = unsafe {
-            SendMessageW(
-                key_combo,
-                CB_ADDSTRING,
-                Some(WPARAM(0)),
-                Some(LPARAM(s.as_ptr() as isize)),
-            )
-        };
-    }
-    let default_key_idx = Key::ALL.iter().position(|&k| k == Key::Space).unwrap_or(0) + 1;
-    // SAFETY: Selects `Space` by default (`+1` offset for `(Modifier only)` at index 0).
-    let _ = unsafe {
-        SendMessageW(
-            key_combo,
-            CB_SETCURSEL,
-            Some(WPARAM(default_key_idx)),
-            Some(LPARAM(0)),
-        )
-    };
 
-    let make_mod_combo = |x: i32, id: usize| -> HWND {
-        let cb = create_child(
-            "COMBOBOX",
-            "",
-            WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
-            WINDOW_EX_STYLE(0),
-            x,
-            r2_y,
-            52,
-            100,
-            hwnd,
-            id,
-            hinstance,
-            f_reg,
-        );
-        for opt in ["Off", "L", "R"] {
-            let s = wide(opt);
-            // SAFETY: `cb` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
-            let _ = unsafe {
-                SendMessageW(
-                    cb,
-                    CB_ADDSTRING,
-                    Some(WPARAM(0)),
-                    Some(LPARAM(s.as_ptr() as isize)),
-                )
-            };
-        }
-        // SAFETY: Defaults modifier dropdown to `Off` (index 0).
-        let _ = unsafe { SendMessageW(cb, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) };
-        cb
+    let mod_items = || {
+        ["Off", "L", "R"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect::<Vec<_>>()
     };
-
     let ctrl_label = make_card_label("Ctrl:", 458, r2_y + 4, 30, 20, true);
-    let cb_ctrl = make_mod_combo(490, ID_CHK_CTRL);
+    let cb_ctrl = make_dropdown(ID_CHK_CTRL, 490, r2_y, 52, 24, mod_items(), 0);
     let shift_label = make_card_label("Shift:", 550, r2_y + 4, 34, 20, true);
-    let cb_shift = make_mod_combo(586, ID_CHK_SHIFT);
+    let cb_shift = make_dropdown(ID_CHK_SHIFT, 586, r2_y, 52, 24, mod_items(), 0);
     let alt_label = make_card_label("Alt:", 646, r2_y + 4, 24, 20, true);
-    let cb_alt = make_mod_combo(672, ID_CHK_ALT);
+    let cb_alt = make_dropdown(ID_CHK_ALT, 672, r2_y, 52, 24, mod_items(), 0);
     let win_label = make_card_label("Win:", 732, r2_y + 4, 30, 20, true);
-    let cb_win = make_mod_combo(764, ID_CHK_WIN);
+    let cb_win = make_dropdown(ID_CHK_WIN, 764, r2_y, 52, 24, mod_items(), 0);
 
     // Row 2b (Mouse / Mouse Move group)
     let mouse_btn_label = make_card_label("Btn:", ed_x, r2_y + 4, 28, 20, true);
-    let mouse_btn_combo = create_child(
-        "COMBOBOX",
-        "",
-        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
-        WINDOW_EX_STYLE(0),
+    let mouse_btn_combo = make_dropdown(
+        ID_MOUSE_BTN_COMBO,
         ed_x + 30,
         r2_y,
-        82,
-        120,
-        hwnd,
-        ID_MOUSE_BTN_COMBO,
-        hinstance,
-        f_reg,
+        84,
+        24,
+        MouseButton::ALL
+            .iter()
+            .map(|b| b.label().to_string())
+            .collect(),
+        0,
     );
-    for btn in MouseButton::ALL {
-        let s = wide(btn.label());
-        // SAFETY: `mouse_btn_combo` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
-        let _ = unsafe {
-            SendMessageW(
-                mouse_btn_combo,
-                CB_ADDSTRING,
-                Some(WPARAM(0)),
-                Some(LPARAM(s.as_ptr() as isize)),
-            )
-        };
-    }
-    // SAFETY: Defaults `mouse_btn_combo` to `Left` (index 0).
-    let _ = unsafe {
-        SendMessageW(
-            mouse_btn_combo,
-            CB_SETCURSEL,
-            Some(WPARAM(0)),
-            Some(LPARAM(0)),
-        )
-    };
 
-    let mouse_pos_combo = create_child(
-        "COMBOBOX",
-        "",
-        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
-        WINDOW_EX_STYLE(0),
-        390,
-        r2_y,
-        104,
-        120,
-        hwnd,
+    let mouse_pos_combo = make_dropdown(
         ID_MOUSE_POS_COMBO,
-        hinstance,
-        f_reg,
+        392,
+        r2_y,
+        106,
+        24,
+        ["Current", "Fixed (X, Y)", "Relative"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+        0,
     );
-    for mode_label in ["Current", "Fixed (X, Y)", "Relative"] {
-        let s = wide(mode_label);
-        // SAFETY: `mouse_pos_combo` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
-        let _ = unsafe {
-            SendMessageW(
-                mouse_pos_combo,
-                CB_ADDSTRING,
-                Some(WPARAM(0)),
-                Some(LPARAM(s.as_ptr() as isize)),
-            )
-        };
-    }
-    // SAFETY: Defaults `mouse_pos_combo` to `Current` (index 0).
-    let _ = unsafe {
-        SendMessageW(
-            mouse_pos_combo,
-            CB_SETCURSEL,
-            Some(WPARAM(0)),
-            Some(LPARAM(0)),
-        )
-    };
 
-    let mouse_x_label = make_card_label("X:", 504, r2_y + 4, 16, 20, true);
-    let mouse_x_edit = create_child(
-        "EDIT",
-        "0",
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        522,
-        r2_y,
-        56,
-        24,
-        hwnd,
-        ID_EDIT_MOUSE_X,
-        hinstance,
-        f_reg,
-    );
+    let mouse_x_label = make_card_label("X:", 506, r2_y + 4, 16, 20, true);
+    let mouse_x_edit = make_edit("0", 524, r2_y, 54, 24, ID_EDIT_MOUSE_X);
     let mouse_y_label = make_card_label("Y:", 586, r2_y + 4, 16, 20, true);
-    let mouse_y_edit = create_child(
-        "EDIT",
-        "0",
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        604,
-        r2_y,
-        56,
-        24,
-        hwnd,
-        ID_EDIT_MOUSE_Y,
-        hinstance,
-        f_reg,
-    );
-    let chk_restore_cursor = create_child(
-        "BUTTON",
-        "Restore",
-        WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        670,
-        r2_y + 2,
-        70,
-        20,
-        hwnd,
-        ID_CHK_RESTORE_CURSOR,
-        hinstance,
-        f_reg,
-    );
-    let btn_restore_help = make_owner_btn("\u{24D8}", 744, r2_y + 1, 24, 22, ID_BTN_RESTORE_HELP);
+    let mouse_y_edit = make_edit("0", 604, r2_y, 54, 24, ID_EDIT_MOUSE_Y);
+
+    let chk_restore_cursor = make_owner_btn("Restore", 666, r2_y, 92, 24, ID_CHK_RESTORE_CURSOR);
+    let btn_restore_help = make_owner_btn("\u{24D8}", 762, r2_y + 1, 24, 22, ID_BTN_RESTORE_HELP);
 
     let mouse_clicks_label = make_card_label("Clicks:", 864, r2_y + 4, 42, 20, true);
-    let mouse_clicks_edit = create_child(
-        "EDIT",
-        "1",
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        908,
-        r2_y,
-        44,
-        24,
-        hwnd,
-        ID_EDIT_CLICKS,
-        hinstance,
-        f_reg,
-    );
+    let mouse_clicks_edit = make_edit("1", 908, r2_y, 44, 24, ID_EDIT_CLICKS);
 
-    let mouse_dx_label = make_card_label("dX (right+):", 504, r2_y + 4, 70, 20, true);
-    let mouse_dx_edit = create_child(
-        "EDIT",
-        "0",
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        576,
-        r2_y,
-        54,
-        24,
-        hwnd,
-        ID_EDIT_MOUSE_DX,
-        hinstance,
-        f_reg,
-    );
+    let mouse_dx_label = make_card_label("dX (right+):", 506, r2_y + 4, 70, 20, true);
+    let mouse_dx_edit = make_edit("0", 578, r2_y, 52, 24, ID_EDIT_MOUSE_DX);
     let mouse_dy_label = make_card_label("dY (up+):", 638, r2_y + 4, 62, 20, true);
-    let mouse_dy_edit = create_child(
-        "EDIT",
-        "0",
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        702,
-        r2_y,
-        54,
-        24,
-        hwnd,
-        ID_EDIT_MOUSE_DY,
-        hinstance,
-        f_reg,
-    );
-    let mouse_px_label = make_card_label("px", 760, r2_y + 4, 22, 20, true);
+    let mouse_dy_edit = make_edit("0", 702, r2_y, 52, 24, ID_EDIT_MOUSE_DY);
+    let mouse_px_label = make_card_label("px", 758, r2_y + 4, 22, 20, true);
 
     // Row 2c (Scroll group)
     let scroll_dir_label = make_card_label("Dir:", ed_x, r2_y + 4, 28, 20, true);
-    let scroll_dir_combo = create_child(
-        "COMBOBOX",
-        "",
-        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
-        WINDOW_EX_STYLE(0),
+    let scroll_dir_combo = make_dropdown(
+        ID_SCROLL_DIR_COMBO,
         ed_x + 30,
         r2_y,
         92,
-        120,
-        hwnd,
-        ID_SCROLL_DIR_COMBO,
-        hinstance,
-        f_reg,
-    );
-    for dir_label in ["Up", "Down", "Right", "Left"] {
-        let s = wide(dir_label);
-        // SAFETY: `scroll_dir_combo` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
-        let _ = unsafe {
-            SendMessageW(
-                scroll_dir_combo,
-                CB_ADDSTRING,
-                Some(WPARAM(0)),
-                Some(LPARAM(s.as_ptr() as isize)),
-            )
-        };
-    }
-    // SAFETY: Defaults scroll direction to `Up` (index 0).
-    let _ = unsafe {
-        SendMessageW(
-            scroll_dir_combo,
-            CB_SETCURSEL,
-            Some(WPARAM(0)),
-            Some(LPARAM(0)),
-        )
-    };
-    let scroll_amount_label = make_card_label("Amount:", 404, r2_y + 4, 52, 20, true);
-    let scroll_amount_edit = create_child(
-        "EDIT",
-        "120",
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        458,
-        r2_y,
-        68,
         24,
-        hwnd,
-        ID_EDIT_SCROLL_AMOUNT,
-        hinstance,
-        f_reg,
+        ["Up", "Down", "Right", "Left"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+        0,
     );
+    let scroll_amount_label = make_card_label("Amount:", 404, r2_y + 4, 52, 20, true);
+    let scroll_amount_edit = make_edit("120", 458, r2_y, 68, 24, ID_EDIT_SCROLL_AMOUNT);
     let scroll_hint_label = make_card_label("(120 = 1 notch)", 534, r2_y + 4, 120, 20, true);
 
     // Row 2d (Type Text group)
     let text_label = make_card_label("Text:", ed_x, r2_y + 4, 34, 20, true);
-    let text_edit = create_child(
-        "EDIT",
-        "",
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        ed_x + 36,
-        r2_y,
-        430,
-        24,
-        hwnd,
-        ID_EDIT_TYPE_TEXT,
-        hinstance,
-        f_reg,
-    );
+    let text_edit = make_edit("", ed_x + 36, r2_y, 430, 24, ID_EDIT_TYPE_TEXT);
     let text_hint_label = make_card_label("(never logged)", 746, r2_y + 4, 110, 20, true);
 
     // Row 3: When + Interval / Trigger + Hold
     make_card_label("When:", ed_x, r3_y + 4, 40, 20, true);
-    let when_combo = create_child(
-        "COMBOBOX",
-        "",
-        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
-        WINDOW_EX_STYLE(0),
+    let _ = make_dropdown(
+        ID_WHEN_COMBO,
         ed_x + 42,
         r3_y,
-        104,
-        120,
-        hwnd,
-        ID_WHEN_COMBO,
-        hinstance,
-        f_reg,
-    );
-    for label in ["On interval", "Before #", "After #"] {
-        let s = wide(label);
-        // SAFETY: `when_combo` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
-        let _ = unsafe {
-            SendMessageW(
-                when_combo,
-                CB_ADDSTRING,
-                Some(WPARAM(0)),
-                Some(LPARAM(s.as_ptr() as isize)),
-            )
-        };
-    }
-    // SAFETY: Defaults `when_combo` to `On interval` (index 0).
-    let _ = unsafe { SendMessageW(when_combo, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) };
-
-    let trigger_target_label = make_card_label("#", 428, r3_y + 4, 14, 20, true);
-    let trigger_target_edit = create_child(
-        "EDIT",
-        "1",
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        444,
-        r3_y,
-        46,
+        106,
         24,
-        hwnd,
-        ID_EDIT_TRIGGER_TARGET,
-        hinstance,
-        f_reg,
-    );
-    let trigger_delay_label = make_card_label("Delay (ms):", 502, r3_y + 4, 70, 20, true);
-    let trigger_delay_edit = create_child(
-        "EDIT",
-        "0",
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        574,
-        r3_y,
-        68,
-        24,
-        hwnd,
-        ID_EDIT_TRIGGER_DELAY,
-        hinstance,
-        f_reg,
+        ["On interval", "Before #", "After #"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+        0,
     );
 
-    let interval_label = make_card_label("Interval:", 428, r3_y + 4, 50, 20, true);
-    let interval_h_edit = create_child(
-        "EDIT",
-        "0",
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        480,
-        r3_y,
-        34,
-        24,
-        hwnd,
-        ID_EDIT_INTERVAL_H,
-        hinstance,
-        f_reg,
-    );
-    let interval_h_unit = make_card_label("h", 517, r3_y + 4, 12, 20, true);
-    let interval_m_edit = create_child(
-        "EDIT",
-        "0",
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        532,
-        r3_y,
-        34,
-        24,
-        hwnd,
-        ID_EDIT_INTERVAL_M,
-        hinstance,
-        f_reg,
-    );
-    let interval_m_unit = make_card_label("m", 569, r3_y + 4, 14, 20, true);
-    let interval_s_edit = create_child(
-        "EDIT",
-        "10",
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        586,
-        r3_y,
-        36,
-        24,
-        hwnd,
-        ID_EDIT_INTERVAL_S,
-        hinstance,
-        f_reg,
-    );
-    let interval_s_unit = make_card_label("s", 625, r3_y + 4, 12, 20, true);
-    let interval_ms_edit = create_child(
-        "EDIT",
-        "0",
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        640,
-        r3_y,
-        44,
-        24,
-        hwnd,
-        ID_EDIT_INTERVAL_MS,
-        hinstance,
-        f_reg,
-    );
-    let interval_ms_unit = make_card_label("ms", 687, r3_y + 4, 22, 20, true);
+    let trigger_target_label = make_card_label("#", 430, r3_y + 4, 14, 20, true);
+    let trigger_target_edit = make_edit("1", 446, r3_y, 46, 24, ID_EDIT_TRIGGER_TARGET);
+    let trigger_delay_label = make_card_label("Delay (ms):", 504, r3_y + 4, 70, 20, true);
+    let trigger_delay_edit = make_edit("0", 576, r3_y, 68, 24, ID_EDIT_TRIGGER_DELAY);
+
+    let interval_label = make_card_label("Interval:", 430, r3_y + 4, 50, 20, true);
+    let interval_h_edit = make_edit("0", 482, r3_y, 34, 24, ID_EDIT_INTERVAL_H);
+    let interval_h_unit = make_card_label("h", 519, r3_y + 4, 12, 20, true);
+    let interval_m_edit = make_edit("0", 534, r3_y, 34, 24, ID_EDIT_INTERVAL_M);
+    let interval_m_unit = make_card_label("m", 571, r3_y + 4, 14, 20, true);
+    let interval_s_edit = make_edit("10", 588, r3_y, 36, 24, ID_EDIT_INTERVAL_S);
+    let interval_s_unit = make_card_label("s", 627, r3_y + 4, 12, 20, true);
+    let interval_ms_edit = make_edit("0", 642, r3_y, 44, 24, ID_EDIT_INTERVAL_MS);
+    let interval_ms_unit = make_card_label("ms", 689, r3_y + 4, 22, 20, true);
 
     make_card_label("Hold (s):", 844, r3_y + 4, 54, 20, true);
-    let hold_edit = create_child(
-        "EDIT",
-        "0",
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        900,
-        r3_y,
-        52,
-        24,
-        hwnd,
-        ID_EDIT_HOLD,
-        hinstance,
-        f_reg,
-    );
+    let hold_edit = make_edit("0", 900, r3_y, 52, 24, ID_EDIT_HOLD);
 
     // Row 4: Action CRUD toolbar
     make_owner_btn("Add", ed_x, r4_y, 70, 28, ID_BTN_ADD);
@@ -4949,72 +4392,23 @@ pub fn run_app() -> Result<(), String> {
     make_owner_btn("Test", ed_x + 240, r4_y, 66, 28, ID_BTN_TEST_ACTION);
     make_owner_btn("Remove", 874, r4_y, 78, 28, ID_BTN_REMOVE);
 
-    // Row 5: Run Options strip (below inner hairline divider at y = 462)
+    // Row 5: Run Options strip (below inner hairline divider at y = 463)
     make_card_label("Countdown (s):", ed_x, r5_y + 4, 88, 20, true);
-    let edit_countdown = create_child(
-        "EDIT",
-        "0",
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        ed_x + 90,
-        r5_y,
-        44,
-        24,
-        hwnd,
-        ID_EDIT_COUNTDOWN,
-        hinstance,
-        f_reg,
-    );
+    let edit_countdown = make_edit("0", ed_x + 90, r5_y, 44, 24, ID_EDIT_COUNTDOWN);
     make_card_label("Max runs:", 418, r5_y + 4, 62, 20, true);
-    let edit_max_runs = create_child(
-        "EDIT",
-        "",
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        482,
-        r5_y,
-        48,
-        24,
-        hwnd,
-        ID_EDIT_MAX_RUNS,
-        hinstance,
-        f_reg,
-    );
+    let edit_max_runs = make_edit("", 482, r5_y, 48, 24, ID_EDIT_MAX_RUNS);
     make_card_label("Max dur (s):", 544, r5_y + 4, 72, 20, true);
-    let edit_max_dur = create_child(
-        "EDIT",
-        "",
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        618,
-        r5_y,
-        48,
-        24,
-        hwnd,
-        ID_EDIT_MAX_DUR,
-        hinstance,
-        f_reg,
-    );
-    let chk_immediate_first = create_child(
-        "BUTTON",
+    let edit_max_dur = make_edit("", 618, r5_y, 48, 24, ID_EDIT_MAX_DUR);
+    let chk_immediate_first = make_owner_btn(
         "Immediate first",
-        WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
         684,
-        r5_y + 2,
-        126,
-        20,
-        hwnd,
+        r5_y,
+        142,
+        24,
         ID_CHK_IMMEDIATE_FIRST,
-        hinstance,
-        f_reg,
     );
-    card_statics.extend([
-        guards_hdr_hwnd.0 as isize,
-        actions_hdr.0 as isize,
-        chk_restore_cursor.0 as isize,
-        chk_immediate_first.0 as isize,
-    ]);
+
+    card_statics.extend([guards_hdr_hwnd.0 as isize, actions_hdr.0 as isize]);
     muted_statics.extend([
         brand_sub_hwnd.0 as isize,
         profiles_hdr_hwnd.0 as isize,
@@ -5058,7 +4452,7 @@ pub fn run_app() -> Result<(), String> {
         LOG_CARD_RECT.left + 14,
         LOG_CARD_RECT.top + 38,
         CANVAS_WIDTH - 28,
-        114,
+        112,
         hwnd,
         ID_LOG_EDIT,
         hinstance,
@@ -5110,9 +4504,7 @@ pub fn run_app() -> Result<(), String> {
         controller,
         main_hwnd: hwnd,
         profile_cb,
-        mode_cb,
         list_hwnd,
-        type_combo,
         action_name_edit,
         kb_key_label,
         key_combo,
@@ -5151,7 +4543,6 @@ pub fn run_app() -> Result<(), String> {
         text_label,
         text_edit,
         text_hint_label,
-        when_combo,
         trigger_target_label,
         trigger_target_edit,
         trigger_delay_label,
@@ -5187,6 +4578,11 @@ pub fn run_app() -> Result<(), String> {
         sidebar_statics,
         card_statics,
         muted_statics,
+        edit_hwnds,
+        focused_edit: None,
+        dropdowns,
+        restore_cursor_checked: false,
+        immediate_first_checked: false,
         font_regular,
         font_semibold,
         font_bold,
