@@ -17,19 +17,20 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    EnableWindow, GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU,
+    VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT,
     CB_SETCURSEL, CBN_SELCHANGE, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
     DefWindowProcW, DestroyWindow, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY,
-    GWLP_USERDATA, GetClientRect, GetMessageW, GetWindowLongPtrW, GetWindowTextW, HMENU, IDC_ARROW,
-    IDC_CROSS, IDI_APPLICATION, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL,
-    LBN_SELCHANGE, LWA_ALPHA, LoadCursorW, LoadIconW, MB_ICONINFORMATION, MB_OK, MSG, MessageBoxW,
-    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    GWLP_USERDATA, GetClientRect, GetDlgItem, GetMessageW, GetWindowLongPtrW, GetWindowTextW,
+    HMENU, IDC_ARROW, IDC_CROSS, IDI_APPLICATION, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT,
+    LB_SETCURSEL, LBN_SELCHANGE, LWA_ALPHA, LoadCursorW, LoadIconW, MB_ICONINFORMATION, MB_OK, MSG,
+    MessageBoxW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
     WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_KEYDOWN,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_POWERBROADCAST,
     WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_SYSKEYDOWN, WM_WTSSESSION_CHANGE,
@@ -110,6 +111,11 @@ const ID_EDIT_MOUSE_DY: usize = 1040;
 const ID_WHEN_COMBO: usize = 1041;
 const ID_EDIT_TRIGGER_TARGET: usize = 1042;
 const ID_EDIT_TRIGGER_DELAY: usize = 1043;
+const ID_BTN_RECOVER: usize = 1044;
+const ID_BTN_RENAME_PROF: usize = 1045;
+const ID_RENAME_EDIT: usize = 1046;
+const ID_RENAME_OK: usize = 1047;
+const ID_RENAME_CANCEL: usize = 1048;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
@@ -165,6 +171,7 @@ struct AppWindowState {
     status_hwnd: HWND,
     log_hwnd: HWND,
     toggle_log_hwnd: HWND,
+    btn_recover: HWND,
     theme_btn_hwnd: HWND,
     log_visible: bool,
     allow_exit: bool,
@@ -775,6 +782,8 @@ fn sync_ui(state: &mut AppWindowState) {
         if let Some(ref mut tray) = state.tray {
             tray.update_tooltip(format_tray_tooltip(snap.phase));
         }
+        // SAFETY: Valid child BUTTON control; enabled only when recovering from `Phase::Faulted`.
+        let _ = unsafe { EnableWindow(state.btn_recover, snap.phase == Phase::Faulted) };
         state.last_phase = Some(snap.phase);
     }
 
@@ -1154,6 +1163,157 @@ unsafe extern "system" fn picker_wnd_proc(
     }
 }
 
+unsafe extern "system" fn rename_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let cmd = wparam.0 & 0xFFFF;
+            match cmd {
+                ID_RENAME_OK => {
+                    // SAFETY: Reads owner HWND stored in dialog's `GWLP_USERDATA`.
+                    let owner = HWND(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut _);
+                    // SAFETY: Retrieves our child EDIT control by ID.
+                    let edit = unsafe { GetDlgItem(Some(hwnd), ID_RENAME_EDIT as i32) };
+                    if let (Ok(edit_hwnd), Some(st)) = (edit, window_state_mut(owner)) {
+                        let new_name = get_edit_text(edit_hwnd);
+                        if let Err(err) = st.controller.rename_active_profile(&new_name) {
+                            show_error(st, err.to_string());
+                        } else {
+                            sync_ui(st);
+                        }
+                    }
+                    // SAFETY: Closes rename popup cleanly.
+                    let _ = unsafe { DestroyWindow(hwnd) };
+                    LRESULT(0)
+                }
+                ID_RENAME_CANCEL => {
+                    // SAFETY: Closes rename popup cleanly without modifying profile name.
+                    let _ = unsafe { DestroyWindow(hwnd) };
+                    LRESULT(0)
+                }
+                // SAFETY: Delegates unhandled notifications to default procedure.
+                _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+            }
+        }
+        WM_CLOSE => {
+            // SAFETY: Closes rename popup without exiting Otto.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            LRESULT(0)
+        }
+        // SAFETY: Delegates unhandled messages to default Win32 window procedure.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn open_rename_profile_window(owner: HWND, current_name: &str) {
+    // SAFETY: Queries current module instance handle.
+    let Ok(hmodule) = (unsafe { GetModuleHandleW(None) }) else {
+        return;
+    };
+    let hinstance = HINSTANCE(hmodule.0);
+    // SAFETY: Retrieves default GUI font stock object.
+    let font = unsafe { GetStockObject(DEFAULT_GUI_FONT) }.0 as isize;
+    let class_name = wide("OttoRenameProfileWindow");
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(rename_wnd_proc),
+        hInstance: hinstance,
+        hbrBackground: HBRUSH((windows::Win32::Graphics::Gdi::COLOR_BTNFACE.0 + 1) as *mut _),
+        lpszClassName: PCWSTR(class_name.as_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: Safe to call repeatedly; returns 0 if already registered.
+    let _ = unsafe { RegisterClassExW(&wc) };
+
+    let title = wide("Rename Profile");
+    // SAFETY: Creates a compact owned popup window for entering a new profile name.
+    let Ok(dlg) = (unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            320,
+            132,
+            Some(owner),
+            None,
+            Some(hinstance),
+            None,
+        )
+    }) else {
+        return;
+    };
+    // SAFETY: Stores owner HWND in rename dialog's `GWLP_USERDATA`.
+    unsafe { SetWindowLongPtrW(dlg, GWLP_USERDATA, owner.0 as isize) };
+
+    create_child(
+        "STATIC",
+        "New profile name:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        14,
+        14,
+        260,
+        20,
+        dlg,
+        0,
+        hinstance,
+        font,
+    );
+    let edit = create_child(
+        "EDIT",
+        current_name,
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        14,
+        36,
+        276,
+        24,
+        dlg,
+        ID_RENAME_EDIT,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "OK",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        130,
+        66,
+        76,
+        24,
+        dlg,
+        ID_RENAME_OK,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "Cancel",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        214,
+        66,
+        76,
+        24,
+        dlg,
+        ID_RENAME_CANCEL,
+        hinstance,
+        font,
+    );
+
+    // SAFETY: Focuses rename popup and its edit box so user can type immediately.
+    let _ = unsafe { SetForegroundWindow(dlg) };
+    let _ = unsafe { SetFocus(Some(edit)) };
+}
+
 fn open_picker_overlay(owner: HWND) {
     let Ok(bounds) = query_virtual_desktop_bounds() else {
         if let Some(st) = window_state_mut(owner) {
@@ -1270,13 +1430,16 @@ unsafe extern "system" fn wnd_proc(
                         }
                     }
                     ID_BTN_NEW_PROF => {
-                        let next_n = st.controller.profiles().profiles.len() + 1;
-                        let name = format!("Profile {next_n}");
+                        let name = st.controller.next_unused_profile_name();
                         if let Err(err) = st.controller.create_profile(&name) {
                             show_error(st, err.to_string());
                         } else {
                             sync_ui(st);
                         }
+                    }
+                    ID_BTN_RENAME_PROF => {
+                        let current = st.controller.profiles().active_profile().name.clone();
+                        open_rename_profile_window(hwnd, &current);
                     }
                     ID_BTN_DEL_PROF => {
                         if let Err(err) = st.controller.delete_active_profile() {
@@ -1407,6 +1570,10 @@ unsafe extern "system" fn wnd_proc(
                     }
                     ID_BTN_STOP | MENU_STOP => {
                         st.controller.stop();
+                        sync_ui(st);
+                    }
+                    ID_BTN_RECOVER => {
+                        st.controller.recover();
                         sync_ui(st);
                     }
                     ID_BTN_TOGGLE_LOG => {
@@ -1698,9 +1865,9 @@ pub fn run_app() -> Result<(), String> {
         "",
         WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
-        64,
+        62,
         14,
-        128,
+        110,
         160,
         hwnd,
         ID_PROFILE_COMBO,
@@ -1709,12 +1876,12 @@ pub fn run_app() -> Result<(), String> {
     );
     create_child(
         "BUTTON",
-        "New Prof",
+        "New",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        198,
+        176,
         13,
-        66,
+        42,
         24,
         hwnd,
         ID_BTN_NEW_PROF,
@@ -1723,12 +1890,26 @@ pub fn run_app() -> Result<(), String> {
     );
     create_child(
         "BUTTON",
-        "Del Prof",
+        "Rename",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        268,
+        222,
         13,
-        62,
+        54,
+        24,
+        hwnd,
+        ID_BTN_RENAME_PROF,
+        hinstance,
+        font,
+    );
+    create_child(
+        "BUTTON",
+        "Del",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        280,
+        13,
+        38,
         24,
         hwnd,
         ID_BTN_DEL_PROF,
@@ -1740,9 +1921,9 @@ pub fn run_app() -> Result<(), String> {
         "Export",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        334,
+        322,
         13,
-        54,
+        48,
         24,
         hwnd,
         ID_BTN_EXPORT,
@@ -1754,9 +1935,9 @@ pub fn run_app() -> Result<(), String> {
         "Import",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        392,
+        374,
         13,
-        54,
+        48,
         24,
         hwnd,
         ID_BTN_IMPORT,
@@ -1768,9 +1949,9 @@ pub fn run_app() -> Result<(), String> {
         "",
         WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
-        454,
+        428,
         14,
-        104,
+        132,
         160,
         hwnd,
         ID_MODE_COMBO,
@@ -2588,7 +2769,7 @@ pub fn run_app() -> Result<(), String> {
         font,
     );
 
-    // Row 5: Run controls + accessible status label
+    // Row 5: Run controls + Recover + accessible status label
     create_child(
         "BUTTON",
         "Start/Pause (F8)",
@@ -2596,7 +2777,7 @@ pub fn run_app() -> Result<(), String> {
         WINDOW_EX_STYLE(0),
         16,
         392,
-        118,
+        110,
         28,
         hwnd,
         ID_BTN_START,
@@ -2608,9 +2789,9 @@ pub fn run_app() -> Result<(), String> {
         "Stop (F9)",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        142,
+        132,
         392,
-        82,
+        72,
         28,
         hwnd,
         ID_BTN_STOP,
@@ -2622,23 +2803,39 @@ pub fn run_app() -> Result<(), String> {
         "Hide Log",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        232,
+        210,
         392,
-        82,
+        70,
         28,
         hwnd,
         ID_BTN_TOGGLE_LOG,
         hinstance,
         font,
     );
+    let btn_recover = create_child(
+        "BUTTON",
+        "Recover",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        286,
+        392,
+        62,
+        28,
+        hwnd,
+        ID_BTN_RECOVER,
+        hinstance,
+        font,
+    );
+    // SAFETY: Disabled until `Phase::Faulted` occurs.
+    let _ = unsafe { EnableWindow(btn_recover, false) };
     let status_hwnd = create_child(
         "STATIC",
         &initial_snap.status_text,
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        324,
+        356,
         398,
-        304,
+        272,
         24,
         hwnd,
         ID_STATUS_LABEL,
@@ -2758,6 +2955,7 @@ pub fn run_app() -> Result<(), String> {
         status_hwnd,
         log_hwnd,
         toggle_log_hwnd,
+        btn_recover,
         theme_btn_hwnd,
         log_visible: true,
         allow_exit: false,

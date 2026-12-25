@@ -722,6 +722,38 @@ impl AppController {
         Ok(id)
     }
 
+    /// Returns the lowest unused `"Profile N"` name (`N >= 1`, case-insensitive).
+    pub fn next_unused_profile_name(&self) -> String {
+        let mut n = 1usize;
+        loop {
+            let candidate = format!("Profile {n}");
+            let exists = self
+                .profiles
+                .profiles
+                .iter()
+                .any(|p| p.name.eq_ignore_ascii_case(&candidate));
+            if !exists {
+                return candidate;
+            }
+            n = n.saturating_add(1);
+        }
+    }
+
+    /// Renames the active profile (Idle-only), persists if enabled, and logs the result.
+    pub fn rename_active_profile(&mut self, new_name: &str) -> Result<(), AppError> {
+        self.ensure_idle()?;
+        let active_id = self.profiles.active_profile_id.clone();
+        let old_name = self.profiles.active_profile().name.clone();
+        let trimmed = new_name.trim();
+        self.profiles
+            .rename_profile(&active_id, trimmed)
+            .map_err(AppError::Profile)?;
+        self.log
+            .info(format!("Renamed profile '{old_name}' to '{trimmed}'."));
+        self.persist_if_enabled();
+        Ok(())
+    }
+
     /// Deletes the active profile (Idle-only, respects last-profile guard).
     pub fn delete_active_profile(&mut self) -> Result<(), AppError> {
         self.ensure_idle()?;
@@ -1985,6 +2017,52 @@ mod tests {
             ctrl.delete_active_profile().unwrap_err(),
             AppError::Profile(ProfileError::CannotDeleteLastProfile)
         ));
+
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn next_unused_profile_name_avoids_collisions_case_insensitively() {
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        assert_eq!(ctrl.next_unused_profile_name(), "Profile 1");
+
+        let _ = ctrl.create_profile("profile 2").unwrap();
+        assert_eq!(ctrl.next_unused_profile_name(), "Profile 1");
+
+        let _ = ctrl.create_profile("Profile 1").unwrap();
+        assert_eq!(ctrl.next_unused_profile_name(), "Profile 3");
+
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn rename_active_profile_validates_and_respects_idle_guard() {
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        let _ = ctrl.create_profile("Work").unwrap();
+
+        assert!(matches!(
+            ctrl.rename_active_profile("   ").unwrap_err(),
+            AppError::Profile(ProfileError::EmptyName)
+        ));
+        assert!(matches!(
+            ctrl.rename_active_profile("default").unwrap_err(),
+            AppError::Profile(ProfileError::DuplicateName { .. })
+        ));
+
+        ctrl.rename_active_profile("  Gaming  ").unwrap();
+        assert_eq!(ctrl.profiles().active_profile().name, "Gaming");
+
+        ctrl.start().unwrap();
+        assert!(matches!(
+            ctrl.rename_active_profile("Blocked").unwrap_err(),
+            AppError::EditWhileRunning {
+                phase: Phase::Running
+            }
+        ));
+        ctrl.stop();
+        wait_phase(&mut ctrl, Phase::Idle);
 
         assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
     }
