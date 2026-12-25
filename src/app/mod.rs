@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::automation::control::{Control, ControlError, Phase};
 use crate::automation::engine::{
-    EngineEvent, EngineHandle, IntervalAction, IntervalPlan, ShutdownResult,
+    ActionTarget, EngineEvent, EngineHandle, IntervalAction, IntervalPlan, ShutdownResult,
 };
 use crate::display::{DisplayProvider, MonitorTarget, TopologyGuard, TopologyStatus};
 use crate::hotkeys::conflict::{
@@ -19,7 +19,8 @@ use crate::hotkeys::conflict::{
 };
 use crate::input::key::{Key, KeyChord, Modifier};
 use crate::input::keyboard::KeyboardAction;
-use crate::input::sink::InputSink;
+use crate::input::mouse::{MouseAction, MouseButton, MouseEvent, MousePosition, MouseSink};
+use crate::input::sink::{DispatchError, InputSink};
 use crate::logging::{ActivityLog, LogEntry};
 use crate::profiles::{
     LoadOutcome, ProfileError, ProfileId, ProfileStore, StorageError, StorageLocation,
@@ -48,43 +49,114 @@ pub struct AppSnapshot {
     pub log: Vec<LogEntry>,
 }
 
+/// Kind of user-editable automation action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EditableActionKind {
+    Keyboard {
+        chord: KeyChord,
+    },
+    Mouse {
+        button: MouseButton,
+        position: MousePosition,
+        restore_cursor: bool,
+    },
+}
+
+impl EditableActionKind {
+    /// Human-readable short summary of the action target for logs.
+    pub fn summary(&self) -> String {
+        match self {
+            EditableActionKind::Keyboard { chord } => chord.to_string(),
+            EditableActionKind::Mouse {
+                button, position, ..
+            } => format!("{button} click at {position}"),
+        }
+    }
+}
+
 /// User-editable action entry owned by [`AppController`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EditableAction {
     pub enabled: bool,
-    pub chord: KeyChord,
+    pub kind: EditableActionKind,
     pub interval: Duration,
     pub hold: Duration,
 }
 
 impl EditableAction {
+    /// Convenience constructor for a keyboard action entry.
+    pub const fn keyboard(
+        enabled: bool,
+        chord: KeyChord,
+        interval: Duration,
+        hold: Duration,
+    ) -> Self {
+        Self {
+            enabled,
+            kind: EditableActionKind::Keyboard { chord },
+            interval,
+            hold,
+        }
+    }
+
+    /// Convenience constructor for a mouse click action entry.
+    pub const fn mouse(
+        enabled: bool,
+        button: MouseButton,
+        position: MousePosition,
+        restore_cursor: bool,
+        interval: Duration,
+        hold: Duration,
+    ) -> Self {
+        Self {
+            enabled,
+            kind: EditableActionKind::Mouse {
+                button,
+                position,
+                restore_cursor,
+            },
+            interval,
+            hold,
+        }
+    }
+
+    /// Short human-readable summary of the action target.
+    pub fn summary(&self) -> String {
+        self.kind.summary()
+    }
+
     /// Converts this entry into a validated [`IntervalAction`].
     pub fn to_interval_action(&self) -> Result<IntervalAction, String> {
         if self.interval.is_zero() {
             return Err("Interval must be greater than zero seconds.".to_string());
         }
-        let kb = KeyboardAction::with_hold(self.chord, self.hold).map_err(|e| e.to_string())?;
-        Ok(IntervalAction {
-            action: kb,
-            interval: self.interval,
-        })
+        match self.kind {
+            EditableActionKind::Keyboard { chord } => {
+                let kb = KeyboardAction::with_hold(chord, self.hold).map_err(|e| e.to_string())?;
+                IntervalAction::keyboard(0, kb, self.interval).map_err(|e| e.to_string())
+            }
+            EditableActionKind::Mouse {
+                button,
+                position,
+                restore_cursor,
+            } => {
+                let m = MouseAction::with_hold(button, position, self.hold, restore_cursor)
+                    .map_err(|e| e.to_string())?;
+                IntervalAction::mouse(0, m, self.interval).map_err(|e| e.to_string())
+            }
+        }
     }
 
     /// Formats the action row with an explicit `[ON]`/`[OFF]` indicator (never color alone).
     pub fn format_row(&self, index: usize) -> String {
         let flag = if self.enabled { "[ON]" } else { "[OFF]" };
+        let target = self.kind.summary();
         if self.hold.is_zero() {
-            format!(
-                "{flag} {}. {} (every {:?})",
-                index + 1,
-                self.chord,
-                self.interval
-            )
+            format!("{flag} {}. {target} (every {:?})", index + 1, self.interval)
         } else {
             format!(
-                "{flag} {}. {} (every {:?}, hold {:?})",
+                "{flag} {}. {target} (every {:?}, hold {:?})",
                 index + 1,
-                self.chord,
                 self.interval,
                 self.hold
             )
@@ -92,7 +164,7 @@ impl EditableAction {
     }
 }
 
-/// Parses and validates inline action-editor fields into an [`EditableAction`].
+/// Parses and validates inline action-editor fields into a keyboard [`EditableAction`].
 pub fn parse_action_fields(
     key_label: &str,
     ctrl: bool,
@@ -127,6 +199,66 @@ pub fn parse_action_fields(
     }
     let chord = KeyChord::new(&mods, key).map_err(|e| e.to_string())?;
 
+    let interval = parse_interval_secs(interval_secs)?;
+    let hold_f64: f64 = hold_secs
+        .trim()
+        .parse()
+        .map_err(|_| "Hold time must be a valid number of seconds.".to_string())?;
+    let kb = KeyboardAction::with_hold_secs_f64(chord, hold_f64).map_err(|e| e.to_string())?;
+
+    Ok(EditableAction::keyboard(true, chord, interval, kb.hold()))
+}
+
+/// Parses and validates inline mouse action-editor fields into a mouse [`EditableAction`].
+pub fn parse_mouse_action_fields(
+    button_label: &str,
+    fixed_pos: bool,
+    x_str: &str,
+    y_str: &str,
+    restore_cursor: bool,
+    interval_secs: &str,
+    hold_secs: &str,
+) -> Result<EditableAction, String> {
+    let trimmed_btn = button_label.trim();
+    let button = MouseButton::ALL
+        .iter()
+        .copied()
+        .find(|b| b.label().eq_ignore_ascii_case(trimmed_btn))
+        .ok_or_else(|| format!("Unknown mouse button '{trimmed_btn}'."))?;
+
+    let position = if fixed_pos {
+        let x: i32 = x_str
+            .trim()
+            .parse()
+            .map_err(|_| "Mouse X coordinate must be a valid integer.".to_string())?;
+        let y: i32 = y_str
+            .trim()
+            .parse()
+            .map_err(|_| "Mouse Y coordinate must be a valid integer.".to_string())?;
+        MousePosition::Fixed { x, y }
+    } else {
+        MousePosition::Current
+    };
+
+    let interval = parse_interval_secs(interval_secs)?;
+    let hold_f64: f64 = hold_secs
+        .trim()
+        .parse()
+        .map_err(|_| "Hold time must be a valid number of seconds.".to_string())?;
+    let mouse = MouseAction::with_hold_secs_f64(button, position, hold_f64, restore_cursor)
+        .map_err(|e| e.to_string())?;
+
+    Ok(EditableAction::mouse(
+        true,
+        button,
+        position,
+        restore_cursor,
+        interval,
+        mouse.hold(),
+    ))
+}
+
+fn parse_interval_secs(interval_secs: &str) -> Result<Duration, String> {
     let interval_f64: f64 = interval_secs
         .trim()
         .parse()
@@ -139,19 +271,7 @@ pub fn parse_action_fields(
     if interval.is_zero() {
         return Err("Interval must be greater than 0 seconds.".to_string());
     }
-
-    let hold_f64: f64 = hold_secs
-        .trim()
-        .parse()
-        .map_err(|_| "Hold time must be a valid number of seconds.".to_string())?;
-    let kb = KeyboardAction::with_hold_secs_f64(chord, hold_f64).map_err(|e| e.to_string())?;
-
-    Ok(EditableAction {
-        enabled: true,
-        chord,
-        interval,
-        hold: kb.hold(),
-    })
+    Ok(interval)
 }
 
 /// Errors returned by [`AppController`] operations.
@@ -216,14 +336,18 @@ pub fn format_status(phase: Phase) -> String {
 /// Builds a safe, non-conflicting default action plan for initial display.
 pub fn default_plan() -> IntervalPlan {
     let actions = vec![
-        IntervalAction {
-            action: KeyboardAction::press(KeyChord::key(Key::Space)),
-            interval: Duration::from_secs(10),
-        },
-        IntervalAction {
-            action: KeyboardAction::press(KeyChord::key(Key::Enter)),
-            interval: Duration::from_secs(30),
-        },
+        IntervalAction::keyboard(
+            0,
+            KeyboardAction::press(KeyChord::key(Key::Space)),
+            Duration::from_secs(10),
+        )
+        .expect("default interval is strictly positive"),
+        IntervalAction::keyboard(
+            1,
+            KeyboardAction::press(KeyChord::key(Key::Enter)),
+            Duration::from_secs(30),
+        )
+        .expect("default interval is strictly positive"),
     ];
     IntervalPlan::new(actions).expect("default plan intervals are strictly positive")
 }
@@ -231,19 +355,27 @@ pub fn default_plan() -> IntervalPlan {
 /// Builds the default editable actions matching [`default_plan`].
 pub fn default_actions() -> Vec<EditableAction> {
     vec![
-        EditableAction {
-            enabled: true,
-            chord: KeyChord::key(Key::Space),
-            interval: Duration::from_secs(10),
-            hold: Duration::ZERO,
-        },
-        EditableAction {
-            enabled: true,
-            chord: KeyChord::key(Key::Enter),
-            interval: Duration::from_secs(30),
-            hold: Duration::ZERO,
-        },
+        EditableAction::keyboard(
+            true,
+            KeyChord::key(Key::Space),
+            Duration::from_secs(10),
+            Duration::ZERO,
+        ),
+        EditableAction::keyboard(
+            true,
+            KeyChord::key(Key::Enter),
+            Duration::from_secs(30),
+            Duration::ZERO,
+        ),
     ]
+}
+
+struct NoopMouseSink;
+
+impl MouseSink for NoopMouseSink {
+    fn dispatch(&mut self, _events: &[MouseEvent]) -> Result<(), DispatchError> {
+        Ok(())
+    }
 }
 
 /// Owns the engine handle, editable action list, profile store, optional disk storage,
@@ -264,12 +396,21 @@ pub struct AppController {
 
 impl AppController {
     /// Constructs an in-memory controller with any `InputSink` and `Clock` (safe for tests
-    /// with `MockInput` + `FakeClock`/`MonotonicClock`; never touches disk).
+    /// with `MockInput` + `FakeClock`/`MonotonicClock`; never touches disk or sends mouse input).
     pub fn new_with_sink(sink: Box<dyn InputSink + Send>, clock: Box<dyn Clock + Send>) -> Self {
+        Self::new_with_sinks(sink, Box::new(NoopMouseSink), clock)
+    }
+
+    /// Constructs an in-memory controller with both keyboard and mouse sinks.
+    pub fn new_with_sinks(
+        kb_sink: Box<dyn InputSink + Send>,
+        mouse_sink: Box<dyn MouseSink + Send>,
+        clock: Box<dyn Clock + Send>,
+    ) -> Self {
         let mut log = ActivityLog::default();
         log.info("Otto initialized (idle).");
         Self {
-            engine: Some(EngineHandle::spawn(sink, clock)),
+            engine: Some(EngineHandle::spawn_with_mouse(kb_sink, mouse_sink, clock)),
             log,
             actions: default_actions(),
             profiles: ProfileStore::default_store(),
@@ -473,11 +614,18 @@ impl AppController {
         self.actions = plan
             .actions
             .iter()
-            .map(|item| EditableAction {
-                enabled: true,
-                chord: item.action.chord(),
-                interval: item.interval,
-                hold: item.action.hold(),
+            .map(|item| match item.target {
+                ActionTarget::Keyboard(kb) => {
+                    EditableAction::keyboard(true, kb.chord(), item.interval, kb.hold())
+                }
+                ActionTarget::Mouse(m) => EditableAction::mouse(
+                    true,
+                    m.button(),
+                    m.position(),
+                    m.restore_cursor(),
+                    item.interval,
+                    m.hold(),
+                ),
             })
             .collect();
         self.plan = plan;
@@ -503,7 +651,7 @@ impl AppController {
         let _ = action.to_interval_action().map_err(AppError::Validation)?;
         self.actions.push(action);
         let idx = self.actions.len() - 1;
-        self.log.info(format!("Added action {}.", action.chord));
+        self.log.info(format!("Added action {}.", action.summary()));
         self.persist_if_enabled();
         Ok(idx)
     }
@@ -514,8 +662,11 @@ impl AppController {
             return Err(AppError::InvalidActionIndex { index });
         }
         let removed = self.actions.remove(index);
-        self.log
-            .info(format!("Removed action {} ({}).", index + 1, removed.chord));
+        self.log.info(format!(
+            "Removed action {} ({}).",
+            index + 1,
+            removed.summary()
+        ));
         self.persist_if_enabled();
         Ok(())
     }
@@ -544,8 +695,11 @@ impl AppController {
             enabled: prev_enabled,
             ..action
         };
-        self.log
-            .info(format!("Updated action {} ({}).", index + 1, action.chord));
+        self.log.info(format!(
+            "Updated action {} ({}).",
+            index + 1,
+            action.summary()
+        ));
         self.persist_if_enabled();
         Ok(())
     }
@@ -631,7 +785,14 @@ impl AppController {
         };
 
         let mut conflicts = validate_hotkey_bindings(&self.hotkeys);
-        let kb_actions: Vec<KeyboardAction> = plan.actions.iter().map(|a| a.action).collect();
+        let kb_actions: Vec<KeyboardAction> = plan
+            .actions
+            .iter()
+            .filter_map(|a| match a.target {
+                ActionTarget::Keyboard(kb) => Some(kb),
+                ActionTarget::Mouse(_) => None,
+            })
+            .collect();
         conflicts.extend(validate_actions_against_hotkeys(&kb_actions, &self.hotkeys));
         if !conflicts.is_empty() {
             for c in &conflicts {
@@ -973,10 +1134,14 @@ mod tests {
     fn hotkey_conflict_blocks_start_and_logs_error() {
         let mut ctrl =
             AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
-        let conflict_plan = IntervalPlan::new(vec![IntervalAction {
-            action: KeyboardAction::press(KeyChord::key(Key::F9)),
-            interval: Duration::from_secs(5),
-        }])
+        let conflict_plan = IntervalPlan::new(vec![
+            IntervalAction::keyboard(
+                0,
+                KeyboardAction::press(KeyChord::key(Key::F9)),
+                Duration::from_secs(5),
+            )
+            .unwrap(),
+        ])
         .unwrap();
         ctrl.set_plan(conflict_plan);
 
@@ -1052,7 +1217,7 @@ mod tests {
         assert!(ok.enabled);
         assert_eq!(ok.interval, Duration::from_millis(2500));
         assert_eq!(ok.hold, Duration::from_millis(250));
-        assert_eq!(ok.chord.to_string(), "Ctrl+Shift+Space");
+        assert_eq!(ok.summary(), "Ctrl+Shift+Space");
 
         assert!(parse_action_fields("NoSuchKey", false, false, false, false, "1", "0").is_err());
         assert!(parse_action_fields("A", false, false, false, false, "0", "0").is_err());
@@ -1063,18 +1228,58 @@ mod tests {
     }
 
     #[test]
+    fn parse_mouse_action_fields_validates_button_coords_and_bounds() {
+        let current = parse_mouse_action_fields("right", false, "", "", true, "5", "0.2").unwrap();
+        assert_eq!(
+            current.kind,
+            EditableActionKind::Mouse {
+                button: MouseButton::Right,
+                position: MousePosition::Current,
+                restore_cursor: true,
+            }
+        );
+        assert_eq!(current.interval, Duration::from_secs(5));
+        assert_eq!(current.hold, Duration::from_millis(200));
+        assert_eq!(
+            current.format_row(2),
+            "[ON] 3. Right click at current position (every 5s, hold 200ms)"
+        );
+
+        let fixed =
+            parse_mouse_action_fields("Left", true, "-500", "300", false, "10", "0").unwrap();
+        assert_eq!(
+            fixed.kind,
+            EditableActionKind::Mouse {
+                button: MouseButton::Left,
+                position: MousePosition::Fixed { x: -500, y: 300 },
+                restore_cursor: false,
+            }
+        );
+        assert_eq!(
+            fixed.format_row(0),
+            "[ON] 1. Left click at (-500, 300) (every 10s)"
+        );
+
+        assert!(parse_mouse_action_fields("Side", false, "", "", false, "1", "0").is_err());
+        assert!(parse_mouse_action_fields("Left", true, "abc", "0", false, "1", "0").is_err());
+        assert!(parse_mouse_action_fields("Left", true, "0", "xyz", false, "1", "0").is_err());
+        assert!(parse_mouse_action_fields("Left", false, "", "", false, "0", "0").is_err());
+        assert!(parse_mouse_action_fields("Left", false, "", "", false, "1", "4000").is_err());
+    }
+
+    #[test]
     fn action_crud_and_enabled_only_plan_rebuild() {
         let mut ctrl =
             AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
         assert_eq!(ctrl.actions().len(), 2);
 
         let idx = ctrl
-            .add_action(EditableAction {
-                enabled: true,
-                chord: KeyChord::key(Key::A),
-                interval: Duration::from_secs(5),
-                hold: Duration::from_millis(100),
-            })
+            .add_action(EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::A),
+                Duration::from_secs(5),
+                Duration::from_millis(100),
+            ))
             .unwrap();
         assert_eq!(idx, 2);
         assert!(ctrl.snapshot().actions[2].contains("[ON]"));
@@ -1084,12 +1289,12 @@ mod tests {
 
         ctrl.update_action(
             1,
-            EditableAction {
-                enabled: true,
-                chord: KeyChord::key(Key::B),
-                interval: Duration::from_secs(7),
-                hold: Duration::ZERO,
-            },
+            EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::B),
+                Duration::from_secs(7),
+                Duration::ZERO,
+            ),
         )
         .unwrap();
         assert!(ctrl.snapshot().actions[1].contains("B"));
@@ -1145,12 +1350,12 @@ mod tests {
         let mut c1 =
             AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
         c1.attach_storage(loc.clone());
-        c1.add_action(EditableAction {
-            enabled: true,
-            chord: KeyChord::key(Key::Z),
-            interval: Duration::from_secs(12),
-            hold: Duration::ZERO,
-        })
+        c1.add_action(EditableAction::keyboard(
+            true,
+            KeyChord::key(Key::Z),
+            Duration::from_secs(12),
+            Duration::ZERO,
+        ))
         .unwrap();
         assert!(loc.config_path.exists());
         let exported = c1.export_active_profile_json();
@@ -1174,12 +1379,12 @@ mod tests {
             AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
         c3.attach_storage(loc.clone());
         assert!(c3.is_persistence_read_only());
-        c3.add_action(EditableAction {
-            enabled: true,
-            chord: KeyChord::key(Key::X),
-            interval: Duration::from_secs(5),
-            hold: Duration::ZERO,
-        })
+        c3.add_action(EditableAction::keyboard(
+            true,
+            KeyChord::key(Key::X),
+            Duration::from_secs(5),
+            Duration::ZERO,
+        ))
         .unwrap();
         assert_eq!(fs::read_to_string(&loc.config_path).unwrap(), future_json);
         assert_eq!(c3.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);

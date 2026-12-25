@@ -281,12 +281,12 @@ mod tests {
     use std::time::Duration;
 
     fn sample_action(key: Key, secs: u64) -> EditableAction {
-        EditableAction {
-            enabled: true,
-            chord: KeyChord::key(key),
-            interval: Duration::from_secs(secs),
-            hold: Duration::ZERO,
-        }
+        EditableAction::keyboard(
+            true,
+            KeyChord::key(key),
+            Duration::from_secs(secs),
+            Duration::ZERO,
+        )
     }
 
     #[test]
@@ -371,12 +371,15 @@ mod tests {
         );
 
         store.schema_version = CURRENT_SCHEMA_VERSION;
-        store.active_profile_mut().actions.push(EditableAction {
-            enabled: true,
-            chord: KeyChord::key(Key::B),
-            interval: Duration::ZERO,
-            hold: Duration::ZERO,
-        });
+        store
+            .active_profile_mut()
+            .actions
+            .push(EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::B),
+                Duration::ZERO,
+                Duration::ZERO,
+            ));
         assert!(matches!(
             store.validate().unwrap_err(),
             ProfileError::InvalidAction { index: 2, .. }

@@ -38,7 +38,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::PCWSTR;
 
-use crate::app::{AppController, EditableAction, SystemPowerEvent, parse_action_fields};
+use crate::app::{
+    AppController, EditableAction, EditableActionKind, SystemPowerEvent, parse_action_fields,
+    parse_mouse_action_fields,
+};
 use crate::automation::control::Phase;
 use crate::display::win::WinDisplayProvider;
 use crate::display::{DisplayProvider, MonitorTarget, PickerOutcome, confirm_pick};
@@ -46,8 +49,9 @@ use crate::hotkeys::backend::{HotkeyEvent, hotkey_id, role_from_id};
 use crate::hotkeys::conflict::{ControlHotkeyRole, HotkeyBinding};
 use crate::hotkeys::win::HotkeyThreadHandle;
 use crate::input::key::{Key, Modifier};
+use crate::input::mouse::{MouseButton, MousePosition};
 use crate::input::win::WinKeyboardSink;
-use crate::input::win::mouse::{query_cursor_pos, query_virtual_desktop_bounds};
+use crate::input::win::mouse::{WinMouseSink, query_cursor_pos, query_virtual_desktop_bounds};
 use crate::scheduler::clock::MonotonicClock;
 use crate::tray::{
     MENU_EXIT_OTTO, MENU_OPEN_OTTO, MENU_PAUSE, MENU_START, MENU_STOP, TrayIcon, WM_TRAY_ICON,
@@ -88,6 +92,12 @@ const ID_BTN_DEL_PROF: usize = 1024;
 const ID_BTN_EXPORT: usize = 1025;
 const ID_BTN_IMPORT: usize = 1026;
 const ID_BTN_THEME: usize = 1027;
+const ID_TYPE_COMBO: usize = 1028;
+const ID_MOUSE_BTN_COMBO: usize = 1029;
+const ID_CHK_FIXED_POS: usize = 1030;
+const ID_EDIT_MOUSE_X: usize = 1031;
+const ID_EDIT_MOUSE_Y: usize = 1032;
+const ID_CHK_RESTORE_CURSOR: usize = 1033;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
@@ -100,11 +110,17 @@ struct AppWindowState {
     controller: AppController,
     profile_cb: HWND,
     list_hwnd: HWND,
+    type_combo: HWND,
     key_combo: HWND,
     chk_ctrl: HWND,
     chk_shift: HWND,
     chk_alt: HWND,
     chk_win: HWND,
+    mouse_btn_combo: HWND,
+    chk_fixed_pos: HWND,
+    mouse_x_edit: HWND,
+    mouse_y_edit: HWND,
+    chk_restore_cursor: HWND,
     interval_edit: HWND,
     hold_edit: HWND,
     status_hwnd: HWND,
@@ -166,6 +182,43 @@ fn selected_list_index(hwnd: HWND) -> Option<usize> {
 }
 
 fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
+    // SAFETY: `st.type_combo` is a valid COMBOBOX (`0 = Keyboard`, `1 = Mouse`).
+    let type_sel = unsafe {
+        SendMessageW(
+            st.type_combo,
+            CB_GETCURSEL,
+            Some(WPARAM(0)),
+            Some(LPARAM(0)),
+        )
+    }
+    .0;
+    if type_sel == 1 {
+        // SAFETY: `st.mouse_btn_combo` is a valid COMBOBOX populated from `MouseButton::ALL`.
+        let btn_sel = unsafe {
+            SendMessageW(
+                st.mouse_btn_combo,
+                CB_GETCURSEL,
+                Some(WPARAM(0)),
+                Some(LPARAM(0)),
+            )
+        }
+        .0;
+        let btn_label = if btn_sel >= 0 && (btn_sel as usize) < MouseButton::ALL.len() {
+            MouseButton::ALL[btn_sel as usize].label()
+        } else {
+            ""
+        };
+        return parse_mouse_action_fields(
+            btn_label,
+            is_checked(st.chk_fixed_pos),
+            &get_edit_text(st.mouse_x_edit),
+            &get_edit_text(st.mouse_y_edit),
+            is_checked(st.chk_restore_cursor),
+            &get_edit_text(st.interval_edit),
+            &get_edit_text(st.hold_edit),
+        );
+    }
+
     // SAFETY: `st.key_combo` is a valid COMBOBOX populated from `Key::ALL`.
     let sel =
         unsafe { SendMessageW(st.key_combo, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) }.0;
@@ -189,36 +242,88 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
     let Some(item) = st.controller.actions().get(index) else {
         return;
     };
-    if let Some(primary) = item.chord.primary_key()
-        && let Some(pos) = Key::ALL.iter().position(|&k| k == primary)
-    {
-        // SAFETY: `st.key_combo` is a valid COMBOBOX populated from `Key::ALL`.
-        let _ = unsafe {
-            SendMessageW(
-                st.key_combo,
-                CB_SETCURSEL,
-                Some(WPARAM(pos)),
-                Some(LPARAM(0)),
-            )
-        };
+    match item.kind {
+        EditableActionKind::Keyboard { chord } => {
+            // SAFETY: Selects `Keyboard` (index 0) in `st.type_combo`.
+            let _ = unsafe {
+                SendMessageW(
+                    st.type_combo,
+                    CB_SETCURSEL,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(0)),
+                )
+            };
+            if let Some(primary) = chord.primary_key()
+                && let Some(pos) = Key::ALL.iter().position(|&k| k == primary)
+            {
+                // SAFETY: `st.key_combo` is a valid COMBOBOX populated from `Key::ALL`.
+                let _ = unsafe {
+                    SendMessageW(
+                        st.key_combo,
+                        CB_SETCURSEL,
+                        Some(WPARAM(pos)),
+                        Some(LPARAM(0)),
+                    )
+                };
+            }
+            let mods = chord.modifiers();
+            set_checked(
+                st.chk_ctrl,
+                mods.contains(Modifier::LeftCtrl) || mods.contains(Modifier::RightCtrl),
+            );
+            set_checked(
+                st.chk_shift,
+                mods.contains(Modifier::LeftShift) || mods.contains(Modifier::RightShift),
+            );
+            set_checked(
+                st.chk_alt,
+                mods.contains(Modifier::LeftAlt) || mods.contains(Modifier::RightAlt),
+            );
+            set_checked(
+                st.chk_win,
+                mods.contains(Modifier::LeftWin) || mods.contains(Modifier::RightWin),
+            );
+        }
+        EditableActionKind::Mouse {
+            button,
+            position,
+            restore_cursor,
+        } => {
+            // SAFETY: Selects `Mouse` (index 1) in `st.type_combo`.
+            let _ = unsafe {
+                SendMessageW(
+                    st.type_combo,
+                    CB_SETCURSEL,
+                    Some(WPARAM(1)),
+                    Some(LPARAM(0)),
+                )
+            };
+            if let Some(pos) = MouseButton::ALL.iter().position(|&b| b == button) {
+                // SAFETY: `st.mouse_btn_combo` is a valid COMBOBOX populated from `MouseButton::ALL`.
+                let _ = unsafe {
+                    SendMessageW(
+                        st.mouse_btn_combo,
+                        CB_SETCURSEL,
+                        Some(WPARAM(pos)),
+                        Some(LPARAM(0)),
+                    )
+                };
+            }
+            match position {
+                MousePosition::Current => set_checked(st.chk_fixed_pos, false),
+                MousePosition::Fixed { x, y } => {
+                    set_checked(st.chk_fixed_pos, true);
+                    let xs = wide(&x.to_string());
+                    let ys = wide(&y.to_string());
+                    // SAFETY: `mouse_x_edit` and `mouse_y_edit` are valid EDIT controls.
+                    let _ = unsafe { SetWindowTextW(st.mouse_x_edit, PCWSTR(xs.as_ptr())) };
+                    // SAFETY: `mouse_y_edit` is a valid EDIT control.
+                    let _ = unsafe { SetWindowTextW(st.mouse_y_edit, PCWSTR(ys.as_ptr())) };
+                }
+            }
+            set_checked(st.chk_restore_cursor, restore_cursor);
+        }
     }
-    let mods = item.chord.modifiers();
-    set_checked(
-        st.chk_ctrl,
-        mods.contains(Modifier::LeftCtrl) || mods.contains(Modifier::RightCtrl),
-    );
-    set_checked(
-        st.chk_shift,
-        mods.contains(Modifier::LeftShift) || mods.contains(Modifier::RightShift),
-    );
-    set_checked(
-        st.chk_alt,
-        mods.contains(Modifier::LeftAlt) || mods.contains(Modifier::RightAlt),
-    );
-    set_checked(
-        st.chk_win,
-        mods.contains(Modifier::LeftWin) || mods.contains(Modifier::RightWin),
-    );
     let interval_s = wide(&format!("{}", item.interval.as_secs_f64()));
     let hold_s = wide(&format!("{}", item.hold.as_secs_f64()));
     // SAFETY: `interval_edit` and `hold_edit` are valid EDIT controls.
@@ -525,13 +630,31 @@ unsafe extern "system" fn picker_wnd_proc(
                 {
                     let desc = match &target {
                         Some(t) => format!(
-                            "Picked position ({x}, {y}) on {} (rel {}, {}).",
+                            "Picked position ({x}, {y}) on {} (rel {}, {}). Ready to Add/Update mouse action.",
                             t.monitor_id, t.rel_x, t.rel_y
                         ),
                         None => {
-                            format!("Picked position ({x}, {y}) (outside known monitor bounds).")
+                            format!(
+                                "Picked position ({x}, {y}) (outside known monitor bounds). Ready to Add/Update mouse action."
+                            )
                         }
                     };
+                    // SAFETY: Switches editor Type dropdown to `Mouse` (index 1).
+                    let _ = unsafe {
+                        SendMessageW(
+                            st.type_combo,
+                            CB_SETCURSEL,
+                            Some(WPARAM(1)),
+                            Some(LPARAM(0)),
+                        )
+                    };
+                    set_checked(st.chk_fixed_pos, true);
+                    let xs = wide(&x.to_string());
+                    let ys = wide(&y.to_string());
+                    // SAFETY: `mouse_x_edit` and `mouse_y_edit` are valid EDIT controls.
+                    let _ = unsafe { SetWindowTextW(st.mouse_x_edit, PCWSTR(xs.as_ptr())) };
+                    // SAFETY: `mouse_y_edit` is a valid EDIT control.
+                    let _ = unsafe { SetWindowTextW(st.mouse_y_edit, PCWSTR(ys.as_ptr())) };
                     st.last_picked_target = target;
                     st.controller.log_info(desc);
                     sync_ui(st);
@@ -1003,8 +1126,15 @@ pub fn run_app() -> Result<(), String> {
     let hmodule = unsafe { GetModuleHandleW(None) }.map_err(|e| e.to_string())?;
     let hinstance = HINSTANCE(hmodule.0);
 
-    // SAFETY: Loads standard system icon and arrow cursor.
-    let icon = unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default();
+    // SAFETY: Loads embedded app icon (MAKEINTRESOURCEW(1)), falling back to standard system icon.
+    let icon = unsafe {
+        LoadIconW(
+            Some(hinstance),
+            PCWSTR(std::ptr::without_provenance::<u16>(1)),
+        )
+    }
+    .or_else(|_| unsafe { LoadIconW(None, IDI_APPLICATION) })
+    .unwrap_or_default();
     // SAFETY: Loads standard arrow cursor.
     let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default();
     // SAFETY: Retrieves the default system GUI font stock object.
@@ -1040,7 +1170,7 @@ pub fn run_app() -> Result<(), String> {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             660,
-            600,
+            640,
             None,
             None,
             Some(hinstance),
@@ -1049,8 +1179,11 @@ pub fn run_app() -> Result<(), String> {
     }
     .map_err(|e| e.to_string())?;
 
-    let mut controller =
-        AppController::new_with_sink(Box::new(WinKeyboardSink::new()), Box::new(MonotonicClock));
+    let mut controller = AppController::new_with_sinks(
+        Box::new(WinKeyboardSink::new()),
+        Box::new(WinMouseSink::new()),
+        Box::new(MonotonicClock),
+    );
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
@@ -1357,6 +1490,185 @@ pub fn run_app() -> Result<(), String> {
         font,
     );
 
+    // Row 3b: Mouse action editor row
+    create_child(
+        "STATIC",
+        "Type:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        16,
+        280,
+        34,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let type_combo = create_child(
+        "COMBOBOX",
+        "",
+        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
+        WINDOW_EX_STYLE(0),
+        52,
+        276,
+        88,
+        120,
+        hwnd,
+        ID_TYPE_COMBO,
+        hinstance,
+        font,
+    );
+    for label in ["Keyboard", "Mouse"] {
+        let s = wide(label);
+        // SAFETY: `type_combo` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
+        let _ = unsafe {
+            SendMessageW(
+                type_combo,
+                CB_ADDSTRING,
+                Some(WPARAM(0)),
+                Some(LPARAM(s.as_ptr() as isize)),
+            )
+        };
+    }
+    // SAFETY: Defaults `type_combo` to `Keyboard` (index 0).
+    let _ = unsafe { SendMessageW(type_combo, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) };
+
+    create_child(
+        "STATIC",
+        "Btn:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        148,
+        280,
+        28,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let mouse_btn_combo = create_child(
+        "COMBOBOX",
+        "",
+        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
+        WINDOW_EX_STYLE(0),
+        178,
+        276,
+        76,
+        120,
+        hwnd,
+        ID_MOUSE_BTN_COMBO,
+        hinstance,
+        font,
+    );
+    for btn in MouseButton::ALL {
+        let s = wide(btn.label());
+        // SAFETY: `mouse_btn_combo` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
+        let _ = unsafe {
+            SendMessageW(
+                mouse_btn_combo,
+                CB_ADDSTRING,
+                Some(WPARAM(0)),
+                Some(LPARAM(s.as_ptr() as isize)),
+            )
+        };
+    }
+    // SAFETY: Defaults `mouse_btn_combo` to `Left` (index 0).
+    let _ = unsafe {
+        SendMessageW(
+            mouse_btn_combo,
+            CB_SETCURSEL,
+            Some(WPARAM(0)),
+            Some(LPARAM(0)),
+        )
+    };
+
+    let chk_fixed_pos = create_child(
+        "BUTTON",
+        "Fixed Pos",
+        WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        264,
+        278,
+        78,
+        22,
+        hwnd,
+        ID_CHK_FIXED_POS,
+        hinstance,
+        font,
+    );
+    create_child(
+        "STATIC",
+        "X:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        348,
+        280,
+        16,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let mouse_x_edit = create_child(
+        "EDIT",
+        "0",
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        366,
+        276,
+        58,
+        24,
+        hwnd,
+        ID_EDIT_MOUSE_X,
+        hinstance,
+        font,
+    );
+    create_child(
+        "STATIC",
+        "Y:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        432,
+        280,
+        16,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let mouse_y_edit = create_child(
+        "EDIT",
+        "0",
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        450,
+        276,
+        58,
+        24,
+        hwnd,
+        ID_EDIT_MOUSE_Y,
+        hinstance,
+        font,
+    );
+    let chk_restore_cursor = create_child(
+        "BUTTON",
+        "Restore",
+        WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        518,
+        278,
+        108,
+        22,
+        hwnd,
+        ID_CHK_RESTORE_CURSOR,
+        hinstance,
+        font,
+    );
+
     // Row 4: Interval / Hold + CRUD buttons
     create_child(
         "STATIC",
@@ -1364,7 +1676,7 @@ pub fn run_app() -> Result<(), String> {
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         16,
-        282,
+        318,
         74,
         22,
         hwnd,
@@ -1378,7 +1690,7 @@ pub fn run_app() -> Result<(), String> {
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         92,
-        278,
+        314,
         64,
         24,
         hwnd,
@@ -1392,7 +1704,7 @@ pub fn run_app() -> Result<(), String> {
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         168,
-        282,
+        318,
         54,
         22,
         hwnd,
@@ -1406,7 +1718,7 @@ pub fn run_app() -> Result<(), String> {
         WS_BORDER | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         224,
-        278,
+        314,
         60,
         24,
         hwnd,
@@ -1420,7 +1732,7 @@ pub fn run_app() -> Result<(), String> {
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         298,
-        276,
+        312,
         72,
         26,
         hwnd,
@@ -1434,7 +1746,7 @@ pub fn run_app() -> Result<(), String> {
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         378,
-        276,
+        312,
         76,
         26,
         hwnd,
@@ -1448,7 +1760,7 @@ pub fn run_app() -> Result<(), String> {
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         462,
-        276,
+        312,
         78,
         26,
         hwnd,
@@ -1462,7 +1774,7 @@ pub fn run_app() -> Result<(), String> {
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         548,
-        276,
+        312,
         80,
         26,
         hwnd,
@@ -1478,7 +1790,7 @@ pub fn run_app() -> Result<(), String> {
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         16,
-        320,
+        356,
         72,
         28,
         hwnd,
@@ -1492,7 +1804,7 @@ pub fn run_app() -> Result<(), String> {
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         96,
-        320,
+        356,
         72,
         28,
         hwnd,
@@ -1506,7 +1818,7 @@ pub fn run_app() -> Result<(), String> {
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         176,
-        320,
+        356,
         72,
         28,
         hwnd,
@@ -1520,7 +1832,7 @@ pub fn run_app() -> Result<(), String> {
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
         256,
-        320,
+        356,
         82,
         28,
         hwnd,
@@ -1534,7 +1846,7 @@ pub fn run_app() -> Result<(), String> {
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         348,
-        326,
+        362,
         280,
         24,
         hwnd,
@@ -1550,7 +1862,7 @@ pub fn run_app() -> Result<(), String> {
         WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32) | WS_BORDER | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
         16,
-        360,
+        396,
         612,
         186,
         hwnd,
@@ -1612,11 +1924,17 @@ pub fn run_app() -> Result<(), String> {
         controller,
         profile_cb,
         list_hwnd,
+        type_combo,
         key_combo,
         chk_ctrl,
         chk_shift,
         chk_alt,
         chk_win,
+        mouse_btn_combo,
+        chk_fixed_pos,
+        mouse_x_edit,
+        mouse_y_edit,
+        chk_restore_cursor,
         interval_edit,
         hold_edit,
         status_hwnd,

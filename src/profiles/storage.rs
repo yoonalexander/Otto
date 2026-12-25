@@ -8,8 +8,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::app::EditableAction;
+use crate::app::{EditableAction, EditableActionKind};
 use crate::input::key::{Key, KeyChord, Modifier};
+use crate::input::mouse::{MouseButton, MousePosition};
 
 use super::{CURRENT_SCHEMA_VERSION, Profile, ProfileError, ProfileId, ProfileStore};
 
@@ -359,22 +360,49 @@ pub fn serialize_store(store: &ProfileStore) -> String {
             out.push_str("        {\n");
             out.push_str(&format!("          \"enabled\": {},\n", action.enabled));
 
-            if let Some(standalone) = action.chord.standalone_modifier() {
-                out.push_str("          \"key\": null,\n          \"modifiers\": [");
-                write_json_string(&mut out, modifier_token(standalone));
-                out.push_str("],\n");
-            } else {
-                let key_label = action.chord.primary_key().map(|k| k.label()).unwrap_or("");
-                out.push_str("          \"key\": ");
-                write_json_string(&mut out, key_label);
-                out.push_str(",\n          \"modifiers\": [");
-                for (mi, m) in action.chord.modifiers().iter().enumerate() {
-                    if mi > 0 {
-                        out.push_str(", ");
+            match action.kind {
+                EditableActionKind::Keyboard { chord } => {
+                    out.push_str("          \"type\": \"keyboard\",\n");
+                    if let Some(standalone) = chord.standalone_modifier() {
+                        out.push_str("          \"key\": null,\n          \"modifiers\": [");
+                        write_json_string(&mut out, modifier_token(standalone));
+                        out.push_str("],\n");
+                    } else {
+                        let key_label = chord.primary_key().map(|k| k.label()).unwrap_or("");
+                        out.push_str("          \"key\": ");
+                        write_json_string(&mut out, key_label);
+                        out.push_str(",\n          \"modifiers\": [");
+                        for (mi, m) in chord.modifiers().iter().enumerate() {
+                            if mi > 0 {
+                                out.push_str(", ");
+                            }
+                            write_json_string(&mut out, modifier_token(m));
+                        }
+                        out.push_str("],\n");
                     }
-                    write_json_string(&mut out, modifier_token(m));
                 }
-                out.push_str("],\n");
+                EditableActionKind::Mouse {
+                    button,
+                    position,
+                    restore_cursor,
+                } => {
+                    out.push_str("          \"type\": \"mouse\",\n");
+                    out.push_str("          \"button\": ");
+                    write_json_string(&mut out, button.label());
+                    match position {
+                        MousePosition::Current => {
+                            out.push_str(",\n          \"position\": \"current\",\n");
+                        }
+                        MousePosition::Fixed { x, y } => {
+                            out.push_str(&format!(
+                                ",\n          \"position\": {{\"x\": {x}, \"y\": {y}}},\n"
+                            ));
+                        }
+                    }
+                    out.push_str(&format!(
+                        "          \"restore_cursor\": {restore_cursor},\n"
+                    ));
+                }
             }
 
             out.push_str(&format!("          \"interval_ms\": {interval_ms},\n"));
@@ -436,50 +464,91 @@ pub fn parse_store(input: &str) -> Result<ProfileStore, StorageError> {
             let enabled = get_bool(a_obj, "enabled")?;
             let interval_ms = get_u64(a_obj, "interval_ms")?;
             let hold_ms = get_u64(a_obj, "hold_ms")?;
+            let interval = Duration::from_millis(interval_ms);
+            let hold = Duration::from_millis(hold_ms);
 
-            let mods_arr = get_array(a_obj, "modifiers")?;
-            let mut mods = Vec::with_capacity(mods_arr.len());
-            for m_val in mods_arr {
-                let token = m_val.as_str()?;
-                mods.push(parse_modifier_token(token)?);
-            }
+            // Backward compatibility: missing "type" defaults to "keyboard".
+            let action_type = match a_obj.iter().find(|(k, _)| k == "type") {
+                Some((_, v)) => v.as_str()?,
+                None => "keyboard",
+            };
 
-            let key_val = get_field(a_obj, "key")?;
-            let chord = match key_val {
-                JsonValue::Null => {
-                    if mods.len() != 1 {
-                        return Err(StorageError::Corrupt {
-                            detail: "standalone modifier action must specify exactly one modifier"
-                                .to_string(),
-                        });
+            let action = match action_type {
+                "keyboard" => {
+                    let mods_arr = get_array(a_obj, "modifiers")?;
+                    let mut mods = Vec::with_capacity(mods_arr.len());
+                    for m_val in mods_arr {
+                        let token = m_val.as_str()?;
+                        mods.push(parse_modifier_token(token)?);
                     }
-                    KeyChord::modifier(mods[0])
+
+                    let key_val = get_field(a_obj, "key")?;
+                    let chord = match key_val {
+                        JsonValue::Null => {
+                            if mods.len() != 1 {
+                                return Err(StorageError::Corrupt {
+                                    detail:
+                                        "standalone modifier action must specify exactly one modifier"
+                                            .to_string(),
+                                });
+                            }
+                            KeyChord::modifier(mods[0])
+                        }
+                        JsonValue::String(label) => {
+                            let key = Key::ALL
+                                .iter()
+                                .copied()
+                                .find(|k| k.label() == label)
+                                .ok_or_else(|| StorageError::Corrupt {
+                                    detail: format!("unknown key '{label}'"),
+                                })?;
+                            KeyChord::new(&mods, key).map_err(|e| StorageError::Corrupt {
+                                detail: e.to_string(),
+                            })?
+                        }
+                        _ => {
+                            return Err(StorageError::Corrupt {
+                                detail: "'key' must be a string or null".to_string(),
+                            });
+                        }
+                    };
+                    EditableAction::keyboard(enabled, chord, interval, hold)
                 }
-                JsonValue::String(label) => {
-                    let key = Key::ALL
+                "mouse" => {
+                    let button_label = get_string(a_obj, "button")?;
+                    let button = MouseButton::ALL
                         .iter()
                         .copied()
-                        .find(|k| k.label() == label)
+                        .find(|b| b.label() == button_label)
                         .ok_or_else(|| StorageError::Corrupt {
-                            detail: format!("unknown key '{label}'"),
+                            detail: format!("unknown mouse button '{button_label}'"),
                         })?;
-                    KeyChord::new(&mods, key).map_err(|e| StorageError::Corrupt {
-                        detail: e.to_string(),
-                    })?
+                    let position = match get_field(a_obj, "position")? {
+                        JsonValue::String(s) if s == "current" => MousePosition::Current,
+                        JsonValue::Object(pos_obj) => {
+                            let x = get_i32(pos_obj, "x")?;
+                            let y = get_i32(pos_obj, "y")?;
+                            MousePosition::Fixed { x, y }
+                        }
+                        _ => {
+                            return Err(StorageError::Corrupt {
+                                detail:
+                                    "'position' must be \"current\" or {\"x\": i32, \"y\": i32}"
+                                        .to_string(),
+                            });
+                        }
+                    };
+                    let restore_cursor = get_bool(a_obj, "restore_cursor")?;
+                    EditableAction::mouse(enabled, button, position, restore_cursor, interval, hold)
                 }
-                _ => {
+                other => {
                     return Err(StorageError::Corrupt {
-                        detail: "'key' must be a string or null".to_string(),
+                        detail: format!("unknown action type '{other}'"),
                     });
                 }
             };
 
-            actions.push(EditableAction {
-                enabled,
-                chord,
-                interval: Duration::from_millis(interval_ms),
-                hold: Duration::from_millis(hold_ms),
-            });
+            actions.push(action);
         }
 
         profiles.push(Profile { id, name, actions });
@@ -493,7 +562,7 @@ pub fn parse_store(input: &str) -> Result<ProfileStore, StorageError> {
 enum JsonValue {
     Null,
     Bool(bool),
-    Number(u64),
+    Number(i64),
     String(String),
     Array(Vec<JsonValue>),
     Object(Vec<(String, JsonValue)>),
@@ -543,9 +612,20 @@ fn get_bool(obj: &[(String, JsonValue)], key: &str) -> Result<bool, StorageError
 
 fn get_u64(obj: &[(String, JsonValue)], key: &str) -> Result<u64, StorageError> {
     match get_field(obj, key)? {
-        JsonValue::Number(n) => Ok(*n),
+        JsonValue::Number(n) if *n >= 0 => Ok(*n as u64),
         _ => Err(StorageError::Corrupt {
             detail: format!("field '{key}' must be a non-negative integer"),
+        }),
+    }
+}
+
+fn get_i32(obj: &[(String, JsonValue)], key: &str) -> Result<i32, StorageError> {
+    match get_field(obj, key)? {
+        JsonValue::Number(n) => i32::try_from(*n).map_err(|_| StorageError::Corrupt {
+            detail: format!("field '{key}' out of i32 range"),
+        }),
+        _ => Err(StorageError::Corrupt {
+            detail: format!("field '{key}' must be an integer"),
         }),
     }
 }
@@ -668,7 +748,7 @@ impl<'a> JsonParser<'a> {
                 self.expect_literal(b"null")?;
                 Ok(JsonValue::Null)
             }
-            Some(b'0'..=b'9') => Ok(JsonValue::Number(self.parse_u64()?)),
+            Some(b'-' | b'0'..=b'9') => Ok(JsonValue::Number(self.parse_i64()?)),
             _ => Err(StorageError::Corrupt {
                 detail: format!("unexpected token at offset {}", self.pos),
             }),
@@ -827,18 +907,27 @@ impl<'a> JsonParser<'a> {
         })
     }
 
-    fn parse_u64(&mut self) -> Result<u64, StorageError> {
+    fn parse_i64(&mut self) -> Result<i64, StorageError> {
         let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        let digits_start = self.pos;
         while matches!(self.peek(), Some(b'0'..=b'9')) {
             self.pos += 1;
+        }
+        if self.pos == digits_start {
+            return Err(StorageError::Corrupt {
+                detail: format!("expected digits at offset {}", self.pos),
+            });
         }
         let s = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| {
             StorageError::Corrupt {
                 detail: "invalid number encoding".to_string(),
             }
         })?;
-        s.parse::<u64>().map_err(|_| StorageError::Corrupt {
-            detail: format!("invalid unsigned integer '{s}'"),
+        s.parse::<i64>().map_err(|_| StorageError::Corrupt {
+            detail: format!("invalid integer '{s}'"),
         })
     }
 }
@@ -890,19 +979,18 @@ mod tests {
             .create_profile(
                 "Game \"A\" \\ B",
                 vec![
-                    EditableAction {
-                        enabled: false,
-                        chord: KeyChord::new(&[Modifier::RightCtrl, Modifier::LeftShift], Key::S)
-                            .unwrap(),
-                        interval: Duration::from_millis(2500),
-                        hold: Duration::from_millis(125),
-                    },
-                    EditableAction {
-                        enabled: true,
-                        chord: KeyChord::modifier(Modifier::LeftAlt),
-                        interval: Duration::from_millis(500),
-                        hold: Duration::from_millis(50),
-                    },
+                    EditableAction::keyboard(
+                        false,
+                        KeyChord::new(&[Modifier::RightCtrl, Modifier::LeftShift], Key::S).unwrap(),
+                        Duration::from_millis(2500),
+                        Duration::from_millis(125),
+                    ),
+                    EditableAction::keyboard(
+                        true,
+                        KeyChord::modifier(Modifier::LeftAlt),
+                        Duration::from_millis(500),
+                        Duration::from_millis(50),
+                    ),
                 ],
             )
             .unwrap();
@@ -997,12 +1085,12 @@ mod tests {
         let profile = Profile {
             id: ProfileId("export-1".to_string()),
             name: "Exported Profile".to_string(),
-            actions: vec![EditableAction {
-                enabled: false,
-                chord: KeyChord::new(&[Modifier::RightCtrl, Modifier::LeftAlt], Key::K).unwrap(),
-                interval: Duration::from_millis(1250),
-                hold: Duration::from_millis(75),
-            }],
+            actions: vec![EditableAction::keyboard(
+                false,
+                KeyChord::new(&[Modifier::RightCtrl, Modifier::LeftAlt], Key::K).unwrap(),
+                Duration::from_millis(1250),
+                Duration::from_millis(75),
+            )],
         };
 
         let json = export_profile_json(&profile);
@@ -1036,5 +1124,62 @@ mod tests {
         let from_file = import_profile_from_path(&path).unwrap();
         assert_eq!(from_file.actions, profile.actions);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn json_round_trip_mixed_keyboard_mouse_and_legacy_without_type() {
+        let mut store = ProfileStore::default_store();
+        let id = store
+            .create_profile(
+                "Mixed Actions",
+                vec![
+                    EditableAction::keyboard(
+                        true,
+                        KeyChord::key(Key::Space),
+                        Duration::from_secs(2),
+                        Duration::ZERO,
+                    ),
+                    EditableAction::mouse(
+                        true,
+                        MouseButton::Left,
+                        MousePosition::Fixed { x: -500, y: 300 },
+                        true,
+                        Duration::from_secs(5),
+                        Duration::from_millis(120),
+                    ),
+                    EditableAction::mouse(
+                        false,
+                        MouseButton::Middle,
+                        MousePosition::Current,
+                        false,
+                        Duration::from_secs(10),
+                        Duration::ZERO,
+                    ),
+                ],
+            )
+            .unwrap();
+        store.select_profile(&id).unwrap();
+
+        let json = serialize_store(&store);
+        assert!(json.contains("\"type\": \"keyboard\""));
+        assert!(json.contains("\"type\": \"mouse\""));
+        assert!(json.contains("\"x\": -500"));
+        assert!(json.contains("\"position\": \"current\""));
+
+        let parsed = parse_store(&json).unwrap();
+        assert_eq!(parsed, store);
+
+        // Legacy keyboard JSON without "type" field parses as Keyboard.
+        let legacy = r#"{"schema_version":1,"active_profile_id":"default","profiles":[{"id":"default","name":"Default","actions":[{"enabled":true,"key":"Space","modifiers":[],"interval_ms":1000,"hold_ms":0}]}]}"#;
+        let legacy_parsed = parse_store(legacy).unwrap();
+        assert_eq!(
+            legacy_parsed.active_profile().actions,
+            vec![EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::Space),
+                Duration::from_secs(1),
+                Duration::ZERO,
+            )]
+        );
     }
 }

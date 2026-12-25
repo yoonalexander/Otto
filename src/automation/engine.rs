@@ -18,27 +18,99 @@ use std::time::Duration;
 
 use crate::input::held::HeldInputs;
 use crate::input::keyboard::KeyboardAction;
-use crate::input::sink::InputSink;
+use crate::input::mouse::{HeldMouseButtons, MouseAction, MouseEvent, MousePosition, MouseSink};
+use crate::input::sink::{DispatchError, InputSink};
 use crate::scheduler::clock::Clock;
 use crate::scheduler::interval::{IntervalScheduler, IntervalSpec, ScheduleError};
 
 use super::control::{Control, ControlError, DispatchRefused, Phase, WaitOutcome};
 
-/// A validated keyboard action paired with its repeating interval.
+/// Either a keyboard or mouse action executed on an interval tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ActionTarget {
+    Keyboard(KeyboardAction),
+    Mouse(MouseAction),
+}
+
+impl ActionTarget {
+    pub const fn hold(&self) -> Duration {
+        match self {
+            ActionTarget::Keyboard(a) => a.hold(),
+            ActionTarget::Mouse(a) => a.hold(),
+        }
+    }
+}
+
+/// A validated keyboard or mouse action paired with its repeating interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct IntervalAction {
-    pub action: KeyboardAction,
+    pub target: ActionTarget,
     pub interval: Duration,
 }
 
 impl IntervalAction {
+    /// Creates a keyboard interval action (backward-compatible helper).
     pub fn new(
         action_index: usize,
         action: KeyboardAction,
         interval: Duration,
     ) -> Result<Self, ScheduleError> {
+        Self::keyboard(action_index, action, interval)
+    }
+
+    pub fn keyboard(
+        action_index: usize,
+        action: KeyboardAction,
+        interval: Duration,
+    ) -> Result<Self, ScheduleError> {
         let _ = IntervalSpec::new(action_index, interval)?;
-        Ok(Self { action, interval })
+        Ok(Self {
+            target: ActionTarget::Keyboard(action),
+            interval,
+        })
+    }
+
+    pub fn mouse(
+        action_index: usize,
+        action: MouseAction,
+        interval: Duration,
+    ) -> Result<Self, ScheduleError> {
+        let _ = IntervalSpec::new(action_index, interval)?;
+        Ok(Self {
+            target: ActionTarget::Mouse(action),
+            interval,
+        })
+    }
+}
+
+/// In-memory no-op mouse sink used when callers spawn with keyboard sink only.
+struct NoopMouseSink;
+
+impl MouseSink for NoopMouseSink {
+    fn dispatch(&mut self, _events: &[MouseEvent]) -> Result<(), DispatchError> {
+        Ok(())
+    }
+}
+
+struct EngineResources<'a> {
+    kb_sink: &'a mut dyn InputSink,
+    mouse_sink: &'a mut dyn MouseSink,
+    held_kb: &'a mut HeldInputs,
+    held_mouse: &'a mut HeldMouseButtons,
+}
+
+impl EngineResources<'_> {
+    /// Releases all held keyboard inputs and mouse buttons best-effort.
+    /// Returns `Err` if either cleanup failed so callers transition to `Phase::Faulted`.
+    fn release_all(&mut self) -> Result<(), String> {
+        let kb_res = self.held_kb.release_all(self.kb_sink);
+        let mouse_res = self.held_mouse.release_all(self.mouse_sink);
+        match (kb_res, mouse_res) {
+            (Ok(_), Ok(_)) => Ok(()),
+            (Err(kb_err), Ok(_)) => Err(kb_err.to_string()),
+            (Ok(_), Err(mouse_err)) => Err(mouse_err.to_string()),
+            (Err(kb_err), Err(mouse_err)) => Err(format!("{kb_err}; {mouse_err}")),
+        }
     }
 }
 
@@ -155,8 +227,17 @@ impl fmt::Debug for EngineHandle {
 }
 
 impl EngineHandle {
-    /// Spawns the engine thread, transferring exclusive ownership of `sink` and `clock`.
+    /// Spawns the engine thread with a keyboard sink and an in-memory no-op mouse sink.
     pub fn spawn(sink: Box<dyn InputSink + Send>, clock: Box<dyn Clock + Send>) -> Self {
+        Self::spawn_with_mouse(sink, Box::new(NoopMouseSink), clock)
+    }
+
+    /// Spawns the engine thread, transferring exclusive ownership of both sinks and `clock`.
+    pub fn spawn_with_mouse(
+        kb_sink: Box<dyn InputSink + Send>,
+        mouse_sink: Box<dyn MouseSink + Send>,
+        clock: Box<dyn Clock + Send>,
+    ) -> Self {
         let control = Arc::new(Control::new());
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
@@ -164,7 +245,15 @@ impl EngineHandle {
 
         let thread_control = Arc::clone(&control);
         let join_handle = thread::spawn(move || {
-            run_engine_thread(thread_control, sink, clock, cmd_rx, event_tx, shutdown_tx);
+            run_engine_thread(
+                thread_control,
+                kb_sink,
+                mouse_sink,
+                clock,
+                cmd_rx,
+                event_tx,
+                shutdown_tx,
+            );
         });
 
         Self {
@@ -264,16 +353,24 @@ fn transition_phase(control: &Control, to: Phase) {
 
 fn run_engine_thread(
     control: Arc<Control>,
-    mut sink: Box<dyn InputSink + Send>,
+    mut kb_sink: Box<dyn InputSink + Send>,
+    mut mouse_sink: Box<dyn MouseSink + Send>,
     clock: Box<dyn Clock + Send>,
     cmd_rx: Receiver<EngineCommand>,
     event_tx: Sender<EngineEvent>,
     shutdown_tx: Sender<ShutdownNotice>,
 ) {
-    let mut held = HeldInputs::new();
+    let mut held_kb = HeldInputs::new();
+    let mut held_mouse = HeldMouseButtons::new();
 
     let result = catch_unwind(AssertUnwindSafe(|| {
-        engine_loop(&control, &mut *sink, &*clock, &mut held, &cmd_rx, &event_tx)
+        let mut res = EngineResources {
+            kb_sink: &mut *kb_sink,
+            mouse_sink: &mut *mouse_sink,
+            held_kb: &mut held_kb,
+            held_mouse: &mut held_mouse,
+        };
+        engine_loop(&control, &mut res, &*clock, &cmd_rx, &event_tx)
     }));
 
     match result {
@@ -292,9 +389,15 @@ fn run_engine_thread(
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "unknown panic".to_string());
 
+            let mut res = EngineResources {
+                kb_sink: &mut *kb_sink,
+                mouse_sink: &mut *mouse_sink,
+                held_kb: &mut held_kb,
+                held_mouse: &mut held_mouse,
+            };
             // Best-effort cleanup strictly on the engine thread.
-            let cleanup_note = match held.release_all(&mut *sink) {
-                Ok(_) => "held inputs released after panic".to_string(),
+            let cleanup_note = match res.release_all() {
+                Ok(()) => "held inputs released after panic".to_string(),
                 Err(err) => format!("failed to release held inputs after panic: {err}"),
             };
             let detail = format!("Engine panicked ({panic_msg}); {cleanup_note}");
@@ -316,34 +419,33 @@ fn run_engine_thread(
 
 fn engine_loop(
     control: &Control,
-    sink: &mut dyn InputSink,
+    res: &mut EngineResources<'_>,
     clock: &dyn Clock,
-    held: &mut HeldInputs,
     cmd_rx: &Receiver<EngineCommand>,
     event_tx: &Sender<EngineEvent>,
 ) -> ShutdownNotice {
     loop {
         if control.snapshot().shutdown {
-            return finish_shutdown(control, sink, held, event_tx);
+            return finish_shutdown(control, res, event_tx);
         }
 
         let cmd = match cmd_rx.recv() {
             Ok(cmd) => cmd,
-            Err(_) => return finish_shutdown(control, sink, held, event_tx),
+            Err(_) => return finish_shutdown(control, res, event_tx),
         };
 
         match cmd {
             EngineCommand::Start { plan, run_gen } => {
                 if let Some(exit) =
-                    run_generation(control, sink, clock, held, cmd_rx, event_tx, plan, run_gen)
+                    run_generation(control, res, clock, cmd_rx, event_tx, plan, run_gen)
                 {
                     return exit;
                 }
             }
             EngineCommand::Recover => {
                 if control.snapshot().phase == Phase::Faulted {
-                    match held.release_all(sink) {
-                        Ok(_) => {
+                    match res.release_all() {
+                        Ok(()) => {
                             transition_phase(control, Phase::Idle);
                         }
                         Err(err) => {
@@ -355,7 +457,7 @@ fn engine_loop(
                 }
             }
             EngineCommand::Shutdown => {
-                return finish_shutdown(control, sink, held, event_tx);
+                return finish_shutdown(control, res, event_tx);
             }
             EngineCommand::Pause { .. }
             | EngineCommand::Resume { .. }
@@ -366,12 +468,10 @@ fn engine_loop(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_generation(
     control: &Control,
-    sink: &mut dyn InputSink,
+    res: &mut EngineResources<'_>,
     clock: &dyn Clock,
-    held: &mut HeldInputs,
     cmd_rx: &Receiver<EngineCommand>,
     event_tx: &Sender<EngineEvent>,
     plan: IntervalPlan,
@@ -380,10 +480,10 @@ fn run_generation(
     // Check for cancellation or shutdown that arrived before Start was dequeued.
     let snap = control.snapshot();
     if snap.shutdown {
-        return Some(finish_shutdown(control, sink, held, event_tx));
+        return Some(finish_shutdown(control, res, event_tx));
     }
     if snap.cancelled_gen >= run_gen || snap.run_gen != run_gen {
-        return handle_cancel(control, sink, held, event_tx, run_gen);
+        return handle_cancel(control, res, event_tx, run_gen);
     }
 
     let _ = event_tx.send(EngineEvent::Started { run_gen });
@@ -410,30 +510,43 @@ fn run_generation(
 
     loop {
         let Some(deadline) = scheduler.next_deadline() else {
-            // Empty or exhausted plan: stop cleanly.
-            return handle_cancel(control, sink, held, event_tx, run_gen);
+            return handle_cancel(control, res, event_tx, run_gen);
         };
 
         match control.wait_until(clock, deadline, run_gen) {
-            WaitOutcome::Shutdown => return Some(finish_shutdown(control, sink, held, event_tx)),
+            WaitOutcome::Shutdown => return Some(finish_shutdown(control, res, event_tx)),
             WaitOutcome::Cancelled | WaitOutcome::Superseded => {
-                return handle_cancel(control, sink, held, event_tx, run_gen);
+                return handle_cancel(control, res, event_tx, run_gen);
             }
-            WaitOutcome::Paused => {
-                match handle_pause(control, sink, held, cmd_rx, event_tx, run_gen) {
-                    PauseOutcome::Shutdown(exit) => return Some(exit),
-                    PauseOutcome::Ended => return None,
-                    PauseOutcome::Resumed => continue,
-                }
-            }
+            WaitOutcome::Paused => match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
+                PauseOutcome::Shutdown(exit) => return Some(exit),
+                PauseOutcome::Ended => return None,
+                PauseOutcome::Resumed => continue,
+            },
             WaitOutcome::Deadline => {}
         }
 
         let due = scheduler.pop_due(clock.now());
         for event in due {
             let item = &plan.actions[event.action_index];
-            let press_res = control
-                .try_dispatch_with_gate(run_gen, || held.press_chord(sink, item.action.chord()));
+            let press_res = control.try_dispatch_with_gate(run_gen, || match item.target {
+                ActionTarget::Keyboard(kb) => res
+                    .held_kb
+                    .press_chord(res.kb_sink, kb.chord())
+                    .map_err(|e| e.to_string()),
+                ActionTarget::Mouse(mouse) => {
+                    let button = mouse.button();
+                    let events: Vec<MouseEvent> = match mouse.position() {
+                        MousePosition::Current => vec![MouseEvent::ButtonDown(button)],
+                        MousePosition::Fixed { x, y } => {
+                            vec![MouseEvent::MoveTo { x, y }, MouseEvent::ButtonDown(button)]
+                        }
+                    };
+                    res.held_mouse
+                        .dispatch(res.mouse_sink, &events)
+                        .map_err(|e| e.to_string())
+                }
+            });
 
             match press_res {
                 Ok(Ok(())) => {
@@ -442,13 +555,13 @@ fn run_generation(
                         action_index: event.action_index,
                     });
                 }
-                Ok(Err(err)) => {
+                Ok(Err(detail)) => {
                     let _ = event_tx.send(EngineEvent::DispatchFailed {
                         run_gen,
                         action_index: event.action_index,
-                        detail: err.to_string(),
+                        detail,
                     });
-                    if let Err(cleanup_err) = held.release_all(sink) {
+                    if let Err(cleanup_err) = res.release_all() {
                         transition_phase(control, Phase::Faulted);
                         let _ = event_tx.send(EngineEvent::Faulted {
                             detail: format!(
@@ -460,35 +573,35 @@ fn run_generation(
                     continue;
                 }
                 Err(DispatchRefused::Shutdown) => {
-                    return Some(finish_shutdown(control, sink, held, event_tx));
+                    return Some(finish_shutdown(control, res, event_tx));
                 }
                 Err(DispatchRefused::Cancelled | DispatchRefused::Superseded) => {
-                    return handle_cancel(control, sink, held, event_tx, run_gen);
+                    return handle_cancel(control, res, event_tx, run_gen);
                 }
                 Err(DispatchRefused::Paused) => {
-                    match handle_pause(control, sink, held, cmd_rx, event_tx, run_gen) {
+                    match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
                         PauseOutcome::Shutdown(exit) => return Some(exit),
                         PauseOutcome::Ended => return None,
                         PauseOutcome::Resumed => break,
                     }
                 }
                 Err(DispatchRefused::NotRunning { .. }) => {
-                    return handle_cancel(control, sink, held, event_tx, run_gen);
+                    return handle_cancel(control, res, event_tx, run_gen);
                 }
             }
 
-            let hold = item.action.hold();
+            let hold = item.target.hold();
             if !hold.is_zero() {
                 let hold_deadline = clock.now() + hold;
                 match control.wait_until(clock, hold_deadline, run_gen) {
                     WaitOutcome::Shutdown => {
-                        return Some(finish_shutdown(control, sink, held, event_tx));
+                        return Some(finish_shutdown(control, res, event_tx));
                     }
                     WaitOutcome::Cancelled | WaitOutcome::Superseded => {
-                        return handle_cancel(control, sink, held, event_tx, run_gen);
+                        return handle_cancel(control, res, event_tx, run_gen);
                     }
                     WaitOutcome::Paused => {
-                        match handle_pause(control, sink, held, cmd_rx, event_tx, run_gen) {
+                        match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
                             PauseOutcome::Shutdown(exit) => return Some(exit),
                             PauseOutcome::Ended => return None,
                             PauseOutcome::Resumed => break,
@@ -498,13 +611,23 @@ fn run_generation(
                 }
             }
 
-            if let Err(err) = held.release_chord(sink, item.action.chord()) {
+            let release_res = match item.target {
+                ActionTarget::Keyboard(kb) => res
+                    .held_kb
+                    .release_chord(res.kb_sink, kb.chord())
+                    .map_err(|e| e.to_string()),
+                ActionTarget::Mouse(mouse) => res
+                    .held_mouse
+                    .dispatch(res.mouse_sink, &[MouseEvent::ButtonUp(mouse.button())])
+                    .map_err(|e| e.to_string()),
+            };
+            if let Err(detail) = release_res {
                 let _ = event_tx.send(EngineEvent::DispatchFailed {
                     run_gen,
                     action_index: event.action_index,
-                    detail: err.to_string(),
+                    detail,
                 });
-                if let Err(cleanup_err) = held.release_all(sink) {
+                if let Err(cleanup_err) = res.release_all() {
                     transition_phase(control, Phase::Faulted);
                     let _ = event_tx.send(EngineEvent::Faulted {
                         detail: format!("Held-input cleanup failed during release: {cleanup_err}"),
@@ -524,13 +647,12 @@ enum PauseOutcome {
 
 fn handle_pause(
     control: &Control,
-    sink: &mut dyn InputSink,
-    held: &mut HeldInputs,
+    res: &mut EngineResources<'_>,
     cmd_rx: &Receiver<EngineCommand>,
     event_tx: &Sender<EngineEvent>,
     run_gen: u64,
 ) -> PauseOutcome {
-    if let Err(err) = held.release_all(sink) {
+    if let Err(err) = res.release_all() {
         transition_phase(control, Phase::Faulted);
         let _ = event_tx.send(EngineEvent::Faulted {
             detail: format!("Failed to release held inputs on pause: {err}"),
@@ -543,10 +665,10 @@ fn handle_pause(
     loop {
         let snap = control.snapshot();
         if snap.shutdown {
-            return PauseOutcome::Shutdown(finish_shutdown(control, sink, held, event_tx));
+            return PauseOutcome::Shutdown(finish_shutdown(control, res, event_tx));
         }
         if snap.cancelled_gen >= run_gen || snap.run_gen != run_gen {
-            let _ = handle_cancel(control, sink, held, event_tx, run_gen);
+            let _ = handle_cancel(control, res, event_tx, run_gen);
             return PauseOutcome::Ended;
         }
         if !snap.paused && snap.phase == Phase::Running {
@@ -559,11 +681,11 @@ fn handle_pause(
                 // Loop re-checks authoritative Control state.
             }
             Ok(EngineCommand::Stop { .. }) => {
-                let _ = handle_cancel(control, sink, held, event_tx, run_gen);
+                let _ = handle_cancel(control, res, event_tx, run_gen);
                 return PauseOutcome::Ended;
             }
             Ok(EngineCommand::Shutdown) | Err(_) => {
-                return PauseOutcome::Shutdown(finish_shutdown(control, sink, held, event_tx));
+                return PauseOutcome::Shutdown(finish_shutdown(control, res, event_tx));
             }
             Ok(
                 EngineCommand::Pause { .. } | EngineCommand::Start { .. } | EngineCommand::Recover,
@@ -574,8 +696,7 @@ fn handle_pause(
 
 fn handle_cancel(
     control: &Control,
-    sink: &mut dyn InputSink,
-    held: &mut HeldInputs,
+    res: &mut EngineResources<'_>,
     event_tx: &Sender<EngineEvent>,
     run_gen: u64,
 ) -> Option<ShutdownNotice> {
@@ -583,8 +704,8 @@ fn handle_cancel(
     control.acknowledge_cancel(run_gen);
     let _ = event_tx.send(EngineEvent::Acknowledged { run_gen });
 
-    match held.release_all(sink) {
-        Ok(_) => {
+    match res.release_all() {
+        Ok(()) => {
             transition_phase(control, Phase::Idle);
             let _ = event_tx.send(EngineEvent::Stopped { run_gen });
         }
@@ -600,8 +721,7 @@ fn handle_cancel(
 
 fn finish_shutdown(
     control: &Control,
-    sink: &mut dyn InputSink,
-    held: &mut HeldInputs,
+    res: &mut EngineResources<'_>,
     event_tx: &Sender<EngineEvent>,
 ) -> ShutdownNotice {
     transition_phase(control, Phase::Stopping);
@@ -610,8 +730,8 @@ fn finish_shutdown(
         control.acknowledge_cancel(snap.run_gen);
     }
 
-    match held.release_all(sink) {
-        Ok(_) => {
+    match res.release_all() {
+        Ok(()) => {
             transition_phase(control, Phase::Idle);
             ShutdownNotice {
                 clean: true,
@@ -911,5 +1031,59 @@ mod tests {
             }
             other => panic!("expected CleanWithFault, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn mouse_fixed_click_dispatches_and_cleans_up_held_button_on_stop() {
+        let log: Arc<Mutex<Vec<MouseEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        struct LogMouseSink(Arc<Mutex<Vec<MouseEvent>>>);
+        impl MouseSink for LogMouseSink {
+            fn dispatch(&mut self, events: &[MouseEvent]) -> Result<(), DispatchError> {
+                self.0.lock().unwrap().extend_from_slice(events);
+                Ok(())
+            }
+        }
+
+        let engine = EngineHandle::spawn_with_mouse(
+            Box::new(MockInput::new()),
+            Box::new(LogMouseSink(Arc::clone(&log))),
+            Box::new(MonotonicClock::new()),
+        );
+        let action = MouseAction::with_hold(
+            crate::input::mouse::MouseButton::Left,
+            MousePosition::Fixed { x: -500, y: 300 },
+            Duration::from_secs(5),
+            false,
+        )
+        .unwrap();
+        let plan = IntervalPlan::new(vec![
+            IntervalAction::mouse(0, action, Duration::from_millis(10)).unwrap(),
+        ])
+        .unwrap();
+
+        let run_gen = engine.start(plan).unwrap();
+        assert!(
+            wait_for_event(&engine, Duration::from_secs(1), |e| {
+                matches!(e, EngineEvent::ActionDispatched { run_gen: g, .. } if *g == run_gen)
+            })
+            .is_some()
+        );
+
+        engine.stop(run_gen);
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+
+        let events = log.lock().unwrap().clone();
+        assert_eq!(
+            events,
+            vec![
+                MouseEvent::MoveTo { x: -500, y: 300 },
+                MouseEvent::ButtonDown(crate::input::mouse::MouseButton::Left),
+                MouseEvent::ButtonUp(crate::input::mouse::MouseButton::Left),
+            ]
+        );
+        assert_eq!(
+            engine.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
     }
 }
