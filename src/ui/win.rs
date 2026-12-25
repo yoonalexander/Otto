@@ -9,37 +9,40 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, DEFAULT_GUI_FONT, GetStockObject, HBRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL,
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, GetMessageW,
-    GetWindowLongPtrW, GetWindowTextW, HMENU, IDC_ARROW, IDI_APPLICATION, LB_ADDSTRING,
-    LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE, LoadCursorW, LoadIconW, MSG,
-    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_KEYDOWN, WM_LBUTTONDBLCLK,
-    WM_LBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_SYSKEYDOWN,
-    WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX,
-    WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL, WTS_SESSION_LOCK,
-    WTS_SESSION_UNLOCK,
+    GetWindowLongPtrW, GetWindowTextW, HMENU, IDC_ARROW, IDC_CROSS, IDI_APPLICATION, LB_ADDSTRING,
+    LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE, LWA_ALPHA, LoadCursorW, LoadIconW,
+    MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_SYSKEYDOWN,
+    WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_LAYERED,
+    WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WS_VSCROLL, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::PCWSTR;
 
 use crate::app::{AppController, EditableAction, SystemPowerEvent, parse_action_fields};
 use crate::automation::control::Phase;
 use crate::display::win::WinDisplayProvider;
+use crate::display::{DisplayProvider, MonitorTarget, PickerOutcome, confirm_pick};
 use crate::hotkeys::backend::{HotkeyEvent, hotkey_id, role_from_id};
 use crate::hotkeys::conflict::{ControlHotkeyRole, HotkeyBinding};
 use crate::hotkeys::win::HotkeyThreadHandle;
 use crate::input::key::{Key, Modifier};
 use crate::input::win::WinKeyboardSink;
+use crate::input::win::mouse::{query_cursor_pos, query_virtual_desktop_bounds};
 use crate::scheduler::clock::MonotonicClock;
 use crate::tray::{
     MENU_EXIT_OTTO, MENU_OPEN_OTTO, MENU_PAUSE, MENU_START, MENU_STOP, TrayIcon, WM_TRAY_ICON,
@@ -74,6 +77,7 @@ const ID_BTN_UPDATE: usize = 1018;
 const ID_BTN_REMOVE: usize = 1019;
 const ID_BTN_TOGGLE_ACTION: usize = 1020;
 const ID_BTN_CAPTURE: usize = 1021;
+const ID_BTN_PICK_POS: usize = 1022;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
@@ -99,6 +103,7 @@ struct AppWindowState {
     allow_exit: bool,
     last_actions: Vec<String>,
     last_phase: Option<Phase>,
+    last_picked_target: Option<MonitorTarget>,
     tray: Option<TrayIcon>,
     hotkey_thread: Option<HotkeyThreadHandle>,
 }
@@ -437,6 +442,139 @@ fn open_capture_window(owner: HWND) {
     let _ = unsafe { SetFocus(Some(cap_hwnd)) };
 }
 
+unsafe extern "system" fn picker_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_LBUTTONDOWN => {
+            // SAFETY: Reads owner HWND stored in overlay's `GWLP_USERDATA`.
+            let owner = HWND(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut _);
+            if let Ok((x, y)) = query_cursor_pos() {
+                let monitors = WinDisplayProvider::new().monitors().unwrap_or_default();
+                let outcome = confirm_pick(x, y, &monitors);
+                if let Some(st) = window_state_mut(owner)
+                    && let PickerOutcome::Picked { x, y, target } = outcome
+                {
+                    let desc = match &target {
+                        Some(t) => format!(
+                            "Picked position ({x}, {y}) on {} (rel {}, {}).",
+                            t.monitor_id, t.rel_x, t.rel_y
+                        ),
+                        None => {
+                            format!("Picked position ({x}, {y}) (outside known monitor bounds).")
+                        }
+                    };
+                    st.last_picked_target = target;
+                    st.controller.log_info(desc);
+                    sync_ui(st);
+                }
+            }
+            // SAFETY: Closes overlay without clicking through to the underlying window.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            // SAFETY: Restores focus to the main window.
+            let _ = unsafe { ShowWindow(owner, SW_RESTORE) };
+            let _ = unsafe { SetForegroundWindow(owner) };
+            LRESULT(0)
+        }
+        WM_RBUTTONDOWN => {
+            // SAFETY: Reads owner HWND stored in overlay's `GWLP_USERDATA`.
+            let owner = HWND(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut _);
+            if let Some(st) = window_state_mut(owner) {
+                st.controller.log_info("Position pick cancelled.");
+                sync_ui(st);
+            }
+            // SAFETY: Closes overlay cleanly on right-click cancel.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            let _ = unsafe { ShowWindow(owner, SW_RESTORE) };
+            let _ = unsafe { SetForegroundWindow(owner) };
+            LRESULT(0)
+        }
+        WM_KEYDOWN if VIRTUAL_KEY(wparam.0 as u16) == VK_ESCAPE => {
+            // SAFETY: Reads owner HWND stored in overlay's `GWLP_USERDATA`.
+            let owner = HWND(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut _);
+            if let Some(st) = window_state_mut(owner) {
+                st.controller.log_info("Position pick cancelled.");
+                sync_ui(st);
+            }
+            // SAFETY: Closes overlay cleanly on Escape cancel.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            let _ = unsafe { ShowWindow(owner, SW_RESTORE) };
+            let _ = unsafe { SetForegroundWindow(owner) };
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            // SAFETY: Closes overlay cleanly without exiting Otto.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            LRESULT(0)
+        }
+        // SAFETY: Delegates unhandled messages to default Win32 window procedure.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn open_picker_overlay(owner: HWND) {
+    let Ok(bounds) = query_virtual_desktop_bounds() else {
+        if let Some(st) = window_state_mut(owner) {
+            show_error(
+                st,
+                "Could not query virtual desktop bounds for position picker.".to_string(),
+            );
+        }
+        return;
+    };
+    // SAFETY: Queries current module instance handle.
+    let Ok(hmodule) = (unsafe { GetModuleHandleW(None) }) else {
+        return;
+    };
+    let hinstance = HINSTANCE(hmodule.0);
+    // SAFETY: Loads standard crosshair cursor.
+    let cursor = unsafe { LoadCursorW(None, IDC_CROSS) }.unwrap_or_default();
+    let class_name = wide("OttoPickerOverlayWindow");
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(picker_wnd_proc),
+        hInstance: hinstance,
+        hCursor: cursor,
+        hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as *mut _),
+        lpszClassName: PCWSTR(class_name.as_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: Safe to call repeatedly; returns 0 if already registered.
+    let _ = unsafe { RegisterClassExW(&wc) };
+
+    let title = wide("Otto Position Picker");
+    // SAFETY: Creates a topmost layered popup covering the entire virtual desktop so clicks
+    // hit this overlay rather than underlying windows.
+    let Ok(overlay) = (unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_LAYERED,
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WS_POPUP | WS_VISIBLE,
+            bounds.left,
+            bounds.top,
+            bounds.width,
+            bounds.height,
+            Some(owner),
+            None,
+            Some(hinstance),
+            None,
+        )
+    }) else {
+        return;
+    };
+    // SAFETY: Applies semi-transparency to the newly created layered overlay.
+    let _ = unsafe { SetLayeredWindowAttributes(overlay, COLORREF(0), 110, LWA_ALPHA) };
+    // SAFETY: Stores owner HWND in overlay's `GWLP_USERDATA`.
+    unsafe { SetWindowLongPtrW(overlay, GWLP_USERDATA, owner.0 as isize) };
+    // SAFETY: Focuses overlay so `Esc` cancels immediately.
+    let _ = unsafe { SetForegroundWindow(overlay) };
+    let _ = unsafe { SetFocus(Some(overlay)) };
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -486,6 +624,9 @@ unsafe extern "system" fn wnd_proc(
                     }
                     ID_BTN_CAPTURE => {
                         open_capture_window(hwnd);
+                    }
+                    ID_BTN_PICK_POS => {
+                        open_picker_overlay(hwnd);
                     }
                     ID_BTN_TOGGLE_ACTION => {
                         let Some(idx) = selected_list_index(st.list_hwnd) else {
@@ -567,8 +708,9 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_DISPLAYCHANGE => {
             if let Some(st) = window_state_mut(hwnd) {
+                let targets: Vec<MonitorTarget> = st.last_picked_target.iter().cloned().collect();
                 st.controller
-                    .handle_display_change(&WinDisplayProvider::new(), &[]);
+                    .handle_display_change(&WinDisplayProvider::new(), &targets);
                 sync_ui(st);
             }
             LRESULT(0)
@@ -966,6 +1108,20 @@ pub fn run_app() -> Result<(), String> {
         hinstance,
         font,
     );
+    create_child(
+        "BUTTON",
+        "Pick Pos",
+        WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        526,
+        242,
+        102,
+        26,
+        hwnd,
+        ID_BTN_PICK_POS,
+        hinstance,
+        font,
+    );
 
     // Row 4: Interval / Hold + CRUD buttons
     create_child(
@@ -1229,6 +1385,7 @@ pub fn run_app() -> Result<(), String> {
         allow_exit: false,
         last_actions: Vec::new(),
         last_phase: None,
+        last_picked_target: None,
         tray,
         hotkey_thread,
     });

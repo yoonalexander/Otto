@@ -5,6 +5,7 @@
 
 pub mod coords;
 pub mod model;
+pub mod picker;
 pub mod topology;
 pub mod win;
 
@@ -16,4 +17,5 @@ pub use model::{
     DEFAULT_DPI, DisplayError, DisplayProvider, MockDisplayProvider, MonitorId, MonitorInfo,
     MonitorRect, sort_monitors,
 };
+pub use picker::{PickerOutcome, confirm_pick, format_picker_overlay_label};
 pub use topology::{TopologyGuard, TopologyStatus};
