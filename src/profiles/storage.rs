@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::app::{ActionTrigger, EditableAction, EditableActionKind};
+use crate::app::{ActionTrigger, DEFAULT_CLICK_SPACING, EditableAction, EditableActionKind};
 use crate::input::key::{Key, KeyChord, Modifier};
 use crate::input::mouse::{MouseButton, MousePosition};
 
@@ -402,6 +402,8 @@ pub fn serialize_store(store: &ProfileStore) -> String {
                     button,
                     position,
                     restore_cursor,
+                    clicks,
+                    click_spacing,
                 } => {
                     out.push_str("          \"type\": \"mouse\",\n");
                     out.push_str("          \"button\": ");
@@ -424,6 +426,29 @@ pub fn serialize_store(store: &ProfileStore) -> String {
                     out.push_str(&format!(
                         "          \"restore_cursor\": {restore_cursor},\n"
                     ));
+                    out.push_str(&format!("          \"clicks\": {clicks},\n"));
+                    out.push_str(&format!(
+                        "          \"click_spacing_ms\": {},\n",
+                        click_spacing.as_millis() as u64
+                    ));
+                }
+                EditableActionKind::MouseMove { position } => {
+                    out.push_str("          \"type\": \"mouse_move\",\n");
+                    match position {
+                        MousePosition::Current => {
+                            out.push_str("          \"position\": \"current\",\n");
+                        }
+                        MousePosition::Fixed { x, y } => {
+                            out.push_str(&format!(
+                                "          \"position\": {{\"x\": {x}, \"y\": {y}}},\n"
+                            ));
+                        }
+                        MousePosition::Relative { dx, dy } => {
+                            out.push_str(&format!(
+                                "          \"position\": {{\"dx\": {dx}, \"dy\": {dy}}},\n"
+                            ));
+                        }
+                    }
                 }
                 EditableActionKind::Scroll { vertical, delta } => {
                     let axis = if vertical { "vertical" } else { "horizontal" };
@@ -600,7 +625,64 @@ pub fn parse_store(input: &str) -> Result<ProfileStore, StorageError> {
                         }
                     };
                     let restore_cursor = get_bool(a_obj, "restore_cursor")?;
-                    EditableAction::mouse(enabled, button, position, restore_cursor, interval, hold)
+                    let clicks = match a_obj.iter().find(|(k, _)| k == "clicks") {
+                        Some((_, JsonValue::Number(n))) if *n >= 1 => {
+                            u32::try_from(*n).map_err(|_| StorageError::Corrupt {
+                                detail: "field 'clicks' out of range".to_string(),
+                            })?
+                        }
+                        None => 1,
+                        _ => {
+                            return Err(StorageError::Corrupt {
+                                detail: "field 'clicks' must be an integer >= 1".to_string(),
+                            });
+                        }
+                    };
+                    let click_spacing = match a_obj.iter().find(|(k, _)| k == "click_spacing_ms") {
+                        Some((_, JsonValue::Number(n))) if *n >= 0 => {
+                            Duration::from_millis(*n as u64)
+                        }
+                        None => DEFAULT_CLICK_SPACING,
+                        _ => {
+                            return Err(StorageError::Corrupt {
+                                detail: "field 'click_spacing_ms' must be a non-negative integer"
+                                    .to_string(),
+                            });
+                        }
+                    };
+                    EditableAction::mouse_multi(
+                        enabled,
+                        button,
+                        position,
+                        restore_cursor,
+                        clicks,
+                        click_spacing,
+                        interval,
+                        hold,
+                    )
+                }
+                "mouse_move" => {
+                    let position = match get_field(a_obj, "position")? {
+                        JsonValue::String(s) if s == "current" => MousePosition::Current,
+                        JsonValue::Object(pos_obj) => {
+                            if pos_obj.iter().any(|(k, _)| k == "dx") {
+                                let dx = get_i32(pos_obj, "dx")?;
+                                let dy = get_i32(pos_obj, "dy")?;
+                                MousePosition::Relative { dx, dy }
+                            } else {
+                                let x = get_i32(pos_obj, "x")?;
+                                let y = get_i32(pos_obj, "y")?;
+                                MousePosition::Fixed { x, y }
+                            }
+                        }
+                        _ => {
+                            return Err(StorageError::Corrupt {
+                                detail: "'position' must be \"current\", {\"x\": i32, \"y\": i32}, or {\"dx\": i32, \"dy\": i32}"
+                                    .to_string(),
+                            });
+                        }
+                    };
+                    EditableAction::mouse_move(enabled, position, interval)
                 }
                 "scroll" => {
                     let axis = get_string(a_obj, "axis")?;
@@ -1335,6 +1417,21 @@ mod tests {
                     }),
                     EditableAction::scroll(true, true, -120, Duration::from_secs(2)),
                     EditableAction::scroll(false, false, 240, Duration::from_secs(3)),
+                    EditableAction::mouse_multi(
+                        true,
+                        MouseButton::Left,
+                        MousePosition::Fixed { x: 10, y: 20 },
+                        false,
+                        3,
+                        Duration::from_millis(75),
+                        Duration::from_secs(2),
+                        Duration::ZERO,
+                    ),
+                    EditableAction::mouse_move(
+                        true,
+                        MousePosition::Fixed { x: 50, y: 60 },
+                        Duration::from_secs(1),
+                    ),
                 ],
             )
             .unwrap();

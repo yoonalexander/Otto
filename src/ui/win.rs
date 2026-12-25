@@ -45,10 +45,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use crate::app::{
-    ActionTrigger, AppController, EditableAction, EditableActionKind, LocalDateTime, MousePosMode,
-    RunMode, STANDALONE_MODIFIER_KEY_LABEL, SystemPowerEvent, WallClock, duration_to_hmsms,
-    parse_action_fields_with_modifiers, parse_execution_options, parse_interval_hmsms,
-    parse_mouse_action_fields_with_mode, parse_scroll_action_fields, parse_trigger_fields,
+    ActionTrigger, AppController, DEFAULT_CLICK_SPACING, EditableAction, EditableActionKind,
+    LocalDateTime, MousePosMode, RunMode, STANDALONE_MODIFIER_KEY_LABEL, SystemPowerEvent,
+    WallClock, duration_to_hmsms, parse_action_fields_with_modifiers, parse_clicks_str,
+    parse_execution_options, parse_interval_hmsms, parse_mouse_action_fields_with_mode,
+    parse_scroll_action_fields, parse_trigger_fields,
 };
 use crate::automation::control::Phase;
 use crate::display::win::WinDisplayProvider;
@@ -128,6 +129,7 @@ const ID_EDIT_MAX_DUR: usize = 1051;
 const ID_CHK_IMMEDIATE_FIRST: usize = 1052;
 const ID_SCROLL_DIR_COMBO: usize = 1053;
 const ID_EDIT_SCROLL_AMOUNT: usize = 1054;
+const ID_EDIT_CLICKS: usize = 1055;
 
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const LBS_NOTIFY: u32 = 0x0001;
@@ -156,6 +158,8 @@ struct AppWindowState {
     btn_capture: HWND,
     mouse_btn_label: HWND,
     mouse_btn_combo: HWND,
+    mouse_clicks_label: HWND,
+    mouse_clicks_edit: HWND,
     mouse_pos_combo: HWND,
     mouse_x_label: HWND,
     mouse_x_edit: HWND,
@@ -297,7 +301,7 @@ fn selected_list_index(hwnd: HWND) -> Option<usize> {
 }
 
 fn sync_editor_visibility(st: &AppWindowState) {
-    // SAFETY: `st.type_combo` is a valid COMBOBOX (`0 = Keyboard`, `1 = Mouse`, `2 = Scroll`).
+    // SAFETY: `st.type_combo` is a valid COMBOBOX (`0 = Keyboard`, `1 = Mouse`, `2 = Scroll`, `3 = Mouse Move`).
     let type_sel = unsafe {
         SendMessageW(
             st.type_combo,
@@ -310,8 +314,11 @@ fn sync_editor_visibility(st: &AppWindowState) {
     let is_kb = type_sel == 0;
     let is_mouse = type_sel == 1;
     let is_scroll = type_sel == 2;
+    let is_move = type_sel == 3;
+    let is_pos_mode = is_mouse || is_move;
     let kb_show = if is_kb { SW_SHOW } else { SW_HIDE };
     let mouse_show = if is_mouse { SW_SHOW } else { SW_HIDE };
+    let pos_show = if is_pos_mode { SW_SHOW } else { SW_HIDE };
     let scroll_show = if is_scroll { SW_SHOW } else { SW_HIDE };
 
     for hwnd in [
@@ -333,12 +340,16 @@ fn sync_editor_visibility(st: &AppWindowState) {
     for hwnd in [
         st.mouse_btn_label,
         st.mouse_btn_combo,
-        st.mouse_pos_combo,
+        st.mouse_clicks_label,
+        st.mouse_clicks_edit,
         st.btn_mouse_capture,
-        st.btn_pick_pos,
     ] {
         // SAFETY: Valid child control handle belonging to the main window.
         let _ = unsafe { ShowWindow(hwnd, mouse_show) };
+    }
+    for hwnd in [st.mouse_pos_combo, st.btn_pick_pos] {
+        // SAFETY: Valid child control handle belonging to the main window.
+        let _ = unsafe { ShowWindow(hwnd, pos_show) };
     }
     for hwnd in [
         st.scroll_dir_label,
@@ -361,12 +372,17 @@ fn sync_editor_visibility(st: &AppWindowState) {
         )
     }
     .0;
-    let fixed_show = if is_mouse && pos_sel == 1 {
+    let fixed_show = if is_pos_mode && pos_sel == 1 {
         SW_SHOW
     } else {
         SW_HIDE
     };
-    let rel_show = if is_mouse && pos_sel == 2 {
+    let rel_show = if is_pos_mode && pos_sel == 2 {
+        SW_SHOW
+    } else {
+        SW_HIDE
+    };
+    let restore_show = if is_mouse && pos_sel == 1 {
         SW_SHOW
     } else {
         SW_HIDE
@@ -377,11 +393,13 @@ fn sync_editor_visibility(st: &AppWindowState) {
         st.mouse_x_edit,
         st.mouse_y_label,
         st.mouse_y_edit,
-        st.chk_restore_cursor,
-        st.btn_restore_help,
     ] {
         // SAFETY: Valid child control handle belonging to the main window.
         let _ = unsafe { ShowWindow(hwnd, fixed_show) };
+    }
+    for hwnd in [st.chk_restore_cursor, st.btn_restore_help] {
+        // SAFETY: Valid child control handle belonging to the main window.
+        let _ = unsafe { ShowWindow(hwnd, restore_show) };
     }
     for hwnd in [
         st.mouse_dx_label,
@@ -541,8 +559,63 @@ fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
             parsed_interval,
             &get_edit_text(st.hold_edit),
         )?;
+        let clicks = parse_clicks_str(&get_edit_text(st.mouse_clicks_edit))?;
+        if let EditableActionKind::Mouse {
+            clicks: ref mut c,
+            click_spacing: ref mut sp,
+            ..
+        } = action.kind
+        {
+            *c = clicks;
+            *sp = DEFAULT_CLICK_SPACING;
+        }
         action.interval = interval;
         return Ok(action.with_trigger(trigger));
+    }
+
+    if type_sel == 3 {
+        // SAFETY: `st.mouse_pos_combo` is a valid COMBOBOX (`0 = Current`, `1 = Fixed`, `2 = Relative`).
+        let pos_sel = unsafe {
+            SendMessageW(
+                st.mouse_pos_combo,
+                CB_GETCURSEL,
+                Some(WPARAM(0)),
+                Some(LPARAM(0)),
+            )
+        }
+        .0;
+        let position = match pos_sel {
+            1 => {
+                let x: i32 = get_edit_text(st.mouse_x_edit)
+                    .trim()
+                    .parse()
+                    .map_err(|_| "Mouse X coordinate must be a valid integer.".to_string())?;
+                let y: i32 = get_edit_text(st.mouse_y_edit)
+                    .trim()
+                    .parse()
+                    .map_err(|_| "Mouse Y coordinate must be a valid integer.".to_string())?;
+                MousePosition::Fixed { x, y }
+            }
+            2 => {
+                let dx: i32 = get_edit_text(st.mouse_dx_edit)
+                    .trim()
+                    .parse()
+                    .map_err(|_| "Mouse dX offset must be a valid integer.".to_string())?;
+                let user_dy: i32 = get_edit_text(st.mouse_dy_edit)
+                    .trim()
+                    .parse()
+                    .map_err(|_| "Mouse dY offset must be a valid integer.".to_string())?;
+                MousePosition::Relative {
+                    dx,
+                    dy: user_dy.saturating_neg(),
+                }
+            }
+            _ => MousePosition::Current,
+        };
+        if matches!(trigger, ActionTrigger::Interval) && interval.is_zero() {
+            return Err("Interval must be greater than 0 ms.".to_string());
+        }
+        return Ok(EditableAction::mouse_move(true, position, interval).with_trigger(trigger));
     }
 
     if type_sel == 2 {
@@ -695,6 +768,8 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
             button,
             position,
             restore_cursor,
+            clicks,
+            ..
         } => {
             // SAFETY: Selects `Mouse` (index 1) in `st.type_combo`.
             let _ = unsafe {
@@ -705,6 +780,9 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
                     Some(LPARAM(0)),
                 )
             };
+            let cs = wide(&clicks.to_string());
+            // SAFETY: `st.mouse_clicks_edit` is a valid EDIT control.
+            let _ = unsafe { SetWindowTextW(st.mouse_clicks_edit, PCWSTR(cs.as_ptr())) };
             if let Some(pos) = MouseButton::ALL.iter().position(|&b| b == button) {
                 // SAFETY: `st.mouse_btn_combo` is a valid COMBOBOX populated from `MouseButton::ALL`.
                 let _ = unsafe {
@@ -765,6 +843,64 @@ fn load_action_into_editor(st: &AppWindowState, index: usize) {
                 }
             }
             set_checked(st.chk_restore_cursor, restore_cursor);
+        }
+        EditableActionKind::MouseMove { position } => {
+            // SAFETY: Selects `Mouse Move` (index 3) in `st.type_combo`.
+            let _ = unsafe {
+                SendMessageW(
+                    st.type_combo,
+                    CB_SETCURSEL,
+                    Some(WPARAM(3)),
+                    Some(LPARAM(0)),
+                )
+            };
+            match position {
+                MousePosition::Current => {
+                    // SAFETY: Selects `Current` (index 0).
+                    let _ = unsafe {
+                        SendMessageW(
+                            st.mouse_pos_combo,
+                            CB_SETCURSEL,
+                            Some(WPARAM(0)),
+                            Some(LPARAM(0)),
+                        )
+                    };
+                }
+                MousePosition::Fixed { x, y } => {
+                    // SAFETY: Selects `Fixed (X, Y)` (index 1).
+                    let _ = unsafe {
+                        SendMessageW(
+                            st.mouse_pos_combo,
+                            CB_SETCURSEL,
+                            Some(WPARAM(1)),
+                            Some(LPARAM(0)),
+                        )
+                    };
+                    let xs = wide(&x.to_string());
+                    let ys = wide(&y.to_string());
+                    // SAFETY: Valid EDIT controls.
+                    let _ = unsafe { SetWindowTextW(st.mouse_x_edit, PCWSTR(xs.as_ptr())) };
+                    // SAFETY: Valid EDIT control.
+                    let _ = unsafe { SetWindowTextW(st.mouse_y_edit, PCWSTR(ys.as_ptr())) };
+                }
+                MousePosition::Relative { dx, dy } => {
+                    // SAFETY: Selects `Relative` (index 2).
+                    let _ = unsafe {
+                        SendMessageW(
+                            st.mouse_pos_combo,
+                            CB_SETCURSEL,
+                            Some(WPARAM(2)),
+                            Some(LPARAM(0)),
+                        )
+                    };
+                    let dxs = wide(&dx.to_string());
+                    let dys = wide(&dy.saturating_neg().to_string());
+                    // SAFETY: Valid EDIT controls.
+                    let _ = unsafe { SetWindowTextW(st.mouse_dx_edit, PCWSTR(dxs.as_ptr())) };
+                    // SAFETY: Valid EDIT control.
+                    let _ = unsafe { SetWindowTextW(st.mouse_dy_edit, PCWSTR(dys.as_ptr())) };
+                }
+            }
         }
         EditableActionKind::Scroll { vertical, delta } => {
             // SAFETY: Selects `Scroll` (index 2) in `st.type_combo`.
@@ -2306,7 +2442,7 @@ pub fn run_app() -> Result<(), String> {
         hinstance,
         font,
     );
-    for label in ["Keyboard", "Mouse", "Scroll"] {
+    for label in ["Keyboard", "Mouse", "Scroll", "Mouse Move"] {
         let s = wide(label);
         // SAFETY: `type_combo` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
         let _ = unsafe {
@@ -2664,12 +2800,12 @@ pub fn run_app() -> Result<(), String> {
     );
     let chk_restore_cursor = create_child(
         "BUTTON",
-        "Restore cursor",
+        "Restore",
         WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        410,
+        406,
         278,
-        100,
+        66,
         22,
         hwnd,
         ID_CHK_RESTORE_CURSOR,
@@ -2681,12 +2817,40 @@ pub fn run_app() -> Result<(), String> {
         "ⓘ",
         WS_TABSTOP,
         WINDOW_EX_STYLE(0),
-        514,
+        474,
         278,
         24,
         22,
         hwnd,
         ID_BTN_RESTORE_HELP,
+        hinstance,
+        font,
+    );
+    let mouse_clicks_label = create_child(
+        "STATIC",
+        "Clicks:",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        506,
+        280,
+        40,
+        22,
+        hwnd,
+        0,
+        hinstance,
+        font,
+    );
+    let mouse_clicks_edit = create_child(
+        "EDIT",
+        "1",
+        WS_BORDER | WS_TABSTOP,
+        WINDOW_EX_STYLE(0),
+        548,
+        276,
+        36,
+        24,
+        hwnd,
+        ID_EDIT_CLICKS,
         hinstance,
         font,
     );
@@ -3436,6 +3600,8 @@ pub fn run_app() -> Result<(), String> {
         btn_capture,
         mouse_btn_label,
         mouse_btn_combo,
+        mouse_clicks_label,
+        mouse_clicks_edit,
         mouse_pos_combo,
         mouse_x_label,
         mouse_x_edit,

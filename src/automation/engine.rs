@@ -27,20 +27,36 @@ use crate::scheduler::sequence::{SequencePlan, SequenceRunner};
 
 use super::control::{Control, ControlError, DispatchRefused, Phase, WaitOutcome};
 
-/// Either a keyboard, mouse click, or mouse scroll action executed by the engine.
+/// Default spacing between consecutive clicks in a multi-click action.
+pub const DEFAULT_CLICK_SPACING: Duration = Duration::from_millis(50);
+/// Maximum allowed click count for a single multi-click action.
+pub const MAX_CLICKS: u32 = 10;
+
+/// Either a keyboard, mouse click, mouse move, or mouse scroll action executed by the engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ActionTarget {
     Keyboard(KeyboardAction),
     Mouse(MouseAction),
-    MouseScroll { vertical: bool, delta: i32 },
+    MouseMulti {
+        action: MouseAction,
+        clicks: u32,
+        click_spacing: Duration,
+    },
+    MouseMove {
+        position: MousePosition,
+    },
+    MouseScroll {
+        vertical: bool,
+        delta: i32,
+    },
 }
 
 impl ActionTarget {
     pub const fn hold(&self) -> Duration {
         match self {
             ActionTarget::Keyboard(a) => a.hold(),
-            ActionTarget::Mouse(a) => a.hold(),
-            ActionTarget::MouseScroll { .. } => Duration::ZERO,
+            ActionTarget::Mouse(a) | ActionTarget::MouseMulti { action: a, .. } => a.hold(),
+            ActionTarget::MouseMove { .. } | ActionTarget::MouseScroll { .. } => Duration::ZERO,
         }
     }
 }
@@ -945,133 +961,21 @@ fn execute_chain(
         }
     }
 
-    // 2. Execute current action (press -> interruptible hold -> release).
+    // 2. Execute current action (shared with Sequence & Scheduled modes).
     let item = &plan.actions[action_index];
-    let press_res = control.try_dispatch_with_gate(run_gen, || match item.target {
-        ActionTarget::Keyboard(kb) => res
-            .held_kb
-            .press_chord(res.kb_sink, kb.chord())
-            .map_err(|e| e.to_string()),
-        ActionTarget::Mouse(mouse) => {
-            let button = mouse.button();
-            let events: Vec<MouseEvent> = match mouse.position() {
-                MousePosition::Current => vec![MouseEvent::ButtonDown(button)],
-                MousePosition::Fixed { x, y } => {
-                    vec![MouseEvent::MoveTo { x, y }, MouseEvent::ButtonDown(button)]
-                }
-                MousePosition::Relative { dx, dy } => {
-                    vec![
-                        MouseEvent::MoveRelative { dx, dy },
-                        MouseEvent::ButtonDown(button),
-                    ]
-                }
-            };
-            res.held_mouse
-                .dispatch(res.mouse_sink, &events)
-                .map_err(|e| e.to_string())
-        }
-        ActionTarget::MouseScroll { vertical, delta } => {
-            let ev = if vertical {
-                MouseEvent::ScrollVertical { delta }
-            } else {
-                MouseEvent::ScrollHorizontal { delta }
-            };
-            res.held_mouse
-                .dispatch(res.mouse_sink, &[ev])
-                .map_err(|e| e.to_string())
-        }
-    });
-
-    match press_res {
-        Ok(Ok(())) => {
-            let _ = event_tx.send(EngineEvent::ActionDispatched {
-                run_gen,
-                action_index,
-            });
-        }
-        Ok(Err(detail)) => {
-            let _ = event_tx.send(EngineEvent::DispatchFailed {
-                run_gen,
-                action_index,
-                detail,
-            });
-            if let Err(cleanup_err) = res.release_all() {
-                transition_phase(control, Phase::Faulted);
-                let _ = event_tx.send(EngineEvent::Faulted {
-                    detail: format!(
-                        "Held-input cleanup failed after dispatch error: {cleanup_err}"
-                    ),
-                });
-                return ChainOutcome::Ended;
-            }
-            return ChainOutcome::Continue;
-        }
-        Err(DispatchRefused::Shutdown) => {
-            return ChainOutcome::Shutdown(finish_shutdown(control, res, event_tx));
-        }
-        Err(DispatchRefused::Cancelled | DispatchRefused::Superseded) => {
-            let _ = handle_cancel(control, res, event_tx, run_gen);
-            return ChainOutcome::Ended;
-        }
-        Err(DispatchRefused::Paused) => {
-            return match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
-                PauseOutcome::Shutdown(exit) => ChainOutcome::Shutdown(exit),
-                PauseOutcome::Ended => ChainOutcome::Ended,
-                PauseOutcome::Resumed => ChainOutcome::BreakBatch,
-            };
-        }
-        Err(DispatchRefused::NotRunning { .. }) => {
-            let _ = handle_cancel(control, res, event_tx, run_gen);
-            return ChainOutcome::Ended;
-        }
-    }
-
-    let hold = item.target.hold();
-    if !hold.is_zero() {
-        let hold_deadline = clock.now() + hold;
-        match control.wait_until(clock, hold_deadline, run_gen) {
-            WaitOutcome::Shutdown => {
-                return ChainOutcome::Shutdown(finish_shutdown(control, res, event_tx));
-            }
-            WaitOutcome::Cancelled | WaitOutcome::Superseded => {
-                let _ = handle_cancel(control, res, event_tx, run_gen);
-                return ChainOutcome::Ended;
-            }
-            WaitOutcome::Paused => {
-                return match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
-                    PauseOutcome::Shutdown(exit) => ChainOutcome::Shutdown(exit),
-                    PauseOutcome::Ended => ChainOutcome::Ended,
-                    PauseOutcome::Resumed => ChainOutcome::BreakBatch,
-                };
-            }
-            WaitOutcome::Deadline => {}
-        }
-    }
-
-    let release_res = match item.target {
-        ActionTarget::Keyboard(kb) => res
-            .held_kb
-            .release_chord(res.kb_sink, kb.chord())
-            .map_err(|e| e.to_string()),
-        ActionTarget::Mouse(mouse) => res
-            .held_mouse
-            .dispatch(res.mouse_sink, &[MouseEvent::ButtonUp(mouse.button())])
-            .map_err(|e| e.to_string()),
-        ActionTarget::MouseScroll { .. } => Ok(()),
-    };
-    if let Err(detail) = release_res {
-        let _ = event_tx.send(EngineEvent::DispatchFailed {
-            run_gen,
-            action_index,
-            detail,
-        });
-        if let Err(cleanup_err) = res.release_all() {
-            transition_phase(control, Phase::Faulted);
-            let _ = event_tx.send(EngineEvent::Faulted {
-                detail: format!("Held-input cleanup failed during release: {cleanup_err}"),
-            });
-            return ChainOutcome::Ended;
-        }
+    match dispatch_single_target(
+        control,
+        res,
+        clock,
+        cmd_rx,
+        event_tx,
+        run_gen,
+        action_index,
+        item.target,
+        item.target.hold(),
+    ) {
+        ChainOutcome::Continue => {}
+        other => return other,
     }
 
     // 3. Execute After children in list order.
@@ -1133,6 +1037,137 @@ fn dispatch_single_target(
     target: ActionTarget,
     hold: Duration,
 ) -> ChainOutcome {
+    // Handle multi-click by moving once, then repeating down -> hold -> up -> spacing.
+    if let ActionTarget::MouseMulti {
+        action,
+        clicks,
+        click_spacing,
+    } = target
+    {
+        let total_clicks = clicks.clamp(1, MAX_CLICKS);
+        let button = action.button();
+        for c in 0..total_clicks {
+            let press_res = control.try_dispatch_with_gate(run_gen, || {
+                let mut events = Vec::with_capacity(2);
+                if c == 0 {
+                    match action.position() {
+                        MousePosition::Current => {}
+                        MousePosition::Fixed { x, y } => events.push(MouseEvent::MoveTo { x, y }),
+                        MousePosition::Relative { dx, dy } => {
+                            events.push(MouseEvent::MoveRelative { dx, dy });
+                        }
+                    }
+                }
+                events.push(MouseEvent::ButtonDown(button));
+                res.held_mouse
+                    .dispatch(res.mouse_sink, &events)
+                    .map_err(|e| e.to_string())
+            });
+            match press_res {
+                Ok(Ok(())) => {
+                    if c == 0 {
+                        let _ = event_tx.send(EngineEvent::ActionDispatched {
+                            run_gen,
+                            action_index,
+                        });
+                    }
+                }
+                Ok(Err(detail)) => {
+                    let _ = event_tx.send(EngineEvent::DispatchFailed {
+                        run_gen,
+                        action_index,
+                        detail,
+                    });
+                    if let Err(cleanup_err) = res.release_all() {
+                        transition_phase(control, Phase::Faulted);
+                        let _ = event_tx.send(EngineEvent::Faulted {
+                            detail: format!(
+                                "Held-input cleanup failed after dispatch error: {cleanup_err}"
+                            ),
+                        });
+                        return ChainOutcome::Ended;
+                    }
+                    return ChainOutcome::Continue;
+                }
+                Err(DispatchRefused::Shutdown) => {
+                    return ChainOutcome::Shutdown(finish_shutdown(control, res, event_tx));
+                }
+                Err(DispatchRefused::Cancelled | DispatchRefused::Superseded) => {
+                    let _ = handle_cancel(control, res, event_tx, run_gen);
+                    return ChainOutcome::Ended;
+                }
+                Err(DispatchRefused::Paused) => {
+                    return match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
+                        PauseOutcome::Shutdown(exit) => ChainOutcome::Shutdown(exit),
+                        PauseOutcome::Ended => ChainOutcome::Ended,
+                        PauseOutcome::Resumed => ChainOutcome::BreakBatch,
+                    };
+                }
+                Err(DispatchRefused::NotRunning { .. }) => {
+                    let _ = handle_cancel(control, res, event_tx, run_gen);
+                    return ChainOutcome::Ended;
+                }
+            }
+            if !hold.is_zero() {
+                match control.wait_until(clock, clock.now() + hold, run_gen) {
+                    WaitOutcome::Shutdown => {
+                        return ChainOutcome::Shutdown(finish_shutdown(control, res, event_tx));
+                    }
+                    WaitOutcome::Cancelled | WaitOutcome::Superseded => {
+                        let _ = handle_cancel(control, res, event_tx, run_gen);
+                        return ChainOutcome::Ended;
+                    }
+                    WaitOutcome::Paused => {
+                        return match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
+                            PauseOutcome::Shutdown(exit) => ChainOutcome::Shutdown(exit),
+                            PauseOutcome::Ended => ChainOutcome::Ended,
+                            PauseOutcome::Resumed => ChainOutcome::BreakBatch,
+                        };
+                    }
+                    WaitOutcome::Deadline => {}
+                }
+            }
+            if let Err(err) = res
+                .held_mouse
+                .dispatch(res.mouse_sink, &[MouseEvent::ButtonUp(button)])
+            {
+                let _ = event_tx.send(EngineEvent::DispatchFailed {
+                    run_gen,
+                    action_index,
+                    detail: err.to_string(),
+                });
+                if let Err(cleanup_err) = res.release_all() {
+                    transition_phase(control, Phase::Faulted);
+                    let _ = event_tx.send(EngineEvent::Faulted {
+                        detail: format!("Held-input cleanup failed during release: {cleanup_err}"),
+                    });
+                    return ChainOutcome::Ended;
+                }
+                return ChainOutcome::Continue;
+            }
+            if c + 1 < total_clicks && !click_spacing.is_zero() {
+                match control.wait_until(clock, clock.now() + click_spacing, run_gen) {
+                    WaitOutcome::Shutdown => {
+                        return ChainOutcome::Shutdown(finish_shutdown(control, res, event_tx));
+                    }
+                    WaitOutcome::Cancelled | WaitOutcome::Superseded => {
+                        let _ = handle_cancel(control, res, event_tx, run_gen);
+                        return ChainOutcome::Ended;
+                    }
+                    WaitOutcome::Paused => {
+                        return match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
+                            PauseOutcome::Shutdown(exit) => ChainOutcome::Shutdown(exit),
+                            PauseOutcome::Ended => ChainOutcome::Ended,
+                            PauseOutcome::Resumed => ChainOutcome::BreakBatch,
+                        };
+                    }
+                    WaitOutcome::Deadline => {}
+                }
+            }
+        }
+        return ChainOutcome::Continue;
+    }
+
     let press_res = control.try_dispatch_with_gate(run_gen, || match target {
         ActionTarget::Keyboard(kb) => res
             .held_kb
@@ -1156,6 +1191,16 @@ fn dispatch_single_target(
                 .dispatch(res.mouse_sink, &events)
                 .map_err(|e| e.to_string())
         }
+        ActionTarget::MouseMove { position } => {
+            let events = match position {
+                MousePosition::Current => return Ok(()),
+                MousePosition::Fixed { x, y } => [MouseEvent::MoveTo { x, y }],
+                MousePosition::Relative { dx, dy } => [MouseEvent::MoveRelative { dx, dy }],
+            };
+            res.held_mouse
+                .dispatch(res.mouse_sink, &events)
+                .map_err(|e| e.to_string())
+        }
         ActionTarget::MouseScroll { vertical, delta } => {
             let ev = if vertical {
                 MouseEvent::ScrollVertical { delta }
@@ -1166,6 +1211,7 @@ fn dispatch_single_target(
                 .dispatch(res.mouse_sink, &[ev])
                 .map_err(|e| e.to_string())
         }
+        ActionTarget::MouseMulti { .. } => unreachable!("handled above"),
     });
 
     match press_res {
@@ -1242,7 +1288,9 @@ fn dispatch_single_target(
             .held_mouse
             .dispatch(res.mouse_sink, &[MouseEvent::ButtonUp(mouse.button())])
             .map_err(|e| e.to_string()),
-        ActionTarget::MouseScroll { .. } => Ok(()),
+        ActionTarget::MouseScroll { .. }
+        | ActionTarget::MouseMove { .. }
+        | ActionTarget::MouseMulti { .. } => Ok(()),
     };
     if let Err(detail) = release_res {
         let _ = event_tx.send(EngineEvent::DispatchFailed {
@@ -2414,6 +2462,75 @@ mod tests {
             vec![
                 MouseEvent::ScrollVertical { delta: -120 },
                 MouseEvent::ScrollHorizontal { delta: 240 },
+            ]
+        );
+        assert_eq!(
+            engine.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+    }
+
+    #[test]
+    fn mouse_multi_click_and_mouse_move_dispatch_correctly() {
+        let log: Arc<Mutex<Vec<MouseEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        struct LogMouseSink(Arc<Mutex<Vec<MouseEvent>>>);
+        impl MouseSink for LogMouseSink {
+            fn dispatch(&mut self, events: &[MouseEvent]) -> Result<(), DispatchError> {
+                self.0.lock().unwrap().extend_from_slice(events);
+                Ok(())
+            }
+        }
+
+        let engine = EngineHandle::spawn_with_mouse(
+            Box::new(MockInput::new()),
+            Box::new(LogMouseSink(Arc::clone(&log))),
+            Box::new(MonotonicClock::new()),
+        );
+        let actions = vec![
+            ActionTarget::MouseMulti {
+                action: MouseAction::click(
+                    crate::input::mouse::MouseButton::Left,
+                    MousePosition::Fixed { x: 100, y: 200 },
+                    false,
+                ),
+                clicks: 2,
+                click_spacing: Duration::from_millis(5),
+            },
+            ActionTarget::MouseMove {
+                position: MousePosition::Fixed { x: 300, y: 400 },
+            },
+        ];
+        let plan = SequencePlan::new(
+            vec![
+                crate::scheduler::sequence::SequenceStep {
+                    action_index: 0,
+                    delay_before: Duration::ZERO,
+                    hold: Duration::ZERO,
+                },
+                crate::scheduler::sequence::SequenceStep {
+                    action_index: 1,
+                    delay_before: Duration::ZERO,
+                    hold: Duration::ZERO,
+                },
+            ],
+            crate::scheduler::sequence::SequenceRepeat::Once,
+        )
+        .unwrap();
+        let _ = engine
+            .start_run(RunPlan::Sequence { actions, plan })
+            .unwrap();
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+
+        let events = log.lock().unwrap().clone();
+        assert_eq!(
+            events,
+            vec![
+                MouseEvent::MoveTo { x: 100, y: 200 },
+                MouseEvent::ButtonDown(crate::input::mouse::MouseButton::Left),
+                MouseEvent::ButtonUp(crate::input::mouse::MouseButton::Left),
+                MouseEvent::ButtonDown(crate::input::mouse::MouseButton::Left),
+                MouseEvent::ButtonUp(crate::input::mouse::MouseButton::Left),
+                MouseEvent::MoveTo { x: 300, y: 400 },
             ]
         );
         assert_eq!(

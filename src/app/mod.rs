@@ -13,7 +13,9 @@ use crate::automation::engine::{
     ActionTarget, EngineEvent, EngineHandle, IntervalAction, IntervalPlan, RunPlan, ShutdownResult,
     validate_triggers,
 };
-pub use crate::automation::engine::{ActionTrigger, ExecutionOptions, WallClock};
+pub use crate::automation::engine::{
+    ActionTrigger, DEFAULT_CLICK_SPACING, ExecutionOptions, MAX_CLICKS, WallClock,
+};
 use crate::display::{DisplayProvider, MonitorTarget, TopologyGuard, TopologyStatus};
 use crate::hotkeys::conflict::{
     ControlHotkeyRole, HotkeyBinding, HotkeyConflict, validate_actions_against_hotkeys,
@@ -92,6 +94,11 @@ pub enum EditableActionKind {
         button: MouseButton,
         position: MousePosition,
         restore_cursor: bool,
+        clicks: u32,
+        click_spacing: Duration,
+    },
+    MouseMove {
+        position: MousePosition,
     },
     Scroll {
         vertical: bool,
@@ -105,8 +112,18 @@ impl EditableActionKind {
         match self {
             EditableActionKind::Keyboard { chord } => chord.to_string(),
             EditableActionKind::Mouse {
-                button, position, ..
-            } => format!("{button} click at {position}"),
+                button,
+                position,
+                clicks,
+                ..
+            } => {
+                if *clicks <= 1 {
+                    format!("{button} click at {position}")
+                } else {
+                    format!("{button} click x{clicks} at {position}")
+                }
+            }
+            EditableActionKind::MouseMove { position } => format!("Move mouse to {position}"),
             EditableActionKind::Scroll { vertical, delta } => {
                 let dir = match (*vertical, *delta >= 0) {
                     (true, true) => "Up",
@@ -147,12 +164,36 @@ impl EditableAction {
         }
     }
 
-    /// Convenience constructor for a mouse click action entry.
+    /// Convenience constructor for a single mouse click action entry.
     pub const fn mouse(
         enabled: bool,
         button: MouseButton,
         position: MousePosition,
         restore_cursor: bool,
+        interval: Duration,
+        hold: Duration,
+    ) -> Self {
+        Self::mouse_multi(
+            enabled,
+            button,
+            position,
+            restore_cursor,
+            1,
+            DEFAULT_CLICK_SPACING,
+            interval,
+            hold,
+        )
+    }
+
+    /// Convenience constructor for a multi-click mouse action entry.
+    #[allow(clippy::too_many_arguments)]
+    pub const fn mouse_multi(
+        enabled: bool,
+        button: MouseButton,
+        position: MousePosition,
+        restore_cursor: bool,
+        clicks: u32,
+        click_spacing: Duration,
         interval: Duration,
         hold: Duration,
     ) -> Self {
@@ -162,9 +203,22 @@ impl EditableAction {
                 button,
                 position,
                 restore_cursor,
+                clicks,
+                click_spacing,
             },
             interval,
             hold,
+            trigger: ActionTrigger::Interval,
+        }
+    }
+
+    /// Convenience constructor for a move-without-click mouse action entry.
+    pub const fn mouse_move(enabled: bool, position: MousePosition, interval: Duration) -> Self {
+        Self {
+            enabled,
+            kind: EditableActionKind::MouseMove { position },
+            interval,
+            hold: Duration::ZERO,
             trigger: ActionTrigger::Interval,
         }
     }
@@ -205,11 +259,25 @@ impl EditableAction {
                 button,
                 position,
                 restore_cursor,
+                clicks,
+                click_spacing,
             } => {
+                if !(1..=MAX_CLICKS).contains(&clicks) {
+                    return Err(format!("Clicks must be between 1 and {MAX_CLICKS}."));
+                }
                 let m = MouseAction::with_hold(button, position, self.hold, restore_cursor)
                     .map_err(|e| e.to_string())?;
-                ActionTarget::Mouse(m)
+                if clicks <= 1 {
+                    ActionTarget::Mouse(m)
+                } else {
+                    ActionTarget::MouseMulti {
+                        action: m,
+                        clicks,
+                        click_spacing,
+                    }
+                }
             }
+            EditableActionKind::MouseMove { position } => ActionTarget::MouseMove { position },
             EditableActionKind::Scroll { vertical, delta } => {
                 if delta == 0 {
                     return Err("Scroll amount must be greater than 0.".to_string());
@@ -372,6 +440,21 @@ pub fn parse_execution_options(
         max_duration,
         immediate_first,
     })
+}
+
+/// Parses a multi-click count (`1..=10`; empty = `1`).
+pub fn parse_clicks_str(raw: &str) -> Result<u32, String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return Ok(1);
+    }
+    let count: u32 = t
+        .parse()
+        .map_err(|_| format!("Clicks must be a whole number (1–{MAX_CLICKS})."))?;
+    if !(1..=MAX_CLICKS).contains(&count) {
+        return Err(format!("Clicks must be between 1 and {MAX_CLICKS}."));
+    }
+    Ok(count)
 }
 
 /// Parses a scroll action from UI fields (`direction_idx`: `0`=Up, `1`=Down, `2`=Right,
@@ -1113,6 +1196,25 @@ impl AppController {
                     m.hold(),
                 )
                 .with_trigger(item.trigger),
+                ActionTarget::MouseMulti {
+                    action: m,
+                    clicks,
+                    click_spacing,
+                } => EditableAction::mouse_multi(
+                    true,
+                    m.button(),
+                    m.position(),
+                    m.restore_cursor(),
+                    clicks,
+                    click_spacing,
+                    item.interval,
+                    m.hold(),
+                )
+                .with_trigger(item.trigger),
+                ActionTarget::MouseMove { position } => {
+                    EditableAction::mouse_move(true, position, item.interval)
+                        .with_trigger(item.trigger)
+                }
                 ActionTarget::MouseScroll { vertical, delta } => {
                     EditableAction::scroll(true, vertical, delta, item.interval)
                         .with_trigger(item.trigger)
@@ -1428,7 +1530,10 @@ impl AppController {
                     .iter()
                     .filter_map(|a| match a.target {
                         ActionTarget::Keyboard(kb) => Some(kb),
-                        ActionTarget::Mouse(_) | ActionTarget::MouseScroll { .. } => None,
+                        ActionTarget::Mouse(_)
+                        | ActionTarget::MouseMulti { .. }
+                        | ActionTarget::MouseMove { .. }
+                        | ActionTarget::MouseScroll { .. } => None,
                     })
                     .collect();
                 (RunPlan::Interval(plan), kbs)
@@ -1980,14 +2085,15 @@ mod tests {
     #[test]
     fn parse_mouse_action_fields_validates_button_coords_and_bounds() {
         let current = parse_mouse_action_fields("right", false, "", "", true, "5", "0.2").unwrap();
-        assert_eq!(
+        assert!(matches!(
             current.kind,
             EditableActionKind::Mouse {
                 button: MouseButton::Right,
                 position: MousePosition::Current,
                 restore_cursor: false,
+                ..
             }
-        );
+        ));
         assert_eq!(current.interval, Duration::from_secs(5));
         assert_eq!(current.hold, Duration::from_millis(200));
         assert_eq!(
@@ -1997,14 +2103,15 @@ mod tests {
 
         let fixed =
             parse_mouse_action_fields("Left", true, "-500", "300", false, "10", "0").unwrap();
-        assert_eq!(
+        assert!(matches!(
             fixed.kind,
             EditableActionKind::Mouse {
                 button: MouseButton::Left,
                 position: MousePosition::Fixed { x: -500, y: 300 },
                 restore_cursor: false,
+                ..
             }
-        );
+        ));
         assert_eq!(
             fixed.format_row(0),
             "[ON] 1. Left click at (-500, 300) (every 10s)"
@@ -2066,14 +2173,15 @@ mod tests {
             "0",
         )
         .unwrap();
-        assert_eq!(
+        assert!(matches!(
             rel.kind,
             EditableActionKind::Mouse {
                 button: MouseButton::Left,
                 position: MousePosition::Relative { dx: -12, dy: 40 },
                 restore_cursor: false,
+                ..
             }
-        );
+        ));
         assert!(rel.format_row(0).contains("relative (-12, +40) px"));
     }
 
