@@ -83,12 +83,13 @@ use crate::tray::{
 
 use super::capture::{CaptureResult, evaluate_capture_key};
 use super::draw::{
-    ACTIVITY_HDR_H, ButtonVariant, CAPTION_BTN_GAP, CAPTION_BTN_H, CAPTION_BTN_W, DrawItemStruct,
-    GdiPlusGuard, ODT_BUTTON, ODT_STATIC, PANE_HDR_H, SIDEBAR_W, SS_OWNERDRAW, TITLEBAR_H,
-    TITLEBAR_RIGHT_CLUSTER_W, ThemeFadeOverlay, TooltipPopup, WM_TOOLTIP_HOVER, WM_TOOLTIP_LEAVE,
-    WorkspaceMetrics, apply_dwm_dark_mode, draw_dropdown_field, draw_owner_button,
-    draw_status_indicator, draw_theme_icon_button, draw_toggle_switch, install_button_hover,
-    install_no_erase, is_button_hovered, paint_workspace_chrome,
+    ACTIVITY_HDR_H, ButtonVariant, CAPTION_BTN_GAP, CAPTION_BTN_H, CAPTION_BTN_W, CaptionIcon,
+    DrawItemStruct, GdiPlusGuard, ODT_BUTTON, ODT_STATIC, PANE_HDR_H, SIDEBAR_W, SS_OWNERDRAW,
+    TITLEBAR_H, TITLEBAR_RIGHT_CLUSTER_W, ThemeFadeOverlay, TooltipPopup, WM_TOOLTIP_HOVER,
+    WM_TOOLTIP_LEAVE, WorkspaceMetrics, apply_dwm_dark_mode, draw_caption_icon_button,
+    draw_dropdown_field, draw_owner_button, draw_status_indicator, draw_theme_icon_button,
+    draw_toggle_switch, install_button_hover, install_no_erase, is_button_hovered,
+    paint_workspace_chrome,
 };
 use super::dropdown::{DropdownRegistry, WM_DROPDOWN_CLOSED, WM_DROPDOWN_PICK};
 use super::instance::{InstanceError, SingleInstanceGuard};
@@ -4225,13 +4226,6 @@ unsafe extern "system" fn wnd_proc(
                 // SAFETY: Minimizing hides the window to the system tray.
                 let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
             } else if let Some(st) = window_state_mut(hwnd) {
-                let max_lbl = wide(if unsafe { IsZoomed(hwnd) }.as_bool() {
-                    "\u{2750}"
-                } else {
-                    "\u{25A1}"
-                });
-                // SAFETY: Updates maximize/restore glyph in integrated title bar.
-                let _ = unsafe { SetWindowTextW(st.btn_cap_max, PCWSTR(max_lbl.as_ptr())) };
                 layout_workspace(hwnd, st);
             }
             LRESULT(0)
@@ -4279,6 +4273,33 @@ unsafe extern "system" fn wnd_proc(
                                 dis,
                                 &pal,
                                 st.theme == ThemeMode::Dark,
+                                is_button_hovered(dis.hwnd_item),
+                            );
+                        } else if id == ID_BTN_CAPTION_MIN {
+                            draw_caption_icon_button(
+                                dis,
+                                &pal,
+                                CaptionIcon::Minimize,
+                                is_button_hovered(dis.hwnd_item),
+                            );
+                        } else if id == ID_BTN_CAPTION_MAX {
+                            // SAFETY: Queries maximized state of `hwnd` to select Restore vs Maximize vector icon.
+                            let icon = if unsafe { IsZoomed(hwnd) }.as_bool() {
+                                CaptionIcon::Restore
+                            } else {
+                                CaptionIcon::Maximize
+                            };
+                            draw_caption_icon_button(
+                                dis,
+                                &pal,
+                                icon,
+                                is_button_hovered(dis.hwnd_item),
+                            );
+                        } else if id == ID_BTN_CAPTION_CLOSE {
+                            draw_caption_icon_button(
+                                dis,
+                                &pal,
+                                CaptionIcon::Close,
                                 is_button_hovered(dis.hwnd_item),
                             );
                         } else if st.dropdowns.contains(id) {
@@ -4719,9 +4740,9 @@ pub fn run_app() -> Result<(), String> {
     .map(|h| HICON(h.0))
     .unwrap_or_default();
 
-    let btn_cap_min = make_owner_btn("\u{2014}", ID_BTN_CAPTION_MIN);
-    let btn_cap_max = make_owner_btn("\u{25A1}", ID_BTN_CAPTION_MAX);
-    let btn_cap_close = make_owner_btn("\u{00D7}", ID_BTN_CAPTION_CLOSE);
+    let btn_cap_min = make_owner_btn("", ID_BTN_CAPTION_MIN);
+    let btn_cap_max = make_owner_btn("", ID_BTN_CAPTION_MAX);
+    let btn_cap_close = make_owner_btn("", ID_BTN_CAPTION_CLOSE);
 
     // 2. Collapsible Left Sidebar Controls
     let btn_new_prof = make_owner_btn("+ New profile", ID_BTN_NEW_PROF);

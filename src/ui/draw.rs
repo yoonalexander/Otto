@@ -192,6 +192,116 @@ pub struct DrawItemStruct {
     pub item_data: usize,
 }
 
+/// Geometric vector icon for integrated title-bar caption buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptionIcon {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+/// Renders a crisp anti-aliased GDI+ vector caption button (Minimize, Maximize, Restore, Close)
+/// with rounded hover pills, double-buffered for zero flicker.
+pub fn draw_caption_icon_button(
+    dis: &DrawItemStruct,
+    pal: &ThemePalette,
+    icon: CaptionIcon,
+    hovered: bool,
+) {
+    let pressed = (dis.item_state & ODS_SELECTED) != 0;
+    let is_close = matches!(icon, CaptionIcon::Close);
+    let fill = if is_close && (hovered || pressed) {
+        if pressed {
+            rgb(0xA6, 0x24, 0x17)
+        } else {
+            rgb(0xC4, 0x2B, 0x1C)
+        }
+    } else if pressed {
+        pal.control_pressed_rgb
+    } else if hovered {
+        pal.control_hover_rgb
+    } else {
+        pal.sidebar_bg_rgb
+    };
+    let fg = if is_close && (hovered || pressed) {
+        rgb(0xFF, 0xFF, 0xFF)
+    } else if hovered || pressed {
+        pal.fg_rgb
+    } else {
+        pal.muted_fg_rgb
+    };
+
+    with_double_buffer(dis.hdc, dis.rc_item, |hdc, rc| {
+        fill_solid_rect(hdc, rc, pal.sidebar_bg_rgb);
+        if fill != pal.sidebar_bg_rgb {
+            draw_rounded_box(hdc, rc, 6.0, fill, None);
+        }
+
+        let cx = (rc.left + rc.right) as f32 * 0.5;
+        let cy = (rc.top + rc.bottom) as f32 * 0.5;
+
+        let mut g: *mut GpGraphics = std::ptr::null_mut();
+        // SAFETY: Creates GDI+ graphics + rounded pen over offscreen `hdc`, draws vector icon,
+        // and deletes every allocated GDI+ path/brush/pen/graphics before returning.
+        unsafe {
+            if GdipCreateFromHDC(hdc, &mut g) != Status(0) || g.is_null() {
+                return;
+            }
+            let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+            let mut pen: *mut GpPen = std::ptr::null_mut();
+            if GdipCreatePen1(colorref_to_argb(fg, 0xFF), 1.3, UnitPixel, &mut pen) == Status(0)
+                && !pen.is_null()
+            {
+                let _ = GdipSetPenLineCap197819(pen, LineCapRound, LineCapRound, DashCapFlat);
+                let _ = GdipSetPenLineJoin(pen, LineJoinRound);
+                match icon {
+                    CaptionIcon::Minimize => {
+                        let _ = GdipDrawLine(g, pen, cx - 5.0, cy, cx + 5.0, cy);
+                    }
+                    CaptionIcon::Maximize => {
+                        let path = create_rounded_path(cx - 4.75, cy - 4.75, 9.5, 9.5, 1.6);
+                        if !path.is_null() {
+                            let _ = GdipDrawPath(g, pen, path);
+                            let _ = GdipDeletePath(path);
+                        }
+                    }
+                    CaptionIcon::Restore => {
+                        // Back rounded square offset (+2px, -2px) behind front square.
+                        let fx = cx - 5.0;
+                        let fy = cy - 3.0;
+                        let back = create_rounded_path(fx + 2.0, fy - 2.0, 8.0, 8.0, 1.5);
+                        if !back.is_null() {
+                            let _ = GdipDrawPath(g, pen, back);
+                            let _ = GdipDeletePath(back);
+                        }
+                        // Front rounded square filled with button background to occlude back lines cleanly.
+                        let front = create_rounded_path(fx, fy, 8.0, 8.0, 1.5);
+                        if !front.is_null() {
+                            let mut bg_brush: *mut GpSolidFill = std::ptr::null_mut();
+                            if GdipCreateSolidFill(colorref_to_argb(fill, 0xFF), &mut bg_brush)
+                                == Status(0)
+                                && !bg_brush.is_null()
+                            {
+                                let _ = GdipFillPath(g, bg_brush.cast::<GpBrush>(), front);
+                                let _ = GdipDeleteBrush(bg_brush.cast::<GpBrush>());
+                            }
+                            let _ = GdipDrawPath(g, pen, front);
+                            let _ = GdipDeletePath(front);
+                        }
+                    }
+                    CaptionIcon::Close => {
+                        let _ = GdipDrawLine(g, pen, cx - 4.5, cy - 4.5, cx + 4.5, cy + 4.5);
+                        let _ = GdipDrawLine(g, pen, cx + 4.5, cy - 4.5, cx - 4.5, cy + 4.5);
+                    }
+                }
+                let _ = GdipDeletePen(pen);
+            }
+            let _ = GdipDeleteGraphics(g);
+        }
+    });
+}
+
 /// Visual hierarchy variant for owner-drawn flat buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonVariant {
