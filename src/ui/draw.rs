@@ -30,16 +30,18 @@ use windows::Win32::Graphics::GdiPlus::{
     SmoothingModeAntiAlias, Status, UnitPixel,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_RETURN,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, CallWindowProcW, CreateWindowExW, DefWindowProcW,
     DestroyWindow, GWLP_USERDATA, GWLP_WNDPROC, GetClientRect, GetParent, GetPropW,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsIconic, IsWindowVisible, LWA_ALPHA,
     PostMessageW, RegisterClassExW, RemovePropW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
     SWP_NOZORDER, SetLayeredWindowAttributes, SetPropW, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, WM_APP, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT,
-    WNDCLASSEXW, WNDPROC, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    ShowWindow, WM_APP, WM_CHAR, WM_COMMAND, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WNDPROC, WS_DISABLED, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -480,6 +482,198 @@ unsafe extern "system" fn hover_button_proc(
 
     // SAFETY: Forwards message to the original control WNDPROC.
     unsafe { CallWindowProcW(orig, hwnd, msg, wparam, lparam) }
+}
+
+const PROP_DLG_CONFIRM: [u16; 14] = [
+    b'O' as u16,
+    b't' as u16,
+    b't' as u16,
+    b'o' as u16,
+    b'D' as u16,
+    b'l' as u16,
+    b'g' as u16,
+    b'C' as u16,
+    b'o' as u16,
+    b'n' as u16,
+    b'f' as u16,
+    b'r' as u16,
+    b'm' as u16,
+    0,
+];
+const PROP_DLG_CANCEL: [u16; 13] = [
+    b'O' as u16,
+    b't' as u16,
+    b't' as u16,
+    b'o' as u16,
+    b'D' as u16,
+    b'l' as u16,
+    b'g' as u16,
+    b'C' as u16,
+    b'a' as u16,
+    b'n' as u16,
+    b'c' as u16,
+    b'l' as u16,
+    0,
+];
+
+/// Subclasses a single-line dialog `EDIT` control so pressing `Enter` posts `confirm_id`
+/// and pressing `Esc` posts `cancel_id` to its parent dialog without Windows' ding beep.
+pub fn install_dialog_edit_keys(edit: HWND, confirm_id: usize, cancel_id: usize) {
+    if edit.0.is_null() {
+        return;
+    }
+    // SAFETY: Subclasses child EDIT on the UI thread; original proc and props cleaned on `WM_NCDESTROY`.
+    unsafe {
+        let prev = SetWindowLongPtrW(
+            edit,
+            GWLP_WNDPROC,
+            dialog_edit_keys_proc as *const () as isize,
+        );
+        if prev != 0 {
+            let _ = SetPropW(
+                edit,
+                PCWSTR(PROP_ORIG_PROC.as_ptr()),
+                Some(HANDLE(prev as *mut _)),
+            );
+            let _ = SetPropW(
+                edit,
+                PCWSTR(PROP_DLG_CONFIRM.as_ptr()),
+                Some(HANDLE(std::ptr::without_provenance_mut(confirm_id))),
+            );
+            let _ = SetPropW(
+                edit,
+                PCWSTR(PROP_DLG_CANCEL.as_ptr()),
+                Some(HANDLE(std::ptr::without_provenance_mut(cancel_id))),
+            );
+        }
+    }
+}
+
+unsafe extern "system" fn dialog_edit_keys_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: Reads original WNDPROC stored by `install_dialog_edit_keys`.
+    let orig_raw = unsafe { GetPropW(hwnd, PCWSTR(PROP_ORIG_PROC.as_ptr())) }.0 as usize;
+    let orig: WNDPROC = if orig_raw != 0 {
+        // SAFETY: `orig_raw` was returned by `SetWindowLongPtrW(GWLP_WNDPROC)` for this EDIT.
+        Some(unsafe {
+            std::mem::transmute::<
+                usize,
+                unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+            >(orig_raw)
+        })
+    } else {
+        None
+    };
+
+    match msg {
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u16;
+            if vk == VK_RETURN.0 || vk == VK_ESCAPE.0 {
+                let prop = if vk == VK_RETURN.0 {
+                    PROP_DLG_CONFIRM.as_ptr()
+                } else {
+                    PROP_DLG_CANCEL.as_ptr()
+                };
+                // SAFETY: Reads command ID property and posts WM_COMMAND to parent dialog.
+                let cmd_id = unsafe { GetPropW(hwnd, PCWSTR(prop)) }.0 as usize;
+                if cmd_id != 0
+                    && let Ok(parent) = unsafe { GetParent(hwnd) }
+                {
+                    let _ = unsafe {
+                        PostMessageW(Some(parent), WM_COMMAND, WPARAM(cmd_id), LPARAM(0))
+                    };
+                }
+                return LRESULT(0);
+            }
+        }
+        WM_CHAR => {
+            // Suppress Windows' single-line EDIT ding beep on Enter / Escape.
+            if wparam.0 == 0x0D || wparam.0 == 0x1B {
+                return LRESULT(0);
+            }
+        }
+        WM_NCDESTROY => {
+            // SAFETY: Removes our window properties before destruction.
+            unsafe {
+                let _ = RemovePropW(hwnd, PCWSTR(PROP_ORIG_PROC.as_ptr()));
+                let _ = RemovePropW(hwnd, PCWSTR(PROP_DLG_CONFIRM.as_ptr()));
+                let _ = RemovePropW(hwnd, PCWSTR(PROP_DLG_CANCEL.as_ptr()));
+            }
+        }
+        _ => {}
+    }
+
+    // SAFETY: Forwards message to original EDIT WNDPROC.
+    unsafe { CallWindowProcW(orig, hwnd, msg, wparam, lparam) }
+}
+
+/// Draws a crisp flat monochromatic toggle chip (used for Hotkey modifier toggles like Ctrl/Shift/Alt/Win).
+pub fn draw_chip_toggle(
+    dis: &DrawItemStruct,
+    pal: &ThemePalette,
+    active: bool,
+    bg_rgb: u32,
+    font: HFONT,
+    hovered: bool,
+) {
+    let pressed = (dis.item_state & ODS_SELECTED) != 0;
+    let disabled = (dis.item_state & ODS_DISABLED) != 0;
+
+    let (fill, border, text_rgb) = if disabled {
+        (
+            pal.control_bg_rgb,
+            Some(pal.border_rgb),
+            pal.disabled_fg_rgb,
+        )
+    } else if active {
+        let fill = if pressed || hovered {
+            pal.accent_hover_rgb
+        } else {
+            pal.fg_rgb
+        };
+        (fill, None, pal.bg_rgb)
+    } else {
+        let fill = if pressed || hovered {
+            pal.control_hover_rgb
+        } else {
+            pal.control_bg_rgb
+        };
+        let fg = if hovered {
+            pal.fg_rgb
+        } else {
+            pal.muted_fg_rgb
+        };
+        (fill, Some(pal.control_border_rgb), fg)
+    };
+
+    let mut buf = [0u16; 64];
+    // SAFETY: Reads label text of valid owner-draw chip HWND.
+    let len = unsafe { GetWindowTextW(dis.hwnd_item, &mut buf) } as usize;
+
+    with_double_buffer(dis.hdc, dis.rc_item, |hdc, rc| {
+        fill_solid_rect(hdc, rc, bg_rgb);
+        draw_rounded_box(hdc, rc, 5.0, fill, border);
+        if len > 0 {
+            let mut text_rc = rc;
+            // SAFETY: Draws centered chip label in selected font and restores previous font.
+            unsafe {
+                let old_font = SelectObject(hdc, HGDIOBJ(font.0));
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, COLORREF(text_rgb));
+                let _ = DrawTextW(
+                    hdc,
+                    &mut buf[..len],
+                    &mut text_rc,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                let _ = SelectObject(hdc, old_font);
+            }
+        }
+    });
 }
 
 /// Executes `draw_fn` into an offscreen compatible memory DC and atomically blits it

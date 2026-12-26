@@ -12,12 +12,12 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap,
-    CreateCompatibleDC, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_GUI_FONT,
-    DEFAULT_PITCH, DeleteDC, DeleteObject, EndPaint, FF_DONTCARE, GetMonitorInfoW, GetStockObject,
-    HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromWindow, OUT_DEFAULT_PRECIS, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME,
-    RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, SRCCOPY, ScreenToClient, SelectObject, SetBkColor,
-    SetTextColor,
+    CreateCompatibleDC, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DeleteDC,
+    DeleteObject, EndPaint, FF_DONTCARE, GetMonitorInfoW, HBRUSH, HDC, HFONT, HGDIOBJ,
+    InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, OUT_DEFAULT_PRECIS,
+    PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
+    RedrawWindow, SRCCOPY, ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor,
+    TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{
@@ -26,11 +26,10 @@ use windows::Win32::System::RemoteDesktop::{
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU,
-    VK_RWIN, VK_SHIFT,
+    VK_RETURN, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_OWNERDRAW, BeginDeferWindowPos,
-    CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
+    AppendMenuW, BS_OWNERDRAW, BeginDeferWindowPos, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
     CreatePopupMenu, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyMenu, DestroyWindow,
     DispatchMessageW, ES_AUTOHSCROLL, EndDeferWindowPos, GWLP_USERDATA, GetClientRect, GetDlgItem,
     GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HDWP, HMENU, HTBOTTOM,
@@ -45,11 +44,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
     WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_DRAWITEM,
     WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SETREDRAW, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER,
-    WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
-    WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL,
+    WM_MBUTTONDOWN, WM_MOVE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT,
+    WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SETREDRAW, WM_SIZE,
+    WM_SYSKEYDOWN, WM_TIMER, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WNDCLASSEXW, WS_CAPTION,
+    WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE,
     WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::PCWSTR;
@@ -87,14 +86,16 @@ use super::draw::{
     DrawItemStruct, GdiPlusGuard, ODT_BUTTON, ODT_STATIC, PANE_HDR_H, SIDEBAR_W, SS_OWNERDRAW,
     TITLEBAR_H, TITLEBAR_RIGHT_CLUSTER_W, ThemeFadeOverlay, TooltipPopup, WM_TOOLTIP_HOVER,
     WM_TOOLTIP_LEAVE, WorkspaceMetrics, apply_dwm_dark_mode, draw_caption_icon_button,
-    draw_dropdown_field, draw_owner_button, draw_status_indicator, draw_theme_icon_button,
-    draw_toggle_switch, install_button_hover, install_no_erase, is_button_hovered,
-    paint_workspace_chrome,
+    draw_chip_toggle, draw_dropdown_field, draw_owner_button, draw_rounded_box,
+    draw_status_indicator, draw_theme_icon_button, draw_toggle_switch, fill_solid_rect,
+    install_button_hover, install_dialog_edit_keys, install_no_erase, is_button_hovered,
+    paint_edit_well, paint_workspace_chrome,
 };
 use super::dropdown::{DropdownRegistry, WM_DROPDOWN_CLOSED, WM_DROPDOWN_PICK};
 use super::instance::{InstanceError, SingleInstanceGuard};
 use super::model::{
-    SAMPLE_MODES, ThemeMode, format_pixel_condition_badge, format_target_app_badge,
+    SAMPLE_MODES, ThemeMode, ThemePalette, format_pixel_condition_badge, format_target_app_badge,
+    rgb,
 };
 use super::scroll::{
     ListKind, WM_LIST_REORDER, WM_LIST_SELCHANGE, create_custom_list, create_custom_log,
@@ -210,12 +211,10 @@ const ID_BTN_CAPTION_MIN: usize = 1097;
 const ID_BTN_CAPTION_MAX: usize = 1098;
 const ID_BTN_CAPTION_CLOSE: usize = 1099;
 
-const CBS_DROPDOWNLIST: u32 = 0x0003;
 const BN_CLICKED: u32 = 0;
 const EN_SETFOCUS: u32 = 0x0100;
 const EN_KILLFOCUS: u32 = 0x0200;
-const BST_CHECKED: usize = 1;
-const BST_UNCHECKED: usize = 0;
+const EN_CHANGE: u32 = 0x0300;
 const SIZE_MINIMIZED: usize = 1;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const TIMER_SIDEBAR_ANIM: usize = 1;
@@ -1419,19 +1418,658 @@ unsafe extern "system" fn picker_wnd_proc(
     }
 }
 
+/// Shared Antigravity-styled chrome state for Otto's secondary modal dialogs
+/// (Hotkeys, Pixel Color, Target App, Rename Profile).
+struct DialogChrome {
+    owner: HWND,
+    pal: ThemePalette,
+    bg_brush: HBRUSH,
+    control_brush: HBRUSH,
+    font_reg: HFONT,
+    font_semi: HFONT,
+    edit_hwnds: Vec<HWND>,
+    focused_edit: Option<HWND>,
+    primary_ids: Vec<usize>,
+    secondary_ids: Vec<usize>,
+    ghost_ids: Vec<usize>,
+    bold_statics: Vec<isize>,
+    toggle_states: Vec<(usize, bool)>,
+    dropdowns: DropdownRegistry,
+    footer_y: i32,
+    swatch_rect: Option<RECT>,
+    confirm_id: usize,
+    cancel_id: usize,
+}
+
+impl Drop for DialogChrome {
+    fn drop(&mut self) {
+        // SAFETY: Deletes GDI brushes created exclusively for this dialog instance.
+        unsafe {
+            if !self.bg_brush.0.is_null() {
+                let _ = DeleteObject(HGDIOBJ(self.bg_brush.0));
+            }
+            if !self.control_brush.0.is_null() {
+                let _ = DeleteObject(HGDIOBJ(self.control_brush.0));
+            }
+        }
+    }
+}
+
+impl DialogChrome {
+    #[allow(clippy::too_many_arguments)]
+    fn add_label(
+        &mut self,
+        dlg: HWND,
+        hinstance: HINSTANCE,
+        text: &str,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        bold: bool,
+    ) -> HWND {
+        let font = if bold {
+            self.font_semi.0 as isize
+        } else {
+            self.font_reg.0 as isize
+        };
+        let lbl = create_child(
+            "STATIC",
+            text,
+            WINDOW_STYLE(0),
+            WINDOW_EX_STYLE(0),
+            x,
+            y,
+            w,
+            h,
+            dlg,
+            0,
+            hinstance,
+            font,
+        );
+        if bold {
+            self.bold_statics.push(lbl.0 as isize);
+        }
+        lbl
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_edit(
+        &mut self,
+        dlg: HWND,
+        hinstance: HINSTANCE,
+        text: &str,
+        id: usize,
+        x: i32,
+        y: i32,
+        w: i32,
+    ) -> HWND {
+        let edit = create_child(
+            "EDIT",
+            text,
+            WINDOW_STYLE(ES_AUTOHSCROLL as u32) | WS_TABSTOP,
+            WINDOW_EX_STYLE(0),
+            x,
+            y,
+            w,
+            18,
+            dlg,
+            id,
+            hinstance,
+            self.font_reg.0 as isize,
+        );
+        install_dialog_edit_keys(edit, self.confirm_id, self.cancel_id);
+        self.edit_hwnds.push(edit);
+        edit
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_dropdown(
+        &mut self,
+        dlg: HWND,
+        hinstance: HINSTANCE,
+        id: usize,
+        items: Vec<String>,
+        selected: usize,
+        x: i32,
+        y: i32,
+        w: i32,
+    ) -> HWND {
+        let btn = create_child(
+            "BUTTON",
+            "",
+            WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
+            WINDOW_EX_STYLE(0),
+            x,
+            y,
+            w,
+            26,
+            dlg,
+            id,
+            hinstance,
+            self.font_reg.0 as isize,
+        );
+        install_button_hover(btn);
+        self.dropdowns.register(id, btn, items, selected);
+        btn
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_chip(
+        &mut self,
+        dlg: HWND,
+        hinstance: HINSTANCE,
+        text: &str,
+        id: usize,
+        active: bool,
+        x: i32,
+        y: i32,
+        w: i32,
+    ) -> HWND {
+        let btn = create_child(
+            "BUTTON",
+            text,
+            WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
+            WINDOW_EX_STYLE(0),
+            x,
+            y,
+            w,
+            24,
+            dlg,
+            id,
+            hinstance,
+            self.font_reg.0 as isize,
+        );
+        install_button_hover(btn);
+        self.toggle_states.push((id, active));
+        btn
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_button(
+        &mut self,
+        dlg: HWND,
+        hinstance: HINSTANCE,
+        text: &str,
+        id: usize,
+        variant: ButtonVariant,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    ) -> HWND {
+        let font = if variant == ButtonVariant::Primary {
+            self.font_semi.0 as isize
+        } else {
+            self.font_reg.0 as isize
+        };
+        let btn = create_child(
+            "BUTTON",
+            text,
+            WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
+            WINDOW_EX_STYLE(0),
+            x,
+            y,
+            w,
+            h,
+            dlg,
+            id,
+            hinstance,
+            font,
+        );
+        install_button_hover(btn);
+        match variant {
+            ButtonVariant::Primary => self.primary_ids.push(id),
+            ButtonVariant::Ghost => self.ghost_ids.push(id),
+            _ => self.secondary_ids.push(id),
+        }
+        btn
+    }
+
+    fn is_toggle_on(&self, id: usize) -> bool {
+        self.toggle_states
+            .iter()
+            .find(|&&(tid, _)| tid == id)
+            .is_some_and(|&(_, on)| on)
+    }
+
+    fn flip_toggle(&mut self, id: usize) -> bool {
+        if let Some((_, on)) = self.toggle_states.iter_mut().find(|(tid, _)| *tid == id) {
+            *on = !*on;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn button_variant(&self, id: usize) -> ButtonVariant {
+        if self.primary_ids.contains(&id) {
+            ButtonVariant::Primary
+        } else if self.ghost_ids.contains(&id) {
+            ButtonVariant::Ghost
+        } else {
+            ButtonVariant::Secondary
+        }
+    }
+}
+
+fn dialog_chrome_mut<'a>(dlg: HWND) -> Option<&'a mut DialogChrome> {
+    // SAFETY: Reads `DialogChrome` pointer stored in dialog's `GWLP_USERDATA`.
+    let raw = unsafe { GetWindowLongPtrW(dlg, GWLP_USERDATA) };
+    if raw == 0 {
+        None
+    } else {
+        // SAFETY: Valid heap `Box<DialogChrome>` owned by `dlg` until `WM_NCDESTROY`.
+        Some(unsafe { &mut *(raw as *mut DialogChrome) })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_styled_dialog(
+    owner: HWND,
+    class_name_str: &str,
+    title_str: &str,
+    width: i32,
+    height: i32,
+    wnd_proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+    footer_y: i32,
+    swatch_rect: Option<RECT>,
+    confirm_id: usize,
+    cancel_id: usize,
+) -> Option<(HWND, HINSTANCE)> {
+    // SAFETY: Queries current module instance handle.
+    let hmodule = unsafe { GetModuleHandleW(None) }.ok()?;
+    let hinstance = HINSTANCE(hmodule.0);
+
+    let (theme, font_reg, font_semi) = if let Some(st) = window_state_mut(owner) {
+        (st.theme, st.font_regular, st.font_semibold)
+    } else {
+        (ThemeMode::Dark, HFONT::default(), HFONT::default())
+    };
+    let pal = theme.palette();
+
+    let class_name = wide(class_name_str);
+    // SAFETY: Loads standard arrow cursor for dialog class.
+    let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default();
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(wnd_proc),
+        hInstance: hinstance,
+        hCursor: cursor,
+        hbrBackground: HBRUSH::default(),
+        lpszClassName: PCWSTR(class_name.as_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: Safe to call repeatedly; returns 0 if class is already registered.
+    let _ = unsafe { RegisterClassExW(&wc) };
+
+    // Center dialog over owner window cleanly.
+    let mut owner_rc = RECT::default();
+    let (x, y) = if unsafe { GetWindowRect(owner, &mut owner_rc) }.is_ok() {
+        let cx = owner_rc.left + ((owner_rc.right - owner_rc.left) - width) / 2;
+        let cy = owner_rc.top + ((owner_rc.bottom - owner_rc.top) - height) / 2;
+        (cx.max(24), cy.max(24))
+    } else {
+        (CW_USEDEFAULT, CW_USEDEFAULT)
+    };
+
+    let title = wide(title_str);
+    // SAFETY: Creates hidden owned dialog so DWM dark mode & theme brushes apply before first show.
+    let dlg = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
+            x,
+            y,
+            width,
+            height,
+            Some(owner),
+            None,
+            Some(hinstance),
+            None,
+        )
+    }
+    .ok()?;
+
+    apply_dwm_dark_mode(dlg, theme == ThemeMode::Dark);
+
+    // SAFETY: Creates solid brushes for dialog surface and borderless EDIT controls; freed in `Drop`.
+    let (bg_brush, control_brush) = unsafe {
+        (
+            CreateSolidBrush(COLORREF(pal.bg_rgb)),
+            CreateSolidBrush(COLORREF(pal.control_bg_rgb)),
+        )
+    };
+    let chrome = Box::new(DialogChrome {
+        owner,
+        pal,
+        bg_brush,
+        control_brush,
+        font_reg,
+        font_semi,
+        edit_hwnds: Vec::new(),
+        focused_edit: None,
+        primary_ids: Vec::new(),
+        secondary_ids: Vec::new(),
+        ghost_ids: Vec::new(),
+        bold_statics: Vec::new(),
+        toggle_states: Vec::new(),
+        dropdowns: DropdownRegistry::default(),
+        footer_y,
+        swatch_rect,
+        confirm_id,
+        cancel_id,
+    });
+    // SAFETY: Stores heap `DialogChrome` pointer in `dlg`'s `GWLP_USERDATA`; freed on `WM_NCDESTROY`.
+    unsafe { SetWindowLongPtrW(dlg, GWLP_USERDATA, Box::into_raw(chrome) as isize) };
+
+    Some((dlg, hinstance))
+}
+
+fn finalize_styled_dialog(dlg: HWND, initial_focus: Option<HWND>) {
+    // SAFETY: Shows dialog cleanly with atomic repaint (zero white flash) and sets initial focus.
+    unsafe {
+        let _ = ShowWindow(dlg, SW_SHOW);
+        let _ = RedrawWindow(
+            Some(dlg),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        );
+        let _ = SetForegroundWindow(dlg);
+        if let Some(focus) = initial_focus {
+            let _ = SetFocus(Some(focus));
+        }
+    }
+}
+
+/// Handles all shared Antigravity chrome messages for secondary modal dialogs.
+/// Returns `Some(LRESULT)` when fully handled, or `None` to let the dialog's own logic proceed.
+fn handle_dialog_chrome_msg(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
+    match msg {
+        WM_ERASEBKGND => Some(LRESULT(1)),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            // SAFETY: Double-buffered GDI/GDI+ paint over `hwnd`'s client area.
+            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+            let mut rc = RECT::default();
+            // SAFETY: Queries client rect of valid dialog HWND.
+            let _ = unsafe { GetClientRect(hwnd, &mut rc) };
+            let w = (rc.right - rc.left).max(1);
+            let h = (rc.bottom - rc.top).max(1);
+            if let Some(chrome) = dialog_chrome_mut(hwnd) {
+                // SAFETY: Paints full dialog into memory DC and blits atomically to `hdc`.
+                unsafe {
+                    let mem_dc = CreateCompatibleDC(Some(hdc));
+                    let bmp = CreateCompatibleBitmap(hdc, w, h);
+                    let old_bmp = SelectObject(mem_dc, HGDIOBJ(bmp.0));
+
+                    fill_solid_rect(mem_dc, rc, chrome.pal.bg_rgb);
+                    if chrome.footer_y > 0 {
+                        fill_solid_rect(
+                            mem_dc,
+                            RECT {
+                                left: 0,
+                                top: chrome.footer_y,
+                                right: w,
+                                bottom: chrome.footer_y + 1,
+                            },
+                            chrome.pal.border_rgb,
+                        );
+                    }
+                    for &edit in &chrome.edit_hwnds {
+                        if !IsWindowVisible(edit).as_bool() {
+                            continue;
+                        }
+                        let mut wr = RECT::default();
+                        if GetWindowRect(edit, &mut wr).is_ok() {
+                            let mut tl = POINT {
+                                x: wr.left,
+                                y: wr.top,
+                            };
+                            let mut br = POINT {
+                                x: wr.right,
+                                y: wr.bottom,
+                            };
+                            let _ = ScreenToClient(hwnd, &mut tl);
+                            let _ = ScreenToClient(hwnd, &mut br);
+                            paint_edit_well(
+                                mem_dc,
+                                RECT {
+                                    left: tl.x,
+                                    top: tl.y,
+                                    right: br.x,
+                                    bottom: br.y,
+                                },
+                                &chrome.pal,
+                                chrome.focused_edit == Some(edit),
+                            );
+                        }
+                    }
+                    if let Some(swatch_rc) = chrome.swatch_rect {
+                        let hex_str = GetDlgItem(Some(hwnd), ID_PX_HEX_EDIT as i32)
+                            .map(get_edit_text)
+                            .unwrap_or_default();
+                        match RgbColor::from_hex(&hex_str) {
+                            Ok(c) => draw_rounded_box(
+                                mem_dc,
+                                swatch_rc,
+                                6.0,
+                                rgb(c.r, c.g, c.b),
+                                Some(chrome.pal.control_border_rgb),
+                            ),
+                            Err(_) => draw_rounded_box(
+                                mem_dc,
+                                swatch_rc,
+                                6.0,
+                                chrome.pal.control_bg_rgb,
+                                Some(chrome.pal.danger_border_rgb),
+                            ),
+                        }
+                    }
+
+                    let _ = BitBlt(hdc, 0, 0, w, h, Some(mem_dc), 0, 0, SRCCOPY);
+                    let _ = SelectObject(mem_dc, old_bmp);
+                    let _ = DeleteObject(HGDIOBJ(bmp.0));
+                    let _ = DeleteDC(mem_dc);
+                }
+            }
+            // SAFETY: Ends paint cycle started by `BeginPaint`.
+            let _ = unsafe { EndPaint(hwnd, &ps) };
+            Some(LRESULT(0))
+        }
+        WM_CTLCOLORSTATIC => {
+            if let Some(chrome) = dialog_chrome_mut(hwnd) {
+                let hdc = HDC(wparam.0 as *mut _);
+                let ctrl = lparam.0;
+                let fg = if chrome.bold_statics.contains(&ctrl) {
+                    chrome.pal.fg_rgb
+                } else {
+                    chrome.pal.muted_fg_rgb
+                };
+                // SAFETY: Styles child static label to match live dialog theme.
+                unsafe {
+                    SetBkMode(hdc, TRANSPARENT);
+                    SetTextColor(hdc, COLORREF(fg));
+                }
+                return Some(LRESULT(chrome.bg_brush.0 as isize));
+            }
+            None
+        }
+        WM_CTLCOLOREDIT => {
+            if let Some(chrome) = dialog_chrome_mut(hwnd) {
+                let hdc = HDC(wparam.0 as *mut _);
+                // SAFETY: Styles child borderless EDIT control to match recessed well.
+                unsafe {
+                    SetTextColor(hdc, COLORREF(chrome.pal.fg_rgb));
+                    SetBkColor(hdc, COLORREF(chrome.pal.control_bg_rgb));
+                }
+                return Some(LRESULT(chrome.control_brush.0 as isize));
+            }
+            None
+        }
+        WM_DRAWITEM => {
+            if lparam.0 != 0
+                && let Some(chrome) = dialog_chrome_mut(hwnd)
+            {
+                // SAFETY: `lparam` points to a valid `DRAWITEMSTRUCT` during `WM_DRAWITEM`.
+                let dis = unsafe { &*(lparam.0 as *const DrawItemStruct) };
+                if dis.ctl_type == ODT_BUTTON {
+                    let id = dis.ctl_id as usize;
+                    let hovered = is_button_hovered(dis.hwnd_item);
+                    if chrome.dropdowns.contains(id) {
+                        draw_dropdown_field(
+                            dis,
+                            &chrome.pal,
+                            chrome.pal.bg_rgb,
+                            chrome.dropdowns.selected_label(id),
+                            hovered,
+                            chrome.dropdowns.is_open(id),
+                            chrome.font_reg,
+                        );
+                    } else if chrome.toggle_states.iter().any(|&(tid, _)| tid == id) {
+                        draw_chip_toggle(
+                            dis,
+                            &chrome.pal,
+                            chrome.is_toggle_on(id),
+                            chrome.pal.bg_rgb,
+                            chrome.font_reg,
+                            hovered,
+                        );
+                    } else {
+                        let variant = chrome.button_variant(id);
+                        let font = if variant == ButtonVariant::Primary {
+                            chrome.font_semi
+                        } else {
+                            chrome.font_reg
+                        };
+                        draw_owner_button(
+                            dis,
+                            &chrome.pal,
+                            variant,
+                            chrome.pal.bg_rgb,
+                            hovered,
+                            font,
+                        );
+                    }
+                    return Some(LRESULT(1));
+                }
+            }
+            None
+        }
+        WM_DROPDOWN_PICK => {
+            if let Some(chrome) = dialog_chrome_mut(hwnd) {
+                let id = wparam.0;
+                let idx = lparam.0.max(0) as usize;
+                chrome.dropdowns.set_selected(id, idx);
+                chrome.dropdowns.clear_open(id);
+            }
+            Some(LRESULT(0))
+        }
+        WM_DROPDOWN_CLOSED => {
+            if let Some(chrome) = dialog_chrome_mut(hwnd) {
+                chrome.dropdowns.clear_open(wparam.0);
+            }
+            Some(LRESULT(0))
+        }
+        WM_KEYDOWN => {
+            if let Some(chrome) = dialog_chrome_mut(hwnd) {
+                let vk = wparam.0 as u16;
+                if vk == VK_ESCAPE.0 && chrome.cancel_id != 0 {
+                    // SAFETY: Posts cancel command to dialog itself.
+                    let _ = unsafe {
+                        PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(chrome.cancel_id), LPARAM(0))
+                    };
+                    return Some(LRESULT(0));
+                }
+                if vk == VK_RETURN.0 && chrome.confirm_id != 0 {
+                    // SAFETY: Posts confirm command to dialog itself.
+                    let _ = unsafe {
+                        PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(chrome.confirm_id), LPARAM(0))
+                    };
+                    return Some(LRESULT(0));
+                }
+            }
+            None
+        }
+        WM_COMMAND => {
+            let id = wparam.0 & 0xFFFF;
+            let notify = ((wparam.0 >> 16) & 0xFFFF) as u32;
+            if let Some(chrome) = dialog_chrome_mut(hwnd) {
+                if notify == EN_SETFOCUS || notify == EN_KILLFOCUS {
+                    let ctrl = HWND(lparam.0 as *mut _);
+                    if chrome.edit_hwnds.contains(&ctrl) {
+                        chrome.focused_edit = if notify == EN_SETFOCUS {
+                            Some(ctrl)
+                        } else if chrome.focused_edit == Some(ctrl) {
+                            None
+                        } else {
+                            chrome.focused_edit
+                        };
+                        // SAFETY: Repaints dialog to update focus ring on active input well.
+                        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                        return Some(LRESULT(0));
+                    }
+                }
+                if notify == EN_CHANGE && id == ID_PX_HEX_EDIT && chrome.swatch_rect.is_some() {
+                    // SAFETY: Repaints live RGB swatch as user edits hex color.
+                    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                    return Some(LRESULT(0));
+                }
+                if notify == BN_CLICKED && chrome.dropdowns.contains(id) {
+                    let pal = chrome.pal;
+                    let font_reg = chrome.font_reg;
+                    let font_semi = chrome.font_semi;
+                    chrome
+                        .dropdowns
+                        .open_popup(hwnd, id, pal, font_reg, font_semi);
+                    return Some(LRESULT(0));
+                }
+                if notify == BN_CLICKED && chrome.flip_toggle(id) {
+                    let btn = HWND(lparam.0 as *mut _);
+                    // SAFETY: Repaints toggled modifier chip immediately.
+                    let _ = unsafe { InvalidateRect(Some(btn), None, false) };
+                    return Some(LRESULT(0));
+                }
+            }
+            None
+        }
+        WM_NCDESTROY => {
+            // SAFETY: Reclaims heap `DialogChrome` on window destruction and zeroes `GWLP_USERDATA`.
+            let raw = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
+            if raw != 0 {
+                // SAFETY: Pointer was allocated via `Box::into_raw` in `create_styled_dialog`.
+                let _ = unsafe { Box::from_raw(raw as *mut DialogChrome) };
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 unsafe extern "system" fn rename_wnd_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if let Some(res) = handle_dialog_chrome_msg(hwnd, msg, wparam, lparam) {
+        return res;
+    }
     match msg {
         WM_COMMAND => {
             let cmd = wparam.0 & 0xFFFF;
             match cmd {
                 ID_RENAME_OK => {
-                    // SAFETY: Reads owner HWND stored in dialog's `GWLP_USERDATA`.
-                    let owner = HWND(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut _);
+                    let owner = dialog_chrome_mut(hwnd).map(|c| c.owner).unwrap_or_default();
                     // SAFETY: Retrieves our child EDIT control by ID.
                     let edit = unsafe { GetDlgItem(Some(hwnd), ID_RENAME_EDIT as i32) };
                     if let (Ok(edit_hwnd), Some(st)) = (edit, window_state_mut(owner)) {
@@ -1503,34 +2141,22 @@ fn spawn_hotkey_thread(
 }
 
 fn read_hotkey_row(
-    dlg: HWND,
+    chrome: &DialogChrome,
     key_id: usize,
     ctrl_id: usize,
     shift_id: usize,
     alt_id: usize,
     win_id: usize,
 ) -> Option<(Key, HotkeyModifiers)> {
-    // SAFETY: Queries valid dialog child controls.
-    let key_cb = unsafe { GetDlgItem(Some(dlg), key_id as i32) }.ok()?;
-    // SAFETY: Gets selected index from COMBOBOX.
-    let sel = unsafe { SendMessageW(key_cb, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))) }.0;
-    let key = *Key::ALL.get(usize::try_from(sel).ok()?)?;
-    let is_checked = |id: usize| -> bool {
-        // SAFETY: Queries valid checkbox child control.
-        let Ok(cb) = (unsafe { GetDlgItem(Some(dlg), id as i32) }) else {
-            return false;
-        };
-        // SAFETY: Reads checkbox state.
-        unsafe { SendMessageW(cb, BM_GETCHECK, Some(WPARAM(0)), Some(LPARAM(0))) }.0
-            == BST_CHECKED as isize
-    };
+    let sel = chrome.dropdowns.selected(key_id);
+    let key = *Key::ALL.get(sel)?;
     Some((
         key,
         HotkeyModifiers {
-            ctrl: is_checked(ctrl_id),
-            alt: is_checked(alt_id),
-            shift: is_checked(shift_id),
-            win: is_checked(win_id),
+            ctrl: chrome.is_toggle_on(ctrl_id),
+            alt: chrome.is_toggle_on(alt_id),
+            shift: chrome.is_toggle_on(shift_id),
+            win: chrome.is_toggle_on(win_id),
         },
     ))
 }
@@ -1541,16 +2167,20 @@ unsafe extern "system" fn hotkeys_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if let Some(res) = handle_dialog_chrome_msg(hwnd, msg, wparam, lparam) {
+        return res;
+    }
     match msg {
         WM_COMMAND => {
             let id = wparam.0 & 0xFFFF;
             match id {
                 ID_HK_APPLY => {
-                    // SAFETY: Owner HWND was stored in `GWLP_USERDATA` on creation.
-                    let owner_raw = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
-                    let owner = HWND(owner_raw as *mut _);
+                    let Some(chrome) = dialog_chrome_mut(hwnd) else {
+                        return LRESULT(0);
+                    };
+                    let owner = chrome.owner;
                     let Some((toggle_key, toggle_mods)) = read_hotkey_row(
-                        hwnd,
+                        chrome,
                         ID_HK_TOGGLE_KEY,
                         ID_HK_TOGGLE_CTRL,
                         ID_HK_TOGGLE_SHIFT,
@@ -1560,7 +2190,7 @@ unsafe extern "system" fn hotkeys_wnd_proc(
                         return LRESULT(0);
                     };
                     let Some((stop_key, stop_mods)) = read_hotkey_row(
-                        hwnd,
+                        chrome,
                         ID_HK_STOP_KEY,
                         ID_HK_STOP_CTRL,
                         ID_HK_STOP_SHIFT,
@@ -1665,132 +2295,25 @@ unsafe extern "system" fn hotkeys_wnd_proc(
 }
 
 fn open_hotkeys_window(owner: HWND, bindings: &[HotkeyBinding]) {
-    // SAFETY: Queries current module instance handle.
-    let Ok(hmodule) = (unsafe { GetModuleHandleW(None) }) else {
+    let Some((dlg, hinstance)) = create_styled_dialog(
+        owner,
+        "OttoHotkeysWindow",
+        "Global Hotkeys",
+        428,
+        248,
+        hotkeys_wnd_proc,
+        160,
+        None,
+        ID_HK_APPLY,
+        ID_HK_CANCEL,
+    ) else {
         return;
     };
-    let hinstance = HINSTANCE(hmodule.0);
-    // SAFETY: Retrieves default GUI font stock object.
-    let font = unsafe { GetStockObject(DEFAULT_GUI_FONT) }.0 as isize;
-    let class_name = wide("OttoHotkeysWindow");
-    let wc = WNDCLASSEXW {
-        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-        lpfnWndProc: Some(hotkeys_wnd_proc),
-        hInstance: hinstance,
-        hbrBackground: HBRUSH((windows::Win32::Graphics::Gdi::COLOR_BTNFACE.0 + 1) as *mut _),
-        lpszClassName: PCWSTR(class_name.as_ptr()),
-        ..Default::default()
-    };
-    // SAFETY: Safe to call repeatedly; returns 0 if already registered.
-    let _ = unsafe { RegisterClassExW(&wc) };
-
-    let title = wide("Global Hotkeys");
-    // SAFETY: Creates a compact owned popup window for rebinding global hotkeys.
-    let Ok(dlg) = (unsafe {
-        CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            PCWSTR(class_name.as_ptr()),
-            PCWSTR(title.as_ptr()),
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            400,
-            195,
-            Some(owner),
-            None,
-            Some(hinstance),
-            None,
-        )
-    }) else {
+    let Some(chrome) = dialog_chrome_mut(dlg) else {
         return;
     };
-    // SAFETY: Stores owner HWND in hotkeys dialog's `GWLP_USERDATA`.
-    unsafe { SetWindowLongPtrW(dlg, GWLP_USERDATA, owner.0 as isize) };
 
-    let populate_row = |y: i32,
-                        label: &str,
-                        binding: Option<&HotkeyBinding>,
-                        key_id: usize,
-                        ctrl_id: usize,
-                        shift_id: usize,
-                        alt_id: usize,
-                        win_id: usize| {
-        create_child(
-            "STATIC",
-            label,
-            WINDOW_STYLE(0),
-            WINDOW_EX_STYLE(0),
-            14,
-            y + 4,
-            110,
-            20,
-            dlg,
-            0,
-            hinstance,
-            font,
-        );
-        let cb = create_child(
-            "COMBOBOX",
-            "",
-            WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
-            WINDOW_EX_STYLE(0),
-            126,
-            y,
-            120,
-            220,
-            dlg,
-            key_id,
-            hinstance,
-            font,
-        );
-        for key in Key::ALL {
-            let s = wide(key.label());
-            // SAFETY: `cb` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
-            let _ = unsafe {
-                SendMessageW(
-                    cb,
-                    CB_ADDSTRING,
-                    Some(WPARAM(0)),
-                    Some(LPARAM(s.as_ptr() as isize)),
-                )
-            };
-        }
-        let default_key = binding.map(|b| b.key).unwrap_or(Key::F8);
-        let key_idx = Key::ALL.iter().position(|&k| k == default_key).unwrap_or(0);
-        // SAFETY: Selects the active hotkey key.
-        let _ = unsafe { SendMessageW(cb, CB_SETCURSEL, Some(WPARAM(key_idx)), Some(LPARAM(0))) };
-
-        let mods = binding.map(|b| b.modifiers).unwrap_or_default();
-        let make_chk = |x: i32, my: i32, lbl: &str, id: usize, checked: bool| {
-            let chk = create_child(
-                "BUTTON",
-                lbl,
-                WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
-                WINDOW_EX_STYLE(0),
-                x,
-                my,
-                52,
-                20,
-                dlg,
-                id,
-                hinstance,
-                font,
-            );
-            // SAFETY: Initializes checkbox state from active hotkey binding.
-            let _ = unsafe {
-                SendMessageW(
-                    chk,
-                    BM_SETCHECK,
-                    Some(WPARAM(if checked { BST_CHECKED } else { BST_UNCHECKED })),
-                    Some(LPARAM(0)),
-                )
-            };
-        };
-        make_chk(126, y + 28, "Ctrl", ctrl_id, mods.ctrl);
-        make_chk(180, y + 28, "Shift", shift_id, mods.shift);
-        make_chk(238, y + 28, "Alt", alt_id, mods.alt);
-        make_chk(288, y + 28, "Win", win_id, mods.win);
-    };
+    let key_items: Vec<String> = Key::ALL.iter().map(|k| k.label().to_string()).collect();
 
     let toggle_b = bindings
         .iter()
@@ -1799,55 +2322,85 @@ fn open_hotkeys_window(owner: HWND, bindings: &[HotkeyBinding]) {
         .iter()
         .find(|b| b.role == ControlHotkeyRole::EmergencyStop);
 
-    populate_row(
-        14,
-        "Start / Pause:",
-        toggle_b,
-        ID_HK_TOGGLE_KEY,
-        ID_HK_TOGGLE_CTRL,
-        ID_HK_TOGGLE_SHIFT,
-        ID_HK_TOGGLE_ALT,
-        ID_HK_TOGGLE_WIN,
+    let rows = [
+        (
+            18,
+            "Start / Pause",
+            toggle_b,
+            Key::F8,
+            ID_HK_TOGGLE_KEY,
+            ID_HK_TOGGLE_CTRL,
+            ID_HK_TOGGLE_SHIFT,
+            ID_HK_TOGGLE_ALT,
+            ID_HK_TOGGLE_WIN,
+        ),
+        (
+            92,
+            "Emergency Stop",
+            stop_b,
+            Key::F9,
+            ID_HK_STOP_KEY,
+            ID_HK_STOP_CTRL,
+            ID_HK_STOP_SHIFT,
+            ID_HK_STOP_ALT,
+            ID_HK_STOP_WIN,
+        ),
+    ];
+
+    for (y, label, binding, fallback, key_id, ctrl_id, shift_id, alt_id, win_id) in rows {
+        chrome.add_label(dlg, hinstance, label, 18, y + 3, 118, 20, true);
+        let default_key = binding.map(|b| b.key).unwrap_or(fallback);
+        let key_idx = Key::ALL.iter().position(|&k| k == default_key).unwrap_or(0);
+        chrome.add_dropdown(
+            dlg,
+            hinstance,
+            key_id,
+            key_items.clone(),
+            key_idx,
+            140,
+            y,
+            132,
+        );
+        let mods = binding.map(|b| b.modifiers).unwrap_or_default();
+        chrome.add_chip(dlg, hinstance, "Ctrl", ctrl_id, mods.ctrl, 140, y + 32, 56);
+        chrome.add_chip(
+            dlg,
+            hinstance,
+            "Shift",
+            shift_id,
+            mods.shift,
+            202,
+            y + 32,
+            56,
+        );
+        chrome.add_chip(dlg, hinstance, "Alt", alt_id, mods.alt, 264, y + 32, 56);
+        chrome.add_chip(dlg, hinstance, "Win", win_id, mods.win, 326, y + 32, 56);
+    }
+
+    chrome.add_button(
+        dlg,
+        hinstance,
+        "Cancel",
+        ID_HK_CANCEL,
+        ButtonVariant::Ghost,
+        240,
+        172,
+        74,
+        28,
     );
-    populate_row(
-        70,
-        "Emergency Stop:",
-        stop_b,
-        ID_HK_STOP_KEY,
-        ID_HK_STOP_CTRL,
-        ID_HK_STOP_SHIFT,
-        ID_HK_STOP_ALT,
-        ID_HK_STOP_WIN,
+    chrome.add_button(
+        dlg,
+        hinstance,
+        "Apply",
+        ID_HK_APPLY,
+        ButtonVariant::Primary,
+        320,
+        172,
+        74,
+        28,
     );
 
-    create_child(
-        "BUTTON",
-        "Apply",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        214,
-        126,
-        74,
-        26,
-        dlg,
-        ID_HK_APPLY,
-        hinstance,
-        font,
-    );
-    create_child(
-        "BUTTON",
-        "Cancel",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        296,
-        126,
-        74,
-        26,
-        dlg,
-        ID_HK_CANCEL,
-        hinstance,
-        font,
-    );
+    finalize_styled_dialog(dlg, None);
 }
 
 unsafe extern "system" fn color_sample_overlay_proc(
@@ -1888,6 +2441,7 @@ unsafe extern "system" fn color_sample_overlay_proc(
                         let _ = SetWindowTextW(h_ed, PCWSTR(w.as_ptr()));
                     }
                     let _ = ShowWindow(dlg, SW_SHOW);
+                    let _ = InvalidateRect(Some(dlg), None, false);
                     let _ = SetForegroundWindow(dlg);
                 }
             }
@@ -1902,6 +2456,7 @@ unsafe extern "system" fn color_sample_overlay_proc(
                 unsafe {
                     let _ = DestroyWindow(hwnd);
                     let _ = ShowWindow(dlg, SW_SHOW);
+                    let _ = InvalidateRect(Some(dlg), None, false);
                     let _ = SetForegroundWindow(dlg);
                 }
                 return LRESULT(0);
@@ -1974,6 +2529,9 @@ unsafe extern "system" fn pixel_cond_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if let Some(res) = handle_dialog_chrome_msg(hwnd, msg, wparam, lparam) {
+        return res;
+    }
     match msg {
         WM_COMMAND => {
             let id = wparam.0 & 0xFFFF;
@@ -1983,9 +2541,11 @@ unsafe extern "system" fn pixel_cond_wnd_proc(
                     LRESULT(0)
                 }
                 ID_PX_APPLY | ID_PX_CLEAR => {
-                    // SAFETY: Owner HWND was stored in `GWLP_USERDATA` on creation.
-                    let owner_raw = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
-                    let owner = HWND(owner_raw as *mut _);
+                    let Some(chrome) = dialog_chrome_mut(hwnd) else {
+                        return LRESULT(0);
+                    };
+                    let owner = chrome.owner;
+                    let mode_idx = chrome.dropdowns.selected(ID_PX_MODE_COMBO);
                     // SAFETY: Retrieves live `AppWindowState` pointer from owner.
                     let st_ptr =
                         unsafe { GetWindowLongPtrW(owner, GWLP_USERDATA) } as *mut AppWindowState;
@@ -2004,7 +2564,7 @@ unsafe extern "system" fn pixel_cond_wnd_proc(
                             }
                         } else {
                             let parse_res = (|| -> Result<PixelCondition, String> {
-                                // SAFETY: Queries valid dialog child EDIT/COMBOBOX controls.
+                                // SAFETY: Queries valid dialog child EDIT controls.
                                 let x_str = unsafe { GetDlgItem(Some(hwnd), ID_PX_X_EDIT as i32) }
                                     .map(get_edit_text)
                                     .unwrap_or_default();
@@ -2022,22 +2582,6 @@ unsafe extern "system" fn pixel_cond_wnd_proc(
                                     unsafe { GetDlgItem(Some(hwnd), ID_PX_TOL_EDIT as i32) }
                                         .map(get_edit_text)
                                         .unwrap_or_default();
-                                // SAFETY: Queries valid dialog child COMBOBOX.
-                                let mode_idx =
-                                    unsafe { GetDlgItem(Some(hwnd), ID_PX_MODE_COMBO as i32) }
-                                        .map(|cb| {
-                                            // SAFETY: Reads selected index.
-                                            unsafe {
-                                                SendMessageW(
-                                                    cb,
-                                                    CB_GETCURSEL,
-                                                    Some(WPARAM(0)),
-                                                    Some(LPARAM(0)),
-                                                )
-                                            }
-                                            .0
-                                        })
-                                        .unwrap_or(0);
                                 let x: i32 = x_str
                                     .trim()
                                     .parse()
@@ -2102,47 +2646,29 @@ unsafe extern "system" fn pixel_cond_wnd_proc(
 }
 
 fn open_pixel_cond_window(owner: HWND, current: Option<&PixelCondition>) {
-    // SAFETY: Queries current module instance handle.
-    let Ok(hmodule) = (unsafe { GetModuleHandleW(None) }) else {
+    let swatch_rect = RECT {
+        left: 66,
+        top: 62,
+        right: 92,
+        bottom: 88,
+    };
+    let Some((dlg, hinstance)) = create_styled_dialog(
+        owner,
+        "OttoPixelConditionWindow",
+        "Pixel Color Condition",
+        408,
+        252,
+        pixel_cond_wnd_proc,
+        156,
+        Some(swatch_rect),
+        ID_PX_APPLY,
+        ID_PX_CANCEL,
+    ) else {
         return;
     };
-    let hinstance = HINSTANCE(hmodule.0);
-    // SAFETY: Retrieves default GUI font stock object.
-    let font = unsafe { GetStockObject(DEFAULT_GUI_FONT) }.0 as isize;
-    let class_name = wide("OttoPixelConditionWindow");
-    let wc = WNDCLASSEXW {
-        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-        lpfnWndProc: Some(pixel_cond_wnd_proc),
-        hInstance: hinstance,
-        hbrBackground: HBRUSH((windows::Win32::Graphics::Gdi::COLOR_BTNFACE.0 + 1) as *mut _),
-        lpszClassName: PCWSTR(class_name.as_ptr()),
-        ..Default::default()
-    };
-    // SAFETY: Safe to call repeatedly.
-    let _ = unsafe { RegisterClassExW(&wc) };
-
-    let title = wide("Pixel Color Condition");
-    // SAFETY: Creates compact owned popup dialog.
-    let Ok(dlg) = (unsafe {
-        CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            PCWSTR(class_name.as_ptr()),
-            PCWSTR(title.as_ptr()),
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            370,
-            200,
-            Some(owner),
-            None,
-            Some(hinstance),
-            None,
-        )
-    }) else {
+    let Some(chrome) = dialog_chrome_mut(dlg) else {
         return;
     };
-    // SAFETY: Stores owner HWND in dialog's `GWLP_USERDATA`.
-    unsafe { SetWindowLongPtrW(dlg, GWLP_USERDATA, owner.0 as isize) };
 
     let x_s = current
         .map(|c| c.x.to_string())
@@ -2157,223 +2683,83 @@ fn open_pixel_cond_window(owner: HWND, current: Option<&PixelCondition>) {
         .map(|c| c.tolerance.to_string())
         .unwrap_or_else(|| "10".to_string());
 
-    create_child(
-        "STATIC",
-        "X:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        14,
-        18,
-        20,
-        20,
+    chrome.add_label(dlg, hinstance, "X", 18, 20, 18, 18, false);
+    let x_edit = chrome.add_edit(dlg, hinstance, &x_s, ID_PX_X_EDIT, 44, 20, 64);
+    chrome.add_label(dlg, hinstance, "Y", 126, 20, 18, 18, false);
+    chrome.add_edit(dlg, hinstance, &y_s, ID_PX_Y_EDIT, 152, 20, 64);
+    chrome.add_button(
         dlg,
-        0,
         hinstance,
-        font,
-    );
-    create_child(
-        "EDIT",
-        &x_s,
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        36,
-        14,
-        70,
-        24,
-        dlg,
-        ID_PX_X_EDIT,
-        hinstance,
-        font,
-    );
-    create_child(
-        "STATIC",
-        "Y:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        118,
-        18,
-        20,
-        20,
-        dlg,
-        0,
-        hinstance,
-        font,
-    );
-    create_child(
-        "EDIT",
-        &y_s,
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        140,
-        14,
-        70,
-        24,
-        dlg,
-        ID_PX_Y_EDIT,
-        hinstance,
-        font,
-    );
-    create_child(
-        "BUTTON",
-        "Sample",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        224,
-        13,
-        114,
-        26,
-        dlg,
+        "Sample from screen",
         ID_PX_SAMPLE,
-        hinstance,
-        font,
+        ButtonVariant::Secondary,
+        234,
+        16,
+        140,
+        26,
     );
 
-    create_child(
-        "STATIC",
-        "Color (#RRGGBB):",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        14,
-        54,
-        108,
-        20,
-        dlg,
-        0,
-        hinstance,
-        font,
-    );
-    create_child(
-        "EDIT",
-        &hex_s,
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        124,
-        50,
-        90,
-        24,
-        dlg,
-        ID_PX_HEX_EDIT,
-        hinstance,
-        font,
-    );
-    create_child(
-        "STATIC",
-        "Tol:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        224,
-        54,
-        28,
-        20,
-        dlg,
-        0,
-        hinstance,
-        font,
-    );
-    create_child(
-        "EDIT",
-        &tol_s,
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        254,
-        50,
-        84,
-        24,
-        dlg,
-        ID_PX_TOL_EDIT,
-        hinstance,
-        font,
-    );
+    chrome.add_label(dlg, hinstance, "Color", 18, 66, 42, 18, false);
+    // Live anti-aliased RGB swatch sits at (66..92, 62..88).
+    chrome.add_edit(dlg, hinstance, &hex_s, ID_PX_HEX_EDIT, 106, 66, 86);
+    chrome.add_label(dlg, hinstance, "Tolerance", 210, 66, 66, 18, false);
+    chrome.add_edit(dlg, hinstance, &tol_s, ID_PX_TOL_EDIT, 286, 66, 82);
 
-    create_child(
-        "STATIC",
-        "Mode:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        14,
-        90,
-        44,
-        20,
-        dlg,
-        0,
-        hinstance,
-        font,
-    );
-    let mode_cb = create_child(
-        "COMBOBOX",
-        "",
-        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
-        WINDOW_EX_STYLE(0),
-        62,
-        86,
-        120,
-        100,
-        dlg,
-        ID_PX_MODE_COMBO,
-        hinstance,
-        font,
-    );
-    for m in ColorMatchMode::ALL {
-        let s = wide(m.label());
-        // SAFETY: Valid COMBOBOX and NUL-terminated UTF-16.
-        let _ = unsafe {
-            SendMessageW(
-                mode_cb,
-                CB_ADDSTRING,
-                Some(WPARAM(0)),
-                Some(LPARAM(s.as_ptr() as isize)),
-            )
-        };
-    }
+    chrome.add_label(dlg, hinstance, "Match mode", 18, 112, 82, 18, false);
+    let mode_items: Vec<String> = ColorMatchMode::ALL
+        .iter()
+        .map(|m| m.label().to_string())
+        .collect();
     let m_idx = match current.map(|c| c.mode).unwrap_or_default() {
         ColorMatchMode::Equals => 0,
         ColorMatchMode::NotEquals => 1,
     };
-    // SAFETY: Selects active mode.
-    let _ = unsafe { SendMessageW(mode_cb, CB_SETCURSEL, Some(WPARAM(m_idx)), Some(LPARAM(0))) };
-
-    create_child(
-        "BUTTON",
-        "Apply",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
+    chrome.add_dropdown(
+        dlg,
+        hinstance,
+        ID_PX_MODE_COMBO,
+        mode_items,
+        m_idx,
+        106,
         108,
-        126,
-        72,
-        26,
-        dlg,
-        ID_PX_APPLY,
-        hinstance,
-        font,
+        148,
     );
-    create_child(
-        "BUTTON",
+
+    chrome.add_button(
+        dlg,
+        hinstance,
         "Clear",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        186,
-        126,
-        72,
-        26,
-        dlg,
         ID_PX_CLEAR,
-        hinstance,
-        font,
-    );
-    create_child(
-        "BUTTON",
-        "Cancel",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        264,
-        126,
+        ButtonVariant::Secondary,
+        18,
+        168,
         74,
-        26,
-        dlg,
-        ID_PX_CANCEL,
-        hinstance,
-        font,
+        28,
     );
+    chrome.add_button(
+        dlg,
+        hinstance,
+        "Cancel",
+        ID_PX_CANCEL,
+        ButtonVariant::Ghost,
+        220,
+        168,
+        74,
+        28,
+    );
+    chrome.add_button(
+        dlg,
+        hinstance,
+        "Apply",
+        ID_PX_APPLY,
+        ButtonVariant::Primary,
+        300,
+        168,
+        74,
+        28,
+    );
+
+    finalize_styled_dialog(dlg, Some(x_edit));
 }
 
 unsafe extern "system" fn target_app_wnd_proc(
@@ -2382,14 +2768,19 @@ unsafe extern "system" fn target_app_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if let Some(res) = handle_dialog_chrome_msg(hwnd, msg, wparam, lparam) {
+        return res;
+    }
     match msg {
         WM_COMMAND => {
             let id = wparam.0 & 0xFFFF;
             match id {
                 ID_TGT_APPLY | ID_TGT_CLEAR => {
-                    // SAFETY: Owner HWND was stored in `GWLP_USERDATA` on creation.
-                    let owner_raw = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
-                    let owner = HWND(owner_raw as *mut _);
+                    let Some(chrome) = dialog_chrome_mut(hwnd) else {
+                        return LRESULT(0);
+                    };
+                    let owner = chrome.owner;
+                    let policy_idx = chrome.dropdowns.selected(ID_TGT_POLICY_COMBO);
                     // SAFETY: Retrieves live `AppWindowState` pointer stored in owner's `GWLP_USERDATA`.
                     let st_ptr =
                         unsafe { GetWindowLongPtrW(owner, GWLP_USERDATA) } as *mut AppWindowState;
@@ -2418,22 +2809,6 @@ unsafe extern "system" fn target_app_wnd_proc(
                                 unsafe { GetDlgItem(Some(hwnd), ID_TGT_TITLE_EDIT as i32) }
                                     .map(get_edit_text)
                                     .unwrap_or_default();
-                            // SAFETY: Queries valid dialog policy combo box.
-                            let policy_idx =
-                                unsafe { GetDlgItem(Some(hwnd), ID_TGT_POLICY_COMBO as i32) }
-                                    .map(|cb| {
-                                        // SAFETY: Reads selected index from COMBOBOX.
-                                        unsafe {
-                                            SendMessageW(
-                                                cb,
-                                                CB_GETCURSEL,
-                                                Some(WPARAM(0)),
-                                                Some(LPARAM(0)),
-                                            )
-                                        }
-                                        .0
-                                    })
-                                    .unwrap_or(0);
                             let on_focus_loss = match policy_idx {
                                 1 => FocusLossPolicy::Pause,
                                 2 => FocusLossPolicy::Stop,
@@ -2512,314 +2887,165 @@ unsafe extern "system" fn target_app_wnd_proc(
 }
 
 fn open_target_app_window(owner: HWND, current: Option<&TargetWindowRule>) {
-    // SAFETY: Queries current module instance handle.
-    let Ok(hmodule) = (unsafe { GetModuleHandleW(None) }) else {
+    let Some((dlg, hinstance)) = create_styled_dialog(
+        owner,
+        "OttoTargetAppWindow",
+        "Target Application",
+        416,
+        258,
+        target_app_wnd_proc,
+        172,
+        None,
+        ID_TGT_APPLY,
+        ID_TGT_CANCEL,
+    ) else {
         return;
     };
-    let hinstance = HINSTANCE(hmodule.0);
-    // SAFETY: Retrieves default GUI font stock object.
-    let font = unsafe { GetStockObject(DEFAULT_GUI_FONT) }.0 as isize;
-    let class_name = wide("OttoTargetAppWindow");
-    let wc = WNDCLASSEXW {
-        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-        lpfnWndProc: Some(target_app_wnd_proc),
-        hInstance: hinstance,
-        hbrBackground: HBRUSH((windows::Win32::Graphics::Gdi::COLOR_BTNFACE.0 + 1) as *mut _),
-        lpszClassName: PCWSTR(class_name.as_ptr()),
-        ..Default::default()
-    };
-    // SAFETY: Safe to call repeatedly; returns 0 if already registered.
-    let _ = unsafe { RegisterClassExW(&wc) };
-
-    let title = wide("Target App (Focus Protection)");
-    // SAFETY: Creates a compact owned popup window for configuring target-window focus protection.
-    let Ok(dlg) = (unsafe {
-        CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            PCWSTR(class_name.as_ptr()),
-            PCWSTR(title.as_ptr()),
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            390,
-            210,
-            Some(owner),
-            None,
-            Some(hinstance),
-            None,
-        )
-    }) else {
+    let Some(chrome) = dialog_chrome_mut(dlg) else {
         return;
     };
-    // SAFETY: Stores owner HWND in target-app dialog's `GWLP_USERDATA`.
-    unsafe { SetWindowLongPtrW(dlg, GWLP_USERDATA, owner.0 as isize) };
 
-    create_child(
-        "STATIC",
-        "Process (e.g. notepad.exe):",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        14,
-        14,
-        240,
-        20,
+    chrome.add_label(
         dlg,
-        0,
         hinstance,
-        font,
+        "Process name (e.g. notepad.exe)",
+        18,
+        16,
+        364,
+        18,
+        false,
     );
     let proc_initial = current
         .and_then(|r| r.process_name.as_deref())
         .unwrap_or("");
-    create_child(
-        "EDIT",
-        proc_initial,
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        14,
-        34,
-        346,
-        24,
-        dlg,
-        ID_TGT_PROC_EDIT,
-        hinstance,
-        font,
-    );
+    let proc_edit = chrome.add_edit(dlg, hinstance, proc_initial, ID_TGT_PROC_EDIT, 24, 40, 352);
 
-    create_child(
-        "STATIC",
-        "Title contains:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        14,
-        64,
-        240,
-        20,
+    chrome.add_label(
         dlg,
-        0,
         hinstance,
-        font,
+        "Window title contains",
+        18,
+        74,
+        364,
+        18,
+        false,
     );
     let title_initial = current
         .and_then(|r| r.title_contains.as_deref())
         .unwrap_or("");
-    create_child(
-        "EDIT",
-        title_initial,
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        14,
-        84,
-        346,
-        24,
+    chrome.add_edit(
         dlg,
-        ID_TGT_TITLE_EDIT,
         hinstance,
-        font,
+        title_initial,
+        ID_TGT_TITLE_EDIT,
+        24,
+        98,
+        352,
     );
 
-    create_child(
-        "STATIC",
-        "On focus loss:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        14,
-        118,
-        96,
-        20,
-        dlg,
-        0,
-        hinstance,
-        font,
-    );
-    let policy_cb = create_child(
-        "COMBOBOX",
-        "",
-        WINDOW_STYLE(CBS_DROPDOWNLIST) | WS_TABSTOP | WS_VSCROLL,
-        WINDOW_EX_STYLE(0),
-        114,
-        114,
-        110,
-        120,
-        dlg,
-        ID_TGT_POLICY_COMBO,
-        hinstance,
-        font,
-    );
-    for p in FocusLossPolicy::ALL {
-        let s = wide(p.label());
-        // SAFETY: `policy_cb` is a valid COMBOBOX and `s` is NUL-terminated UTF-16.
-        let _ = unsafe {
-            SendMessageW(
-                policy_cb,
-                CB_ADDSTRING,
-                Some(WPARAM(0)),
-                Some(LPARAM(s.as_ptr() as isize)),
-            )
-        };
-    }
+    chrome.add_label(dlg, hinstance, "On focus loss", 18, 134, 108, 18, false);
+    let policy_items: Vec<String> = FocusLossPolicy::ALL
+        .iter()
+        .map(|p| p.label().to_string())
+        .collect();
     let policy_idx = match current.map(|r| r.on_focus_loss).unwrap_or_default() {
         FocusLossPolicy::Skip => 0,
         FocusLossPolicy::Pause => 1,
         FocusLossPolicy::Stop => 2,
     };
-    // SAFETY: Selects the active focus-loss policy.
-    let _ = unsafe {
-        SendMessageW(
-            policy_cb,
-            CB_SETCURSEL,
-            Some(WPARAM(policy_idx)),
-            Some(LPARAM(0)),
-        )
-    };
-
-    create_child(
-        "BUTTON",
-        "Apply",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
+    chrome.add_dropdown(
+        dlg,
+        hinstance,
+        ID_TGT_POLICY_COMBO,
+        policy_items,
+        policy_idx,
         130,
-        144,
-        72,
-        26,
-        dlg,
-        ID_TGT_APPLY,
-        hinstance,
-        font,
+        130,
+        148,
     );
-    create_child(
-        "BUTTON",
+
+    chrome.add_button(
+        dlg,
+        hinstance,
         "Clear",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        208,
-        144,
-        72,
-        26,
-        dlg,
         ID_TGT_CLEAR,
-        hinstance,
-        font,
-    );
-    create_child(
-        "BUTTON",
-        "Cancel",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        286,
-        144,
+        ButtonVariant::Secondary,
+        18,
+        182,
         74,
-        26,
-        dlg,
-        ID_TGT_CANCEL,
-        hinstance,
-        font,
+        28,
     );
+    chrome.add_button(
+        dlg,
+        hinstance,
+        "Cancel",
+        ID_TGT_CANCEL,
+        ButtonVariant::Ghost,
+        228,
+        182,
+        74,
+        28,
+    );
+    chrome.add_button(
+        dlg,
+        hinstance,
+        "Apply",
+        ID_TGT_APPLY,
+        ButtonVariant::Primary,
+        308,
+        182,
+        74,
+        28,
+    );
+
+    finalize_styled_dialog(dlg, Some(proc_edit));
 }
 
 fn open_rename_profile_window(owner: HWND, current_name: &str) {
-    // SAFETY: Queries current module instance handle.
-    let Ok(hmodule) = (unsafe { GetModuleHandleW(None) }) else {
-        return;
-    };
-    let hinstance = HINSTANCE(hmodule.0);
-    // SAFETY: Retrieves default GUI font stock object.
-    let font = unsafe { GetStockObject(DEFAULT_GUI_FONT) }.0 as isize;
-    let class_name = wide("OttoRenameProfileWindow");
-    let wc = WNDCLASSEXW {
-        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-        lpfnWndProc: Some(rename_wnd_proc),
-        hInstance: hinstance,
-        hbrBackground: HBRUSH((windows::Win32::Graphics::Gdi::COLOR_BTNFACE.0 + 1) as *mut _),
-        lpszClassName: PCWSTR(class_name.as_ptr()),
-        ..Default::default()
-    };
-    // SAFETY: Safe to call repeatedly; returns 0 if already registered.
-    let _ = unsafe { RegisterClassExW(&wc) };
-
-    let title = wide("Rename Profile");
-    // SAFETY: Creates a compact owned popup window for entering a new profile name.
-    let Ok(dlg) = (unsafe {
-        CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            PCWSTR(class_name.as_ptr()),
-            PCWSTR(title.as_ptr()),
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            320,
-            132,
-            Some(owner),
-            None,
-            Some(hinstance),
-            None,
-        )
-    }) else {
-        return;
-    };
-    // SAFETY: Stores owner HWND in rename dialog's `GWLP_USERDATA`.
-    unsafe { SetWindowLongPtrW(dlg, GWLP_USERDATA, owner.0 as isize) };
-
-    create_child(
-        "STATIC",
-        "New profile name:",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        14,
-        14,
-        260,
-        20,
-        dlg,
-        0,
-        hinstance,
-        font,
-    );
-    let edit = create_child(
-        "EDIT",
-        current_name,
-        WS_BORDER | WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        14,
-        36,
-        276,
-        24,
-        dlg,
-        ID_RENAME_EDIT,
-        hinstance,
-        font,
-    );
-    create_child(
-        "BUTTON",
-        "OK",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        130,
-        66,
+    let Some((dlg, hinstance)) = create_styled_dialog(
+        owner,
+        "OttoRenameProfileWindow",
+        "Rename Profile",
+        340,
+        158,
+        rename_wnd_proc,
         76,
-        24,
-        dlg,
+        None,
         ID_RENAME_OK,
-        hinstance,
-        font,
-    );
-    create_child(
-        "BUTTON",
-        "Cancel",
-        WS_TABSTOP,
-        WINDOW_EX_STYLE(0),
-        214,
-        66,
-        76,
-        24,
-        dlg,
         ID_RENAME_CANCEL,
+    ) else {
+        return;
+    };
+    let Some(chrome) = dialog_chrome_mut(dlg) else {
+        return;
+    };
+
+    chrome.add_label(dlg, hinstance, "New profile name", 18, 16, 288, 18, false);
+    let edit = chrome.add_edit(dlg, hinstance, current_name, ID_RENAME_EDIT, 24, 42, 276);
+    chrome.add_button(
+        dlg,
         hinstance,
-        font,
+        "Cancel",
+        ID_RENAME_CANCEL,
+        ButtonVariant::Ghost,
+        152,
+        86,
+        74,
+        28,
+    );
+    chrome.add_button(
+        dlg,
+        hinstance,
+        "OK",
+        ID_RENAME_OK,
+        ButtonVariant::Primary,
+        232,
+        86,
+        74,
+        28,
     );
 
-    // SAFETY: Focuses rename popup and its edit box so user can type immediately.
-    let _ = unsafe { SetForegroundWindow(dlg) };
-    let _ = unsafe { SetFocus(Some(edit)) };
+    finalize_styled_dialog(dlg, Some(edit));
 }
 
 fn open_picker_overlay(owner: HWND) {
