@@ -13,14 +13,14 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN,
-    VK_END, VK_HOME, VK_NEXT, VK_PRIOR, VK_UP,
+    VK_END, VK_ESCAPE, VK_HOME, VK_NEXT, VK_PRIOR, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, GWLP_USERDATA, GetClientRect,
     GetWindowLongPtrW, HMENU, IDC_ARROW, LoadCursorW, PostMessageW, RegisterClassExW,
-    SetWindowLongPtrW, WINDOW_EX_STYLE, WM_APP, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SIZE, WNDCLASSEXW,
-    WS_CHILD, WS_TABSTOP, WS_VISIBLE,
+    SetWindowLongPtrW, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SIZE,
+    WNDCLASSEXW, WS_CHILD, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::PCWSTR;
 
@@ -32,6 +32,13 @@ use super::model::{ThemePalette, infer_action_category, parse_action_row, strip_
 /// Posted to parent when selection changes in a [`CustomListView`].
 /// `wparam` = control ID, `lparam` = selected 0-based index.
 pub const WM_LIST_SELCHANGE: u32 = WM_APP + 5;
+
+/// Posted to parent when a row drag-and-drop reorder finishes in a reorderable [`CustomListView`].
+/// `wparam` = `from_index`, `lparam` = `to_index`.
+/// Uses `WM_APP + 8` because `WM_APP + 6` and `WM_APP + 7` are used by tooltip messages in `draw.rs`.
+pub const WM_LIST_REORDER: u32 = WM_APP + 8;
+
+const DRAG_THRESHOLD_PX: i32 = 5;
 
 const SCROLLBAR_W: i32 = 5;
 const SCROLLBAR_MARGIN: i32 = 4;
@@ -64,6 +71,11 @@ struct CustomListState {
     sb_dragging: bool,
     sb_drag_start_y: i32,
     sb_drag_start_scroll: i32,
+    reorderable: bool,
+    drag_from: Option<usize>,
+    drag_start_y: i32,
+    dragging: bool,
+    drop_slot: Option<usize>,
     tracking_mouse: bool,
     pal: ThemePalette,
     font_regular: HFONT,
@@ -184,6 +196,11 @@ pub fn create_custom_list(
         sb_dragging: false,
         sb_drag_start_y: 0,
         sb_drag_start_scroll: 0,
+        reorderable: false,
+        drag_from: None,
+        drag_start_y: 0,
+        dragging: false,
+        drop_slot: None,
         tracking_mouse: false,
         pal,
         font_regular,
@@ -242,6 +259,19 @@ pub fn set_list_selected(hwnd: HWND, sel: Option<usize>) {
 pub fn get_list_selected(hwnd: HWND) -> Option<usize> {
     // SAFETY: `hwnd` is a valid `OttoCustomListView` on the UI thread.
     unsafe { list_state_mut(hwnd) }.and_then(|st| st.selected)
+}
+
+/// Enables or disables drag-and-drop row reordering for this [`CustomListView`].
+pub fn set_list_reorderable(hwnd: HWND, enabled: bool) {
+    // SAFETY: `hwnd` is a valid `OttoCustomListView` on the UI thread.
+    if let Some(st) = unsafe { list_state_mut(hwnd) } {
+        st.reorderable = enabled;
+        if !enabled {
+            st.drag_from = None;
+            st.dragging = false;
+            st.drop_slot = None;
+        }
+    }
 }
 
 pub fn set_list_theme(
@@ -306,9 +336,12 @@ fn paint_custom_list(hwnd: HWND, st: &CustomListState) {
                         right: rect.right - right_pad,
                         bottom: y + rh - 1,
                     };
-                    if selected {
+                    let is_dragged = st.dragging && st.drag_from == Some(idx);
+                    if is_dragged {
+                        draw_rounded_box(mem_dc, row, 4.0, st.pal.control_hover_rgb, None);
+                    } else if selected {
                         draw_rounded_box(mem_dc, row, 4.0, st.pal.accent_subtle_rgb, None);
-                    } else if hovered {
+                    } else if hovered && !st.dragging {
                         draw_rounded_box(mem_dc, row, 4.0, st.pal.control_hover_rgb, None);
                     }
                     let mut text_w = utf16_vec(item);
@@ -318,7 +351,7 @@ fn paint_custom_list(hwnd: HWND, st: &CustomListState) {
                         right: row.right - 8,
                         bottom: row.bottom,
                     };
-                    let font = if selected {
+                    let font = if selected && !is_dragged {
                         st.font_semibold
                     } else {
                         st.font_regular
@@ -326,7 +359,9 @@ fn paint_custom_list(hwnd: HWND, st: &CustomListState) {
                     let old_font = SelectObject(mem_dc, HGDIOBJ(font.0));
                     SetTextColor(
                         mem_dc,
-                        COLORREF(if selected {
+                        COLORREF(if is_dragged {
+                            st.pal.disabled_fg_rgb
+                        } else if selected {
                             st.pal.fg_rgb
                         } else {
                             st.pal.muted_fg_rgb
@@ -436,6 +471,21 @@ fn paint_custom_list(hwnd: HWND, st: &CustomListState) {
             }
         }
 
+        if st.dragging
+            && let Some(slot) = st.drop_slot
+        {
+            let rh = st.kind.row_height();
+            let raw_y = (slot as i32) * rh - st.scroll_y - 1;
+            let line_y = raw_y.clamp(0, (h - 2).max(0));
+            let line_rect = RECT {
+                left: 6,
+                top: line_y,
+                right: (rect.right - right_pad - 2).max(8),
+                bottom: line_y + 2,
+            };
+            draw_rounded_box(mem_dc, line_rect, 1.0, st.pal.accent_rgb, None);
+        }
+
         if let Some(tr) = thumb {
             let thumb_rgb = if st.sb_hovered || st.sb_dragging {
                 st.pal.scrollbar_hover_rgb
@@ -510,6 +560,32 @@ unsafe extern "system" fn list_wnd_proc(
                             + ((dy as i64 * max_s as i64) / track_span as i64) as i32)
                             .clamp(0, max_s);
                         // SAFETY: Repaints dragged scroll position.
+                        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                    }
+                    return LRESULT(0);
+                }
+
+                if st.drag_from.is_some() {
+                    if !st.dragging && (y - st.drag_start_y).abs() >= DRAG_THRESHOLD_PX {
+                        st.dragging = true;
+                    }
+                    if st.dragging {
+                        let rh = st.kind.row_height();
+                        // Gently auto-scroll near top/bottom edges while dragging an overflowing list.
+                        let max_s = st.max_scroll(ch);
+                        if max_s > 0 {
+                            if y < 10 {
+                                st.scroll_y = (st.scroll_y - rh / 3).max(0);
+                            } else if y > ch - 10 {
+                                st.scroll_y = (st.scroll_y + rh / 3).min(max_s);
+                            }
+                        }
+                        let raw_slot = (y + st.scroll_y + rh / 2).max(0) / rh;
+                        let new_slot = (raw_slot as usize).min(st.items.len());
+                        if st.drop_slot != Some(new_slot) {
+                            st.drop_slot = Some(new_slot);
+                        }
+                        // SAFETY: Repaints dragged row highlight and insertion indicator line.
                         let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
                     }
                     return LRESULT(0);
@@ -590,6 +666,15 @@ unsafe extern "system" fn list_wnd_proc(
                 }
                 let idx = ((y + st.scroll_y) / st.kind.row_height()) as usize;
                 if y >= 0 && idx < st.items.len() {
+                    if st.reorderable {
+                        st.drag_from = Some(idx);
+                        st.drag_start_y = y;
+                        st.dragging = false;
+                        st.drop_slot = None;
+                        // SAFETY: Captures mouse until `WM_LBUTTONUP` or cancel.
+                        let _ = unsafe { SetCapture(hwnd) };
+                        return LRESULT(0);
+                    }
                     st.selected = Some(idx);
                     let owner = st.owner;
                     let cid = st.control_id;
@@ -608,56 +693,121 @@ unsafe extern "system" fn list_wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            // SAFETY: Releases scrollbar drag capture if active.
-            if let Some(st) = unsafe { list_state_mut(hwnd) }
-                && st.sb_dragging
-            {
+            // SAFETY: Releases scrollbar or row drag capture if active.
+            if let Some(st) = unsafe { list_state_mut(hwnd) } {
+                if st.sb_dragging {
+                    st.sb_dragging = false;
+                    // SAFETY: Balances `SetCapture`.
+                    let _ = unsafe { ReleaseCapture() };
+                    // SAFETY: Repaints resting scrollbar.
+                    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                } else if let Some(from) = st.drag_from.take() {
+                    let was_dragging = st.dragging;
+                    let slot_opt = st.drop_slot.take();
+                    st.dragging = false;
+                    // SAFETY: Balances `SetCapture`.
+                    let _ = unsafe { ReleaseCapture() };
+                    if was_dragging {
+                        if let Some(slot) = slot_opt {
+                            let to_index = if slot > from { slot - 1 } else { slot };
+                            if to_index != from && to_index < st.items.len() {
+                                let owner = st.owner;
+                                // SAFETY: Notifies parent to reorder profiles `(from -> to_index)`.
+                                let _ = unsafe {
+                                    PostMessageW(
+                                        Some(owner),
+                                        WM_LIST_REORDER,
+                                        WPARAM(from),
+                                        LPARAM(to_index as isize),
+                                    )
+                                };
+                            }
+                        }
+                        // SAFETY: Repaints resting state after drag ends.
+                        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                    } else if from < st.items.len() {
+                        st.selected = Some(from);
+                        let owner = st.owner;
+                        let cid = st.control_id;
+                        // SAFETY: Normal click-to-select when movement stayed below drag threshold.
+                        unsafe {
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                            let _ = PostMessageW(
+                                Some(owner),
+                                WM_LIST_SELCHANGE,
+                                WPARAM(cid),
+                                LPARAM(from as isize),
+                            );
+                        }
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            // SAFETY: Cancels any active drag cleanly if another window steals capture.
+            if let Some(st) = unsafe { list_state_mut(hwnd) } {
+                let had_state = st.sb_dragging || st.drag_from.is_some() || st.dragging;
                 st.sb_dragging = false;
-                // SAFETY: Balances `SetCapture`.
-                let _ = unsafe { ReleaseCapture() };
-                // SAFETY: Repaints resting scrollbar.
-                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                st.drag_from = None;
+                st.dragging = false;
+                st.drop_slot = None;
+                if had_state {
+                    // SAFETY: Repaints resting state after capture loss.
+                    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                }
             }
             LRESULT(0)
         }
         WM_KEYDOWN => {
             let vk = wparam.0 as u16;
-            // SAFETY: Keyboard navigation for accessibility.
-            if let Some(st) = unsafe { list_state_mut(hwnd) }
-                && !st.items.is_empty()
-            {
-                let cur = st.selected.unwrap_or(0);
-                let next = if vk == VK_UP.0 {
-                    cur.saturating_sub(1)
-                } else if vk == VK_DOWN.0 {
-                    (cur + 1).min(st.items.len() - 1)
-                } else if vk == VK_HOME.0 {
-                    0
-                } else if vk == VK_END.0 {
-                    st.items.len() - 1
-                } else if vk == VK_PRIOR.0 {
-                    cur.saturating_sub(5)
-                } else if vk == VK_NEXT.0 {
-                    (cur + 5).min(st.items.len() - 1)
-                } else {
-                    return LRESULT(0);
-                };
-                if st.selected != Some(next) {
-                    st.selected = Some(next);
-                    let mut rect = RECT::default();
-                    let owner = st.owner;
-                    let cid = st.control_id;
-                    // SAFETY: Scrolls selection into view, repaints, and notifies parent.
+            // SAFETY: Keyboard navigation and Esc drag cancellation.
+            if let Some(st) = unsafe { list_state_mut(hwnd) } {
+                if vk == VK_ESCAPE.0 && (st.drag_from.is_some() || st.dragging) {
+                    st.drag_from = None;
+                    st.dragging = false;
+                    st.drop_slot = None;
+                    // SAFETY: Balances `SetCapture` and repaints resting list.
                     unsafe {
-                        let _ = GetClientRect(hwnd, &mut rect);
-                        st.ensure_visible(next, rect.bottom - rect.top);
+                        let _ = ReleaseCapture();
                         let _ = InvalidateRect(Some(hwnd), None, false);
-                        let _ = PostMessageW(
-                            Some(owner),
-                            WM_LIST_SELCHANGE,
-                            WPARAM(cid),
-                            LPARAM(next as isize),
-                        );
+                    }
+                    return LRESULT(0);
+                }
+                if !st.items.is_empty() {
+                    let cur = st.selected.unwrap_or(0);
+                    let next = if vk == VK_UP.0 {
+                        cur.saturating_sub(1)
+                    } else if vk == VK_DOWN.0 {
+                        (cur + 1).min(st.items.len() - 1)
+                    } else if vk == VK_HOME.0 {
+                        0
+                    } else if vk == VK_END.0 {
+                        st.items.len() - 1
+                    } else if vk == VK_PRIOR.0 {
+                        cur.saturating_sub(5)
+                    } else if vk == VK_NEXT.0 {
+                        (cur + 5).min(st.items.len() - 1)
+                    } else {
+                        return LRESULT(0);
+                    };
+                    if st.selected != Some(next) {
+                        st.selected = Some(next);
+                        let mut rect = RECT::default();
+                        let owner = st.owner;
+                        let cid = st.control_id;
+                        // SAFETY: Scrolls selection into view, repaints, and notifies parent.
+                        unsafe {
+                            let _ = GetClientRect(hwnd, &mut rect);
+                            st.ensure_visible(next, rect.bottom - rect.top);
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                            let _ = PostMessageW(
+                                Some(owner),
+                                WM_LIST_SELCHANGE,
+                                WPARAM(cid),
+                                LPARAM(next as isize),
+                            );
+                        }
                     }
                 }
             }

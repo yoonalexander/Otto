@@ -1304,6 +1304,15 @@ impl AppController {
         Ok(())
     }
 
+    /// Reorders a profile in the sidebar list without changing the active profile or run state.
+    pub fn reorder_profile(&mut self, from: usize, to: usize) -> Result<(), AppError> {
+        self.profiles
+            .reorder_profile(from, to)
+            .map_err(AppError::Profile)?;
+        self.persist_if_enabled();
+        Ok(())
+    }
+
     /// Exports the active profile to `path`.
     pub fn export_active_profile_to_path(
         &mut self,

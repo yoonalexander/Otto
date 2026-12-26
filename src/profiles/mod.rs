@@ -284,6 +284,23 @@ impl ProfileStore {
         Ok(&self.profiles[pos])
     }
 
+    /// Moves the profile at index `from` to index `to`, preserving `active_profile_id`.
+    /// Returns the resulting index (`Ok(from)` when `from == to`).
+    pub fn reorder_profile(&mut self, from: usize, to: usize) -> Result<usize, ProfileError> {
+        let len = self.profiles.len();
+        if from >= len || to >= len {
+            return Err(ProfileError::NotFound {
+                id: ProfileId(format!("index-{from}->{to}")),
+            });
+        }
+        if from == to {
+            return Ok(from);
+        }
+        let moved = self.profiles.remove(from);
+        self.profiles.insert(to, moved);
+        Ok(to)
+    }
+
     /// Returns a unique case-insensitive profile name derived from `base_name`
     /// (e.g. `"Default (copy)"`, `"Default (copy 2)"`, or `"Keep Active (2)"`).
     pub fn unique_name_with_suffix(&self, base_name: &str, suffix: &str) -> String {
@@ -555,5 +572,42 @@ mod tests {
             );
         }
         store.validate().unwrap();
+    }
+
+    #[test]
+    fn reorder_profile_moves_items_preserves_active_and_checks_bounds() {
+        let mut store = ProfileStore::default_store();
+        let p2 = store.create_profile("Second", vec![]).unwrap();
+        let p3 = store.create_profile("Third", vec![]).unwrap();
+        store.select_profile(&p2).unwrap();
+
+        fn names(s: &ProfileStore) -> Vec<&str> {
+            s.profiles.iter().map(|p| p.name.as_str()).collect()
+        }
+        assert_eq!(names(&store), vec!["Default", "Second", "Third"]);
+
+        // Move down: 0 -> 2
+        assert_eq!(store.reorder_profile(0, 2).unwrap(), 2);
+        assert_eq!(names(&store), vec!["Second", "Third", "Default"]);
+        assert_eq!(store.active_profile_id, p2);
+
+        // Move up: 2 -> 0
+        assert_eq!(store.reorder_profile(2, 0).unwrap(), 0);
+        assert_eq!(names(&store), vec!["Default", "Second", "Third"]);
+        assert_eq!(store.active_profile_id, p2);
+
+        // Same index is a no-op
+        assert_eq!(store.reorder_profile(1, 1).unwrap(), 1);
+        assert_eq!(names(&store), vec!["Default", "Second", "Third"]);
+
+        // Select third and move it up to confirm active ID follows
+        store.select_profile(&p3).unwrap();
+        assert_eq!(store.reorder_profile(2, 0).unwrap(), 0);
+        assert_eq!(store.active_profile_id, p3);
+        assert_eq!(store.active_profile().name, "Third");
+
+        // Out-of-bounds rejected cleanly
+        assert!(store.reorder_profile(3, 0).is_err());
+        assert!(store.reorder_profile(0, 3).is_err());
     }
 }

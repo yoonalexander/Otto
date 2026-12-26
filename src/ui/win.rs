@@ -97,8 +97,9 @@ use super::model::{
     SAMPLE_MODES, ThemeMode, format_pixel_condition_badge, format_target_app_badge,
 };
 use super::scroll::{
-    ListKind, WM_LIST_SELCHANGE, create_custom_list, create_custom_log, get_list_selected,
-    set_list_items, set_list_selected, set_list_theme, set_log_text, set_log_theme,
+    ListKind, WM_LIST_REORDER, WM_LIST_SELCHANGE, create_custom_list, create_custom_log,
+    get_list_selected, set_list_items, set_list_reorderable, set_list_selected, set_list_theme,
+    set_log_text, set_log_theme,
 };
 
 /// Posted by the hotkey forwarder thread when a registered global hotkey fires.
@@ -4036,6 +4037,18 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
+        WM_LIST_REORDER => {
+            if let Some(st) = window_state_mut(hwnd) {
+                let from = wparam.0;
+                let to = lparam.0.max(0) as usize;
+                if let Err(err) = st.controller.reorder_profile(from, to) {
+                    show_error(st, err.to_string());
+                } else {
+                    sync_ui(st);
+                }
+            }
+            LRESULT(0)
+        }
         WM_TOOLTIP_HOVER => {
             if let Some(st) = window_state_mut(hwnd) {
                 let btn = HWND(wparam.0 as *mut _);
@@ -4777,6 +4790,7 @@ pub fn run_app() -> Result<(), String> {
         font_semibold,
         font_small,
     );
+    set_list_reorderable(profile_cb, true);
 
     let guards_hdr_hwnd = create_child(
         "STATIC",
