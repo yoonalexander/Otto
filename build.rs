@@ -4,7 +4,7 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/otto.rc");
-    println!("cargo:rerun-if-changed=assets/otto-app-icon.ico");
+    println!("cargo:rerun-if-changed=assets/otto-app-icon-compact.ico");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -23,7 +23,7 @@ fn main() {
         .arg(&rc_path)
         .status()
         .unwrap_or_else(|err| {
-            panic!("failed to run {rc} to embed assets/otto-app-icon.ico: {err}")
+            panic!("failed to run {rc} to embed assets/otto-app-icon-compact.ico: {err}")
         });
 
     assert!(status.success(), "{rc} failed with status {status}");
