@@ -19,7 +19,7 @@
 
 <p align="center">
   <a href="https://github.com/yoonalexander/Otto/releases/latest">
-    <img src="./assets/screenshots/otto-dark.png" width="100%" alt="Otto running on Windows in dark mode with profiles, actions, editor, and activity log" />
+    <img src="./assets/screenshots/otto-dark-hero.png" width="100%" alt="Otto running on Windows in dark mode with profiles, actions, editor, and activity log" />
   </a>
 </p>
 
@@ -41,7 +41,7 @@ It ships as a single standalone **`Otto.exe`** (`842 KiB`) built in Rust on nati
 <summary>Light mode screenshot</summary>
 
 <p align="center">
-  <img src="./assets/screenshots/otto-light.png" width="100%" alt="Otto running on Windows in light mode" />
+  <img src="./assets/screenshots/otto-light-hero.png" width="100%" alt="Otto running on Windows in light mode" />
 </p>
 
 </details>
