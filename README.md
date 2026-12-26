@@ -1,71 +1,117 @@
-# Otto
+<p align="center">
+  <a href="https://github.com/yoonalexander/Otto/releases/latest">
+    <img src="./assets/otto-app-icon-compact.png" width="80" height="80" alt="Otto logo" />
+  </a>
+</p>
 
-Lightweight, offline native Windows utility for automating keyboard and mouse input: auto-clicker, auto-key presser, ordered sequences, and scheduled routines in a single standalone **`Otto.exe`** (`~842 KiB`, zero external GUI/network/async crates).
+<h1 align="center">Otto</h1>
 
-![Otto Dark Mode](assets/screenshots/otto-dark.png)
+<p align="center">Lightweight, offline keyboard and mouse automation for Windows.</p>
+
+<p align="center">
+  <a href="https://github.com/yoonalexander/Otto/releases/latest"><strong>Download</strong></a> ·
+  <a href="./FEATURES.md">Features</a> ·
+  <a href="./docs/BENCHMARKS.md">Benchmarks</a> ·
+  <a href="./docs/ARCHITECTURE.md">Architecture</a> ·
+  <a href="./ROADMAP.md">Roadmap</a> ·
+  <a href="https://github.com/yoonalexander/Otto/issues">Issues</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/yoonalexander/Otto/releases/latest">
+    <img src="./assets/screenshots/otto-dark.png" width="100%" alt="Otto running on Windows in dark mode with profiles, actions, editor, and activity log" />
+  </a>
+</p>
+
+Otto automates repetitive keyboard presses, shortcuts, mouse clicks, scrolls, and timed sequences without scripting. Configure an action in seconds, leave it running quietly in your system tray, and stop it instantly with a global hotkey.
+
+It ships as a single standalone **`Otto.exe`** (`842 KiB`) built in Rust on native Win32—no runtime installer, no browser engine, no internet connection, and no administrator rights.
+
+## What you get
+
+- **Keyboard and mouse in one place.** 121 keyboard identities (including multimedia keys and left/right modifiers), chords, mouse buttons (Left, Right, Middle, X1, X2), multi-click, scrolling, cursor moves, fixed or relative coordinates, and privacy-safe Unicode text typing (never logged).
+- **Three automation modes.** Drift-free monotonic **Interval**, ordered **Sequence**, and calendar **Scheduled** (`Once`, `Daily`, `Weekdays`, DST and missed-run safe), plus `Before`/`After` action chaining with cycle detection.
+- **Built for safety.** Customizable global hotkeys (`F8` Start/Pause/Resume, `F9` Emergency Stop via `RegisterHotKey`—no global hooks), held-input tracking and partial-dispatch cleanup, runtime `restore_cursor`, single-instance protection, and auto-stop on sleep or session lock.
+- **Smart guards.** Hook-free **Target App** focus guard, window-relative coordinates, and **Pixel Color** conditions so actions only fire when you want them to.
+- **Portable and resilient.** Profiles with rename, duplicate, drag-and-drop reordering, starter templates, import/export, Undo/Redo, and atomic JSON saves with `.bak` recovery.
+- **Actually lightweight.** `842 KiB` executable, `251 ms` cold start, `16.84 MB` idle RAM, `21 µs` max cancel request latency. We measure it and treat bloat as a bug.
+- **Local and open.** Zero telemetry, zero accounts, zero network crates. Source code is MIT licensed.
 
 <details>
-<summary>Light Mode screenshot</summary>
+<summary>Light mode screenshot</summary>
 
-![Otto Light Mode](assets/screenshots/otto-light.png)
+<p align="center">
+  <img src="./assets/screenshots/otto-light.png" width="100%" alt="Otto running on Windows in light mode" />
+</p>
 
 </details>
 
-## Features
-- **Keyboard & Mouse Automation:** 121 keyboard identities (113 keys including multimedia + 8 left/right modifiers), keyboard chords, left/right/middle/X1/X2 mouse buttons, multi-click, scrolling, cursor movement, fixed/relative positions, runtime `restore_cursor` (skips if you move the mouse), and privacy-safe Unicode text typing (`KEYEVENTF_UNICODE`, never logged).
-- **Three Modes:** Drift-free monotonic **Interval**, ordered **Sequence**, and calendar **Scheduled** (`Once` / `Daily` / `Weekdays`, DST & missed-run safe) plus `Before`/`After` action chaining with cycle detection.
-- **Safety & Guards:** Customizable global hotkeys (`F8` Start/Pause/Resume, `F9` Emergency Stop via `RegisterHotKey`, zero global hooks), conflict checking, held-input tracking & partial-dispatch cleanup, `SingleInstanceGuard`, hook-free **Target App** focus guard, hook-free **Pixel Color** condition, and sleep/session-lock auto-stop.
-- **Modern Native Win32 UI:** Integrated custom title bar with bare GDI+ vector logo, Dark & Light themes with smooth cross-fade transition, collapsible sidebar with drag-and-drop profile reordering, custom scrollable dropdowns, recessed input wells, pill toggle switches, Undo/Redo (`50` steps), live stats bar, and system tray operation.
-- **Portable & Resilient Profiles:** Profile CRUD, rename, duplicate, starter templates, import/export, atomic JSON saves with `.bak` crash recovery.
+## Install
 
-Full feature list: [FEATURES.md](FEATURES.md).
+### Download
 
-## Principles
-Lightweight, simple, reliable, safe, fully offline, zero telemetry, zero accounts, no administrator rights, no paid dependencies. Licensed under [MIT](LICENSE).
+Grab the latest standalone `Otto.exe` or portable ZIP from [Releases](https://github.com/yoonalexander/Otto/releases/latest) (Windows 10 22H2 / Windows 11, x64).
 
-## Supported Systems
-Windows 10 22H2 and Windows 11 (x64).
+- **Default config:** `%LOCALAPPDATA%\Otto\config.json`
+- **Portable mode:** Create an empty file named `portable.flag` next to `Otto.exe`, and Otto stores `config.json` beside the executable instead. Otto never silently switches between modes.
 
-## Configuration Storage
-- **Default:** `%LOCALAPPDATA%\Otto\config.json`
-- **Portable mode:** Create an empty file named `portable.flag` next to `Otto.exe`; configuration is then stored in `config.json` beside the executable.
-- Otto never silently switches between default and portable storage. If the chosen directory is unwritable, Otto continues with in-memory settings and warns the user.
+### Build from source
 
-## Measured v0.1.0 Release Footprint
-| Metric | Measured |
-| --- | --- |
-| Release `Otto.exe` size | **`862,208 bytes`** (`842.0 KiB`) |
-| Cold startup (`MainWindowHandle`) | **`251 ms`** |
-| Visible idle RAM (`WorkingSet64`) | **`16.84 MB`** |
-| Max cancel latency (request / ack / cleanup) | **`21 µs` / `167 µs` / `20 µs`** |
-| `cargo audit` (16 deps) | **0 vulnerabilities** |
-
-See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for full details and methodology.
-
-## Building from Source
 Requires Rust stable (`x86_64-pc-windows-msvc`) and Visual Studio 2022 Build Tools (`rc.exe` / `link.exe`):
+
 ```powershell
 cargo build --release --locked
 ```
+
 Output: `target\release\Otto.exe`.
 
-Standard verification suite:
+Run the verification suite (default tests never generate real keyboard or mouse input):
+
 ```powershell
 .\scripts\check.ps1
 ```
-Default test commands (`cargo test`, `cargo test --all-features`) **never** generate real keyboard or mouse input.
 
-## Known Limitations
-- Windows blocks synthetic input into elevated windows (unless Otto is also elevated), the lock screen / UAC secure desktop, and apps that reject injected input. Otto does not attempt to bypass these boundaries.
-- A successful `SendInput` call means Windows accepted the events, not that the target application processed them.
-- `Otto.exe` is unsigned (no paid code-signing certificate), so Microsoft Defender SmartScreen may warn on first run. Verify the download source and SHA-256 checksum; do not disable Windows protections.
-- Abrupt process termination (`TerminateProcess`, power loss, OS crash) cannot run application-level held-input cleanup.
+## "Wait, what are you selling me?"
+
+Nothing. Simple auto-clickers are too limited, full scripting frameworks like AutoHotkey make you maintain scripts for everyday tasks, and Electron apps burn hundreds of megabytes just to press a key every ten seconds.
+
+Otto is built to do one job reliably: fast, local, predictable desktop automation in a tiny native Windows binary you can trust and understand.
+
+## Performance
+
+Measured on the v0.1.0 release build (`windows = "0.62.2"` only, zero third-party GUI/async/network crates):
+
+| Metric | Measured |
+| --- | --- |
+| Release `Otto.exe` | `862,208 bytes` (`842.0 KiB`) |
+| Cold startup (`MainWindowHandle`) | `251 ms` |
+| Idle working set (`WorkingSet64`) | `16.84 MB` |
+| Max cancel latency (request / ack / cleanup) | `21 µs` / `167 µs` / `20 µs` |
+| `cargo audit` (16 deps) | `0` vulnerabilities |
+
+Full methodology and integration results live in [docs/BENCHMARKS.md](./docs/BENCHMARKS.md).
 
 ## Documentation
-- [FEATURES.md](FEATURES.md) – detailed user feature inventory
-- [docs/BENCHMARKS.md](docs/BENCHMARKS.md) – measured release benchmarks & audit
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) – architecture, cancellation & safety contracts
-- [docs/TESTING.md](docs/TESTING.md) – testing strategy & isolation rules
-- [docs/DESIGN.md](docs/DESIGN.md) – product & technical design specification
-- [ROADMAP.md](ROADMAP.md) – implementation status
-- [AGENTS.md](AGENTS.md) – contributor & AI agent conventions
+
+- [Features](./FEATURES.md)
+- [Benchmarks & audit](./docs/BENCHMARKS.md)
+- [Architecture & safety contracts](./docs/ARCHITECTURE.md)
+- [Testing strategy](./docs/TESTING.md)
+- [Design specification](./docs/DESIGN.md)
+- [Roadmap](./ROADMAP.md)
+- [Release notes (v0.1.0)](./docs/RELEASE_NOTES_v0.1.0.md)
+
+## Known limitations
+
+- Windows blocks synthetic input into elevated windows (unless Otto is also elevated), the lock screen / UAC secure desktop, and apps that reject injected input. Otto does not attempt to bypass these boundaries.
+- A successful `SendInput` call means Windows accepted the events, not that the target application processed them.
+- `Otto.exe` is unsigned (no paid code-signing certificate), so Microsoft Defender SmartScreen may warn on first launch. Verify the download source and published SHA-256 checksum; do not disable Windows protections.
+- Abrupt process termination (`TerminateProcess`, power loss, OS crash) cannot run application-level held-input cleanup.
+
+## Contributing
+
+Read [AGENTS.md](./AGENTS.md) before opening a pull request. Small, focused fixes are the easiest to review and merge.
+
+## License
+
+The source code in this repository is licensed under the [MIT License](./LICENSE).
