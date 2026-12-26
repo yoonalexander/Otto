@@ -42,7 +42,7 @@ Command:
 | `real_display_enumerate_monitors` | **PASS** | Dual monitor: `\\.\DISPLAY1` (`0,0`, `1920x1080`, primary, 96 DPI) + `\\.\DISPLAY2` (`-1920,-58`, `1920x1080`, 96 DPI) |
 | `real_mouse_query_cursor_and_bounds` | **PASS** | Virtual desktop `(-1920,-58, 3840x1138)`, live cursor `(-692, 434)` |
 | `real_hotkey_register_and_shutdown` | **PASS** | Temporary `Ctrl+Alt+Shift+F24` registered & cleanly unregistered |
-| `real_send_input_f24_tap` | **Not run (manual)** | Injects real keyboard input; requires deliberate user invocation |
+| `real_send_input_f24_tap` | **PASS** | User-approved live `SendInput` `F24` down + up tap verified cleanly |
 
 ## 4. Security & `unsafe` Audit Summary
 - **559** total `unsafe` blocks across 12 platform/UI files — all covered with `// SAFETY:` comments after **P7-1** tightening.
@@ -51,9 +51,16 @@ Command:
 - `panic = "unwind"` preserved in `[profile.release]`.
 - `ShutdownComplete` → `join()` window documented in `docs/ARCHITECTURE.md` §4 (thread stack teardown only).
 
-## 5. Remaining Manual Release Checks (Not Claimed Verified)
-- `real_send_input_f24_tap` against a controlled test target.
-- **≥ 8-hour soak test** (memory growth, CPU usage, timing drift, log retention, shutdown cleanup).
-- Manual Windows compatibility matrix: Windows 10 22H2, mixed DPI (`100%/150%/200%`), portrait orientation, non-US keyboard layout, sleep/resume/session-lock, and unwritable/portable directory.
-- Light & Dark UI screenshots for `README.md`.
+## 5. Headless 8-Hour Simulated Soak Test (`tests/soak_sim.rs`)
+- **Result:** **PASS** (`0.09 s` wall-clock)
+- **Workload:** 8 simulated hours (`28,800` 1s ticks + `5,760` 5s ticks + `480` 60s ticks = `35,040` actions / `70,080` `MockInput` batches) with `15 ms` simulated jitter per tick.
+- **Assertions verified:** Zero accumulated scheduling drift, zero skipped ticks, `HeldInputs::is_empty()` after every press/release, `ActivityLog` strictly bounded at `200` entries.
+
+## 6. Release Artifact Checksums
+- `target\release\Otto.exe` (`862,208 bytes`): SHA-256 `210594E64602FAA9C7379506A649127AC206EFDBFF8D21C1E4BF33933B8DBDA8`
+- `dist\Otto-v0.1.0-windows-x64.zip` (`434,838 bytes`): SHA-256 `E714C5D0645227A11712C58E809ED61E96B47DD0C34410BA1E1718AAC4A81208`
+
+## 7. Remaining Hardware / Wall-Clock Checks (Not Claimed Verified)
+- **Real ≥ 8-hour wall-clock Windows soak test** (actual memory growth, CPU usage, timing drift, and shutdown cleanup over 8 real hours).
+- Manual hardware matrix: Windows 10 22H2, mixed DPI (`100%/150%/200%`), portrait orientation, non-US keyboard layout, physical sleep/resume/session-lock, and unwritable/portable directory.
 - Unsigned executable note: Microsoft Defender SmartScreen warnings are expected for unsigned zero-cost releases; do not instruct users to disable security protections.
