@@ -31,26 +31,26 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_OWNERDRAW, BeginDeferWindowPos,
     CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
-    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, EndDeferWindowPos, GWLP_USERDATA,
-    GetClientRect, GetDlgItem, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HDWP,
-    HICON, HMENU, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT,
-    HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_CROSS, IDI_APPLICATION, IMAGE_ICON,
-    IsWindowVisible, IsZoomed, KillTimer, LR_DEFAULTSIZE, LWA_ALPHA, LoadCursorW, LoadIconW,
-    LoadImageW, MB_ICONINFORMATION, MB_OK, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, MessageBoxW,
-    NCCALCSIZE_PARAMS, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
-    TPM_LEFTALIGN, TPM_TOPALIGN, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_DRAWITEM, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOVE, WM_NCCALCSIZE,
-    WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT,
-    WM_SETREDRAW, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN,
-    WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED,
-    WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
-    WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyMenu, DestroyWindow,
+    DispatchMessageW, ES_AUTOHSCROLL, EndDeferWindowPos, GWLP_USERDATA, GetClientRect, GetDlgItem,
+    GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HDWP, HMENU, HTBOTTOM,
+    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
+    HTTOPRIGHT, IDC_ARROW, IDC_CROSS, IDI_APPLICATION, IsWindowVisible, IsZoomed, KillTimer,
+    LWA_ALPHA, LoadCursorW, LoadIconW, MB_ICONINFORMATION, MB_OK, MF_SEPARATOR, MF_STRING,
+    MINMAXINFO, MSG, MessageBoxW, NCCALCSIZE_PARAMS, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
+    PBT_APMSUSPEND, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER,
+    SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW,
+    SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_TOPALIGN, TrackPopupMenu, TranslateMessage,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_DRAWITEM,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SETREDRAW, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER,
+    WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+    WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL,
+    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::PCWSTR;
 
@@ -352,7 +352,6 @@ struct AppWindowState {
     sidebar_anim_from: i32,
     sidebar_anim_to: i32,
     sidebar_anim_start: Option<Instant>,
-    title_icon: HICON,
     font_regular: HFONT,
     font_semibold: HFONT,
     font_small: HFONT,
@@ -4396,7 +4395,6 @@ unsafe extern "system" fn wnd_proc(
                         mem_dc,
                         m,
                         &pal,
-                        st.title_icon,
                         pixel_color,
                         st.log_visible,
                         &st.edit_hwnds,
@@ -4467,11 +4465,6 @@ unsafe extern "system" fn wnd_proc(
                     fade.cancel();
                 }
                 st.tooltip.destroy();
-                if !st.title_icon.0.is_null() {
-                    // SAFETY: Frees our 20x20 title-bar icon loaded via `LoadImageW`.
-                    let _ = unsafe { DestroyIcon(st.title_icon) };
-                    st.title_icon = HICON::default();
-                }
                 if let Some(hotkeys) = st.hotkey_thread.take() {
                     hotkeys.shutdown();
                 }
@@ -4742,20 +4735,6 @@ pub fn run_app() -> Result<(), String> {
         f_reg,
     );
     sidebar_statics.push(breadcrumb_hwnd.0 as isize);
-
-    // SAFETY: Loads embedded app icon (MAKEINTRESOURCEW(1)) at crisp 20x20 for title bar.
-    let title_icon = unsafe {
-        LoadImageW(
-            Some(hinstance),
-            PCWSTR(std::ptr::without_provenance::<u16>(1)),
-            IMAGE_ICON,
-            20,
-            20,
-            LR_DEFAULTSIZE,
-        )
-    }
-    .map(|h| HICON(h.0))
-    .unwrap_or_default();
 
     let btn_cap_min = make_owner_btn("", ID_BTN_CAPTION_MIN);
     let btn_cap_max = make_owner_btn("", ID_BTN_CAPTION_MAX);
@@ -5301,7 +5280,6 @@ pub fn run_app() -> Result<(), String> {
         sidebar_anim_from: SIDEBAR_W,
         sidebar_anim_to: SIDEBAR_W,
         sidebar_anim_start: None,
-        title_icon,
         font_regular,
         font_semibold,
         font_small,

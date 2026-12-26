@@ -20,24 +20,26 @@ use windows::Win32::Graphics::Gdi::{
     SRCCOPY, ScreenToClient, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::Graphics::GdiPlus::{
-    DashCapFlat, FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC,
-    GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics,
-    GdipDeletePath, GdipDeletePen, GdipDrawEllipse, GdipDrawLine, GdipDrawPath, GdipFillEllipse,
-    GdipFillPath, GdipSetPenLineCap197819, GdipSetPenLineJoin, GdipSetSmoothingMode,
-    GdiplusShutdown, GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpPath, GpPen,
-    GpSolidFill, LineCapRound, LineJoinRound, SmoothingModeAntiAlias, Status, UnitPixel,
+    DashCapFlat, FillModeAlternate, GdipAddPathArc, GdipAddPathBezier, GdipAddPathEllipse,
+    GdipAddPathLine, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1,
+    GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen,
+    GdipDrawEllipse, GdipDrawLine, GdipDrawPath, GdipFillEllipse, GdipFillPath,
+    GdipSetPenLineCap197819, GdipSetPenLineJoin, GdipSetPixelOffsetMode, GdipSetSmoothingMode,
+    GdipStartPathFigure, GdiplusShutdown, GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics,
+    GpPath, GpPen, GpSolidFill, LineCapRound, LineJoinRound, PixelOffsetModeHighQuality,
+    SmoothingModeAntiAlias, Status, UnitPixel,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, CallWindowProcW, CreateWindowExW, DI_NORMAL,
-    DefWindowProcW, DestroyWindow, DrawIconEx, GWLP_USERDATA, GWLP_WNDPROC, GetClientRect,
-    GetParent, GetPropW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HICON, IsIconic,
-    IsWindowVisible, LWA_ALPHA, PostMessageW, RegisterClassExW, RemovePropW, SW_HIDE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetLayeredWindowAttributes, SetPropW,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_APP, WM_ERASEBKGND, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WNDPROC, WS_DISABLED, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, CallWindowProcW, CreateWindowExW, DefWindowProcW,
+    DestroyWindow, GWLP_USERDATA, GWLP_WNDPROC, GetClientRect, GetParent, GetPropW,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsIconic, IsWindowVisible, LWA_ALPHA,
+    PostMessageW, RegisterClassExW, RemovePropW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetLayeredWindowAttributes, SetPropW, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, WM_APP, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT,
+    WNDCLASSEXW, WNDPROC, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -723,10 +725,236 @@ pub fn paint_edit_well(hdc: HDC, edit_rect: RECT, pal: &ThemePalette, focused: b
     draw_rounded_box(hdc, well, 5.0, pal.control_bg_rgb, border);
 }
 
+/// Renders Otto's bare monochromatic vector logo directly from `assets/otto-icon-compact.svg`
+/// (`viewBox="0 0 512 512"`, `fill-rule="evenodd"`) using anti-aliased GDI+ paths with zero box.
+pub fn draw_otto_logo(hdc: HDC, x: f32, y: f32, size: f32, color_rgb: u32) {
+    if size <= 1.0 {
+        return;
+    }
+    let scale = size / 512.0;
+    let tx = |px: f32| x + px * scale;
+    let ty = |py: f32| y + py * scale;
+
+    type Pt = (f32, f32);
+
+    // Outer scalloped 15-point gear contour: alternating Q(ctrl, end) and L(end).
+    const OUTER_START: Pt = (246.67, 21.74);
+    const OUTER_QL: &[(Pt, Pt, Pt)] = &[
+        ((256.00, 12.59), (265.33, 21.74), (290.13, 56.74)),
+        ((296.17, 67.03), (305.86, 60.09), (342.76, 38.20)),
+        ((355.00, 33.63), (359.80, 45.79), (368.22, 87.85)),
+        ((369.55, 99.71), (381.24, 97.31), (423.85, 92.32)),
+        ((436.89, 93.13), (436.33, 106.18), (426.91, 148.04)),
+        ((423.31, 159.41), (434.96, 161.97), (475.91, 174.74)),
+        ((487.50, 180.78), (481.67, 192.48), (456.05, 226.89)),
+        ((448.13, 235.81), (457.73, 242.88), (489.95, 271.21)),
+        ((498.08, 281.44), (488.00, 289.76), (450.60, 310.77)),
+        ((439.73, 315.70), (445.63, 326.07), (463.54, 365.05)),
+        ((466.80, 377.71), (454.21, 381.21), (411.49, 385.19)),
+        ((399.57, 385.27), (400.73, 397.14), (401.24, 440.04)),
+        ((399.07, 452.92), (386.15, 451.00), (345.51, 437.26)),
+        ((334.58, 432.49), (330.81, 443.81), (313.83, 483.20)),
+        ((306.61, 494.09), (295.58, 487.08), (264.04, 458.00)),
+        ((256.00, 449.19), (247.96, 458.00), (216.42, 487.08)),
+        ((205.39, 494.09), (198.17, 483.20), (181.19, 443.81)),
+        ((177.42, 432.49), (166.49, 437.26), (125.85, 451.00)),
+        ((112.93, 452.92), (110.76, 440.04), (111.27, 397.14)),
+        ((112.43, 385.27), (100.51, 385.19), (57.79, 381.21)),
+        ((45.20, 377.71), (48.46, 365.05), (66.37, 326.07)),
+        ((72.27, 315.70), (61.40, 310.77), (24.00, 289.76)),
+        ((13.92, 281.44), (22.05, 271.21), (54.27, 242.88)),
+        ((63.87, 235.81), (55.95, 226.89), (30.33, 192.48)),
+        ((24.50, 180.78), (36.09, 174.74), (77.04, 161.97)),
+        ((88.69, 159.41), (85.09, 148.04), (75.67, 106.18)),
+        ((75.11, 93.13), (88.15, 92.32), (130.76, 97.31)),
+        ((142.45, 99.71), (143.78, 87.85), (152.20, 45.79)),
+        ((157.00, 33.63), (169.24, 38.20), (206.14, 60.09)),
+    ];
+    const OUTER_LAST_Q: (Pt, Pt) = ((215.83, 67.03), (221.87, 56.74));
+
+    // Inner 5-lobed cutout: each lobe has C, Q, C, and a CCW circular arc (r = 143.96 @ 256,256).
+    const INNER_START: Pt = (304.05, 120.30);
+    const INNER_LOBES: &[[Pt; 9]] = &[
+        [
+            (290.71, 115.57),
+            (274.62, 129.93),
+            (264.51, 140.08),
+            (256.00, 149.21),
+            (247.49, 140.08),
+            (237.38, 129.93),
+            (221.29, 115.57),
+            (207.95, 120.30),
+            (141.79, 168.36),
+        ],
+        [
+            (133.17, 179.60),
+            (141.85, 199.34),
+            (148.39, 212.08),
+            (154.44, 223.00),
+            (143.13, 228.28),
+            (130.34, 234.75),
+            (111.72, 245.61),
+            (112.09, 259.77),
+            (137.36, 337.54),
+        ],
+        [
+            (145.38, 349.21),
+            (166.83, 347.05),
+            (180.98, 344.78),
+            (193.23, 342.39),
+            (194.75, 354.78),
+            (196.96, 368.94),
+            (201.54, 390.01),
+            (215.11, 394.03),
+            (296.89, 394.03),
+        ],
+        [
+            (310.46, 390.01),
+            (315.04, 368.94),
+            (317.25, 354.78),
+            (318.77, 342.39),
+            (331.02, 344.78),
+            (345.17, 347.05),
+            (366.62, 349.21),
+            (374.64, 337.54),
+            (399.91, 259.77),
+        ],
+        [
+            (400.28, 245.61),
+            (381.66, 234.75),
+            (368.87, 228.28),
+            (357.56, 223.00),
+            (363.61, 212.08),
+            (370.15, 199.34),
+            (378.83, 179.60),
+            (370.21, 168.36),
+            (304.05, 120.30),
+        ],
+    ];
+
+    // Five circular dot cutouts (r = 20.65).
+    const DOTS: &[(f32, f32)] = &[
+        (256.00, 95.52),
+        (408.63, 206.41),
+        (350.33, 385.83),
+        (161.67, 385.83),
+        (103.37, 206.41),
+    ];
+
+    let mut g: *mut GpGraphics = std::ptr::null_mut();
+    // SAFETY: Creates GDI+ graphics, path, and solid brush over valid `hdc`, draws, and deletes all.
+    unsafe {
+        if GdipCreateFromHDC(hdc, &mut g) != Status(0) || g.is_null() {
+            return;
+        }
+        let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        let _ = GdipSetPixelOffsetMode(g, PixelOffsetModeHighQuality);
+
+        let mut path: *mut GpPath = std::ptr::null_mut();
+        if GdipCreatePath(FillModeAlternate, &mut path) == Status(0) && !path.is_null() {
+            let add_quad = |path: *mut GpPath,
+                            (sx, sy): (f32, f32),
+                            (qx, qy): (f32, f32),
+                            (ex, ey): (f32, f32)| {
+                let c1x = sx + (2.0 / 3.0) * (qx - sx);
+                let c1y = sy + (2.0 / 3.0) * (qy - sy);
+                let c2x = ex + (2.0 / 3.0) * (qx - ex);
+                let c2y = ey + (2.0 / 3.0) * (qy - ey);
+                let _ = GdipAddPathBezier(
+                    path,
+                    tx(sx),
+                    ty(sy),
+                    tx(c1x),
+                    ty(c1y),
+                    tx(c2x),
+                    ty(c2y),
+                    tx(ex),
+                    ty(ey),
+                );
+            };
+
+            // 1. Outer scalloped gear contour
+            let _ = GdipStartPathFigure(path);
+            let mut cur = OUTER_START;
+            for &(q_ctrl, q_end, l_end) in OUTER_QL {
+                add_quad(path, cur, q_ctrl, q_end);
+                let _ = GdipAddPathLine(path, tx(q_end.0), ty(q_end.1), tx(l_end.0), ty(l_end.1));
+                cur = l_end;
+            }
+            add_quad(path, cur, OUTER_LAST_Q.0, OUTER_LAST_Q.1);
+            let _ = GdipClosePathFigure(path);
+
+            // 2. Inner 5-lobed star cutout
+            let _ = GdipStartPathFigure(path);
+            let mut icur = INNER_START;
+            let arc_cx = 256.0_f32;
+            let arc_cy = 256.0_f32;
+            let arc_r = 143.96_f32;
+            let arc_x = tx(arc_cx - arc_r);
+            let arc_y = ty(arc_cy - arc_r);
+            let arc_d = 2.0 * arc_r * scale;
+            for &[c1a, c1b, c1e, q_ctrl, q_end, c2a, c2b, c2e, arc_end] in INNER_LOBES {
+                let _ = GdipAddPathBezier(
+                    path,
+                    tx(icur.0),
+                    ty(icur.1),
+                    tx(c1a.0),
+                    ty(c1a.1),
+                    tx(c1b.0),
+                    ty(c1b.1),
+                    tx(c1e.0),
+                    ty(c1e.1),
+                );
+                add_quad(path, c1e, q_ctrl, q_end);
+                let _ = GdipAddPathBezier(
+                    path,
+                    tx(q_end.0),
+                    ty(q_end.1),
+                    tx(c2a.0),
+                    ty(c2a.1),
+                    tx(c2b.0),
+                    ty(c2b.1),
+                    tx(c2e.0),
+                    ty(c2e.1),
+                );
+                let start_deg = (c2e.1 - arc_cy).atan2(c2e.0 - arc_cx).to_degrees();
+                let end_deg = (arc_end.1 - arc_cy).atan2(arc_end.0 - arc_cx).to_degrees();
+                let mut sweep_deg = end_deg - start_deg;
+                while sweep_deg > 0.0 {
+                    sweep_deg -= 360.0;
+                }
+                while sweep_deg <= -360.0 {
+                    sweep_deg += 360.0;
+                }
+                let _ = GdipAddPathArc(path, arc_x, arc_y, arc_d, arc_d, start_deg, sweep_deg);
+                icur = arc_end;
+            }
+            let _ = GdipClosePathFigure(path);
+
+            // 3. Five circular dot cutouts
+            let dot_r = 20.65_f32;
+            let dot_d = 2.0 * dot_r * scale;
+            for &(dcx, dcy) in DOTS {
+                let _ = GdipAddPathEllipse(path, tx(dcx - dot_r), ty(dcy - dot_r), dot_d, dot_d);
+            }
+
+            let mut brush: *mut GpSolidFill = std::ptr::null_mut();
+            if GdipCreateSolidFill(colorref_to_argb(color_rgb, 0xFF), &mut brush) == Status(0)
+                && !brush.is_null()
+            {
+                let _ = GdipFillPath(g, brush.cast::<GpBrush>(), path);
+                let _ = GdipDeleteBrush(brush.cast::<GpBrush>());
+            }
+            let _ = GdipDeletePath(path);
+        }
+        let _ = GdipDeleteGraphics(g);
+    }
+}
+
 /// Paints the flat Antigravity-inspired split-pane workspace:
-/// - Seamless L-shaped `#131313` chrome (title bar + collapsible sidebar, no divider between them)
-/// - Smooth 10px anti-aliased rounded top-left inner workspace corner + 1px hairline border
-/// - Real embedded Otto app icon in top-left
+/// - Outer `#131313` (dark) / `#F2F2F2` (light) chrome frame wrapping all four sides
+/// - Floating workspace sheet with smooth 10px anti-aliased rounded corners + 1px hairline border
+/// - Bare monochromatic vector Otto logo in the top-left of the title bar
 /// - Flat 1px `#242424` split dividers, recessed input wells, and compact RGB swatch.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_workspace_chrome(
@@ -734,7 +962,6 @@ pub fn paint_workspace_chrome(
     hdc: HDC,
     m: WorkspaceMetrics,
     pal: &ThemePalette,
-    app_icon: HICON,
     pixel_color: Option<RgbColor>,
     log_visible: bool,
     edit_hwnds: &[HWND],
@@ -752,20 +979,8 @@ pub fn paint_workspace_chrome(
         pal.sidebar_bg_rgb,
     );
 
-    // Real embedded Otto app icon in top-left of title bar (18x18 crisp).
-    if !app_icon.0.is_null() {
-        // SAFETY: Draws valid `HICON` onto `hdc` at `(12, 9)` sized `18x18`.
-        let _ = unsafe { DrawIconEx(hdc, 12, 9, app_icon, 18, 18, 0, None, DI_NORMAL) };
-    } else {
-        let mark_rect = RECT {
-            left: 12,
-            top: 10,
-            right: 28,
-            bottom: 26,
-        };
-        draw_rounded_box(hdc, mark_rect, 5.0, pal.accent_rgb, None);
-        draw_filled_circle(hdc, 20.0, 18.0, 2.8, pal.accent_fg_rgb);
-    }
+    // Bare monochromatic vector Otto logo in top-left of title bar (20x20, vertically centered).
+    draw_otto_logo(hdc, 11.0, 8.0, 20.0, pal.fg_rgb);
 
     // Compact 12x12 live Pixel Color RGB swatch inside sidebar Guards section.
     if m.sidebar_w >= SIDEBAR_W - 24 {
