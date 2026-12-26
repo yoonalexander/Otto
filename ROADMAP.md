@@ -1,6 +1,6 @@
 # Roadmap
 
-Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **none** (Phases 0–6 reviewed and complete; ready for Phase 7 release prep).
+Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **none** (**v0.1.0 released** at tag `v0.1.0` / `7b39940`; future work shifts to **v0.2.0+**).
 
 ## Phase 0 – Foundation: **Reviewed (approved and closed at `40cb37f`)**
 - P0-1 Environment inspection, stack evaluation, docs – reviewed.
@@ -47,13 +47,13 @@ Statuses: planned → implemented → verified → reviewed. Currently authorize
 - **P6-4 Resilient config storage (Reviewed).** `profiles::storage` (`#![forbid(unsafe_code)]`, zero Win32/new deps): `StorageMode`/`StorageLocation`/`resolve_storage_location` (`portable.flag` only, never inferred from permissions), dependency-free strict JSON codec (`serialize_store`/`parse_store`), atomic `save_atomic` (`config.json.tmp` + `sync_all` + safe `.bak` swap), and resilient `load_store` (missing → default, newer schema → read-only untouched, corrupt → `.bad-<unix_secs>` backup + default + warning). *AC:* temp-dir unit tests for mode resolution, escaped JSON round-trip, atomic replace, missing, newer schema, and corruption recovery pass.
 - **P6-5 Profile import/export, JSON depth hardening, and persistence wiring (Reviewed).** `profiles::storage` adds `MAX_JSON_DEPTH = 32` guard against stack overflow on untrusted input plus `export_profile_json`/`import_profile_json` and path helpers. `AppController` wires `ProfileStore` + optional `StorageLocation` (`attach_storage`, read-only protection on newer schemas or save errors, autosave after Idle edits, `export_active_profile_json`, `import_profile_from_json` with name disambiguation and never auto-starting). `ui::win::run_app()` resolves storage location on startup safely. *AC:* nesting depth, export/import round-trip & rejection, and `AppController` persistence/read-only unit tests pass.
 
-## Phase 7 – Release: **In progress (P7-1 & automated audits verified; manual checks pending)**
+## Phase 7 – Release (v0.1.0): **Released (tag `v0.1.0`, commit `7b39940`)**
 - **P7-1 Packaging, DPI manifest & `unsafe` audit (Reviewed).** Tightened all 5 flagged `// SAFETY:` comment locations (`draw.rs`, `win.rs`); added Per-Monitor V2 DPI-aware manifest (`assets/otto.manifest`, `asInvoker`, Common Controls v6); added `VS_VERSION_INFO` (`0.1.0`, `MIT License`) in `assets/otto.rc`; documented `ShutdownComplete` → `join()` boundedness in `docs/ARCHITECTURE.md`.
-- **Automated release audits & benchmarks (Verified — `docs/BENCHMARKS.md`).** `cargo audit 0.23.0` (`0` vulnerabilities across `16` crates, exit `0`); **4/4** `windows_integration` tests passed (incl. user-approved `real_send_input_f24_tap`) on live dual-monitor negative-origin desktop; headless 8-hour simulated soak (`tests/soak_sim.rs`) passed (`28,800` ticks, zero drift, bounded log, zero leaks); Light/Dark screenshots added to `README.md`; `docs/RELEASE_NOTES_v0.1.0.md` drafted; portable `dist\Otto-v0.1.0-windows-x64.zip` (`434,838 bytes`) built with SHA-256 checksums. Release `Otto.exe` **`862,208 bytes` (`842.0 KiB`)**, cold startup **`251 ms`**, idle RAM **`16.84 MB`**, max cancel request **`21 µs`**, ack **`167 µs`**, cleanup **`20 µs`**.
-- **Remaining hardware / wall-clock checks before public v0.1.0 tag:** real ≥ 8 h wall-clock Windows soak test and Win10 22H2 / mixed-DPI / portrait / non-US layout / physical sleep-resume-lock matrix.
+- **Automated release audits & benchmarks (Verified — `docs/BENCHMARKS.md`).** `cargo audit 0.23.0` (`0` vulnerabilities across `16` crates, exit `0`); **4/4** `windows_integration` tests passed (incl. user-approved `real_send_input_f24_tap`) on live dual-monitor negative-origin desktop; headless 8-hour simulated soak (`tests/soak_sim.rs`) passed (`28,800` ticks, zero drift, bounded log, zero leaks); Light/Dark screenshots added to `README.md`; `docs/RELEASE_NOTES_v0.1.0.md` published; portable `dist\Otto-v0.1.0-windows-x64.zip` (`434,838 bytes`), `Otto.exe` (`862,208 bytes`), and `SHA256SUMS.txt` attached to GitHub Release `v0.1.0`.
+- **Deferred real-hardware checks (post-v0.1.0):** real ≥ 8 h wall-clock Windows soak test and manual hardware matrix (Win10 22H2, mixed DPI `150%`/`200%`, portrait orientation, non-US keyboard layout, physical sleep/resume/session-lock).
 
-## Post-v0.1.0 & Extra Features Backlog
-Proposed additional functionality, reviewed gaps/fixes (`FIX-1`–`FIX-11`), and milestone breakdown (`v0.2.0`–`v0.5.0+`) are tracked separately in [ROADMAP_EXTRA_FEATURES.md](ROADMAP_EXTRA_FEATURES.md). Nothing in that file is authorized for implementation until promoted into a work package above.
+## v0.2.0+ Future Work
+Future development now focuses on **v0.2.0+** candidates tracked in [ROADMAP_EXTRA_FEATURES.md](ROADMAP_EXTRA_FEATURES.md). Nothing in that file is authorized for implementation until promoted into a work package above.
 
 ## Open questions
 None blocking P1-1.
