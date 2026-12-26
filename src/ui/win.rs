@@ -1706,6 +1706,7 @@ fn create_styled_dialog(
 
     // Center dialog over owner window cleanly.
     let mut owner_rc = RECT::default();
+    // SAFETY: `owner` is a valid parent window handle and `owner_rc` is a writable stack `RECT`.
     let (x, y) = if unsafe { GetWindowRect(owner, &mut owner_rc) }.is_ok() {
         let cx = owner_rc.left + ((owner_rc.right - owner_rc.left) - width) / 2;
         let cy = owner_rc.top + ((owner_rc.bottom - owner_rc.top) - height) / 2;
@@ -3745,12 +3746,13 @@ unsafe extern "system" fn wnd_proc(
                         let _ = unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
                     }
                     ID_BTN_CAPTION_MAX => {
-                        // SAFETY: Toggles maximized/restored window state.
+                        // SAFETY: Queries maximized state of the valid main window handle.
                         let cmd_show = if unsafe { IsZoomed(hwnd) }.as_bool() {
                             SW_RESTORE
                         } else {
                             SW_MAXIMIZE
                         };
+                        // SAFETY: `hwnd` is the valid main window; toggles maximize/restore state.
                         let _ = unsafe { ShowWindow(hwnd, cmd_show) };
                     }
                     ID_BTN_CAPTION_CLOSE => {
@@ -4296,11 +4298,13 @@ unsafe extern "system" fn wnd_proc(
                 let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
                 // SAFETY: When maximized, clamp client rect to monitor work area so edges don't bleed.
                 if unsafe { IsZoomed(hwnd) }.as_bool() {
+                    // SAFETY: `hwnd` is a valid window handle; `MONITOR_DEFAULTTONEAREST` always returns a monitor.
                     let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
                     let mut mi = MONITORINFO {
                         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                         ..Default::default()
                     };
+                    // SAFETY: `hmon` is returned by `MonitorFromWindow` and `mi.cbSize` is initialized.
                     if unsafe { GetMonitorInfoW(hmon, &mut mi) }.as_bool() {
                         params.rgrc[0] = mi.rcWork;
                     }
@@ -4770,6 +4774,7 @@ pub fn run_app() -> Result<(), String> {
             PCWSTR(std::ptr::without_provenance::<u16>(1)),
         )
     }
+    // SAFETY: `IDI_APPLICATION` is a valid predefined system icon resource with null module handle.
     .or_else(|_| unsafe { LoadIconW(None, IDI_APPLICATION) })
     .unwrap_or_default();
     // SAFETY: Loads standard arrow cursor.

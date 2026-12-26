@@ -578,11 +578,13 @@ unsafe extern "system" fn dialog_edit_keys_proc(
                 } else {
                     PROP_DLG_CANCEL.as_ptr()
                 };
-                // SAFETY: Reads command ID property and posts WM_COMMAND to parent dialog.
+                // SAFETY: Reads command ID property stored on this EDIT control.
                 let cmd_id = unsafe { GetPropW(hwnd, PCWSTR(prop)) }.0 as usize;
+                // SAFETY: Queries parent dialog HWND; posts `WM_COMMAND` only when non-zero/valid.
                 if cmd_id != 0
                     && let Ok(parent) = unsafe { GetParent(hwnd) }
                 {
+                    // SAFETY: `parent` was returned by `GetParent(hwnd)` and receives a plain `WM_COMMAND`.
                     let _ = unsafe {
                         PostMessageW(Some(parent), WM_COMMAND, WPARAM(cmd_id), LPARAM(0))
                     };
