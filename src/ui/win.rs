@@ -221,7 +221,7 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const TIMER_SIDEBAR_ANIM: usize = 1;
 const TIMER_TOGGLE_ANIM: usize = 2;
 const TIMER_THEME_FADE: usize = 3;
-const SIDEBAR_ANIM_SECS: f32 = 0.14;
+const SIDEBAR_ANIM_SECS: f32 = 0.22;
 const TOGGLE_ANIM_SECS: f32 = 0.11;
 
 struct AppWindowState {
@@ -3512,7 +3512,7 @@ unsafe extern "system" fn wnd_proc(
                         st.sidebar_anim_from = st.sidebar_cur_w;
                         st.sidebar_anim_to = if st.sidebar_open { SIDEBAR_W } else { 0 };
                         st.sidebar_anim_start = Some(Instant::now());
-                        // SAFETY: Starts snappy 140ms quartic ease-out timer (10ms interval, killed on completion).
+                        // SAFETY: Starts 220ms cubic ease-in-out timer (10ms interval, killed on completion).
                         let _ = unsafe { SetTimer(Some(hwnd), TIMER_SIDEBAR_ANIM, 10, None) };
                     }
                     ID_BTN_CAPTION_MIN => {
@@ -4139,7 +4139,11 @@ unsafe extern "system" fn wnd_proc(
                     TIMER_SIDEBAR_ANIM => {
                         if let Some(start) = st.sidebar_anim_start {
                             let t = (start.elapsed().as_secs_f32() / SIDEBAR_ANIM_SECS).min(1.0);
-                            let ease = 1.0 - (1.0 - t).powi(4);
+                            let ease = if t < 0.5 {
+                                4.0 * t * t * t
+                            } else {
+                                1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+                            };
                             st.sidebar_cur_w = st.sidebar_anim_from
                                 + (((st.sidebar_anim_to - st.sidebar_anim_from) as f32) * ease)
                                     .round() as i32;
