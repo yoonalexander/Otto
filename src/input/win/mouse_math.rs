@@ -115,21 +115,7 @@ fn normalize_axis(coord: i32, origin: i32, size: i32) -> i32 {
     scaled.clamp(0, 65_535) as i32
 }
 
-/// Decides whether Otto should restore the cursor after a click.
-///
-/// Returns `true` only when `current_pos` is still within `tolerance_px` (per axis) of
-/// `expected_target`. If the user physically moved the pointer further away during the
-/// click/hold, Otto avoids overriding that movement.
-pub fn should_restore_cursor(
-    expected_target: (i32, i32),
-    current_pos: (i32, i32),
-    tolerance_px: u32,
-) -> bool {
-    let dx = (i64::from(current_pos.0) - i64::from(expected_target.0)).unsigned_abs();
-    let dy = (i64::from(current_pos.1) - i64::from(expected_target.1)).unsigned_abs();
-    let tol = u64::from(tolerance_px);
-    dx <= tol && dy <= tol
-}
+pub use crate::input::mouse::should_restore_cursor;
 
 #[cfg(test)]
 mod tests {

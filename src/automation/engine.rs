@@ -21,7 +21,10 @@ use crate::display::{
 };
 use crate::input::held::HeldInputs;
 use crate::input::keyboard::KeyboardAction;
-use crate::input::mouse::{HeldMouseButtons, MouseAction, MouseEvent, MousePosition, MouseSink};
+use crate::input::mouse::{
+    HeldMouseButtons, MouseAction, MouseEvent, MousePosition, MouseSink,
+    RESTORE_CURSOR_TOLERANCE_PX, should_restore_cursor,
+};
 use crate::input::sink::{DispatchError, InputSink, TextSink};
 use crate::scheduler::clock::Clock;
 use crate::scheduler::interval::{IntervalScheduler, IntervalSpec, ScheduleError};
@@ -1203,6 +1206,34 @@ fn execute_chain(
     ChainOutcome::Continue
 }
 
+/// Restores the cursor to `saved_pos` if and only if both `saved_pos` and the current
+/// cursor position are known and the user has not moved the pointer beyond
+/// [`RESTORE_CURSOR_TOLERANCE_PX`] from `target_pos`. Never faults if `cursor_pos()` is `None`.
+fn restore_cursor_if_unmoved(
+    res: &mut EngineResources<'_>,
+    saved_pos: Option<(i32, i32)>,
+    target_pos: Option<(i32, i32)>,
+) {
+    let (Some(saved), Some(target)) = (saved_pos, target_pos) else {
+        return;
+    };
+    if !res.held_mouse.is_empty() {
+        return;
+    }
+    let Some(current) = res.mouse_sink.cursor_pos() else {
+        return;
+    };
+    if should_restore_cursor(target, current, RESTORE_CURSOR_TOLERANCE_PX) {
+        let _ = res.held_mouse.dispatch(
+            res.mouse_sink,
+            &[MouseEvent::MoveTo {
+                x: saved.0,
+                y: saved.1,
+            }],
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn dispatch_single_target(
     control: &Control,
@@ -1224,6 +1255,12 @@ fn dispatch_single_target(
     {
         let total_clicks = clicks.clamp(1, MAX_CLICKS);
         let button = action.button();
+        let (saved_pos, restore_target) = match action.position() {
+            MousePosition::Fixed { x, y } if action.restore_cursor() => {
+                (res.mouse_sink.cursor_pos(), Some((x, y)))
+            }
+            _ => (None, None),
+        };
         for c in 0..total_clicks {
             let press_res = control.try_dispatch_with_gate(run_gen, || {
                 let mut events = Vec::with_capacity(2);
@@ -1330,6 +1367,7 @@ fn dispatch_single_target(
                     }
                     WaitOutcome::Cancelled | WaitOutcome::Superseded => {
                         let _ = handle_cancel(control, res, event_tx, run_gen);
+                        restore_cursor_if_unmoved(res, saved_pos, restore_target);
                         return ChainOutcome::Ended;
                     }
                     WaitOutcome::Paused => {
@@ -1343,8 +1381,17 @@ fn dispatch_single_target(
                 }
             }
         }
+        restore_cursor_if_unmoved(res, saved_pos, restore_target);
         return ChainOutcome::Continue;
     }
+
+    let (saved_pos, restore_target) = match target {
+        ActionTarget::Mouse(mouse) if mouse.restore_cursor() => match mouse.position() {
+            MousePosition::Fixed { x, y } => (res.mouse_sink.cursor_pos(), Some((x, y))),
+            _ => (None, None),
+        },
+        _ => (None, None),
+    };
 
     let press_res = control.try_dispatch_with_gate(run_gen, || match target {
         ActionTarget::Keyboard(kb) => res
@@ -1447,6 +1494,7 @@ fn dispatch_single_target(
             }
             WaitOutcome::Cancelled | WaitOutcome::Superseded => {
                 let _ = handle_cancel(control, res, event_tx, run_gen);
+                restore_cursor_if_unmoved(res, saved_pos, restore_target);
                 return ChainOutcome::Ended;
             }
             WaitOutcome::Paused => {
@@ -1487,6 +1535,8 @@ fn dispatch_single_target(
             });
             return ChainOutcome::Ended;
         }
+    } else {
+        restore_cursor_if_unmoved(res, saved_pos, restore_target);
     }
     ChainOutcome::Continue
 }
@@ -3009,6 +3059,156 @@ mod tests {
         assert_eq!(
             engine.shutdown(Duration::from_secs(1)),
             ShutdownResult::Clean
+        );
+    }
+
+    #[test]
+    fn restore_cursor_respects_flag_user_movement_cancel_and_missing_pos() {
+        use crate::input::mouse::MouseButton;
+
+        #[derive(Clone)]
+        struct TrackingMouseSink {
+            events: Arc<Mutex<Vec<MouseEvent>>>,
+            cursor: Arc<Mutex<Option<(i32, i32)>>>,
+            simulate_user_drift: Option<(i32, i32)>,
+        }
+
+        impl MouseSink for TrackingMouseSink {
+            fn dispatch(&mut self, events: &[MouseEvent]) -> Result<(), DispatchError> {
+                self.events.lock().unwrap().extend_from_slice(events);
+                for ev in events {
+                    if let MouseEvent::MoveTo { x, y } = *ev {
+                        let next = self.simulate_user_drift.unwrap_or((x, y));
+                        *self.cursor.lock().unwrap() = Some(next);
+                    }
+                }
+                Ok(())
+            }
+
+            fn cursor_pos(&self) -> Option<(i32, i32)> {
+                *self.cursor.lock().unwrap()
+            }
+        }
+
+        let run_once = |initial: Option<(i32, i32)>,
+                        drift: Option<(i32, i32)>,
+                        restore: bool,
+                        hold: Duration,
+                        cancel_mid_hold: bool|
+         -> Vec<MouseEvent> {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let cursor = Arc::new(Mutex::new(initial));
+            let sink = TrackingMouseSink {
+                events: Arc::clone(&events),
+                cursor,
+                simulate_user_drift: drift,
+            };
+            let engine = EngineHandle::spawn_with_mouse(
+                Box::new(MockInput::new()),
+                Box::new(sink),
+                Box::new(MonotonicClock::new()),
+            );
+            let plan = SequencePlan::new(
+                vec![crate::scheduler::sequence::SequenceStep {
+                    action_index: 0,
+                    delay_before: Duration::ZERO,
+                    hold,
+                }],
+                crate::scheduler::sequence::SequenceRepeat::Once,
+            )
+            .unwrap();
+            let action = MouseAction::with_hold(
+                MouseButton::Left,
+                MousePosition::Fixed { x: 500, y: 300 },
+                hold,
+                restore,
+            )
+            .unwrap();
+            let run_gen = engine
+                .start_run(RunPlan::Sequence {
+                    actions: vec![ActionTarget::Mouse(action)],
+                    plan,
+                })
+                .unwrap();
+            if cancel_mid_hold {
+                thread::sleep(Duration::from_millis(20));
+                engine.stop(run_gen);
+            }
+            assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+            assert_eq!(
+                engine.shutdown(Duration::from_secs(1)),
+                ShutdownResult::Clean
+            );
+            events.lock().unwrap().clone()
+        };
+
+        // 1. restore_cursor = true + still at target -> restores (100, 200).
+        let ev1 = run_once(Some((100, 200)), None, true, Duration::ZERO, false);
+        assert_eq!(
+            ev1,
+            vec![
+                MouseEvent::MoveTo { x: 500, y: 300 },
+                MouseEvent::ButtonDown(MouseButton::Left),
+                MouseEvent::ButtonUp(MouseButton::Left),
+                MouseEvent::MoveTo { x: 100, y: 200 },
+            ]
+        );
+
+        // 2. restore_cursor = true + user moved > 2px away -> does NOT restore.
+        let ev2 = run_once(
+            Some((100, 200)),
+            Some((503, 300)),
+            true,
+            Duration::ZERO,
+            false,
+        );
+        assert_eq!(
+            ev2,
+            vec![
+                MouseEvent::MoveTo { x: 500, y: 300 },
+                MouseEvent::ButtonDown(MouseButton::Left),
+                MouseEvent::ButtonUp(MouseButton::Left),
+            ]
+        );
+
+        // 3. restore_cursor = false -> does NOT emit restore MoveTo.
+        let ev3 = run_once(Some((100, 200)), None, false, Duration::ZERO, false);
+        assert_eq!(
+            ev3,
+            vec![
+                MouseEvent::MoveTo { x: 500, y: 300 },
+                MouseEvent::ButtonDown(MouseButton::Left),
+                MouseEvent::ButtonUp(MouseButton::Left),
+            ]
+        );
+
+        // 4. restore_cursor = true + cancel during hold -> releases button first, then restores.
+        let ev4 = run_once(
+            Some((100, 200)),
+            None,
+            true,
+            Duration::from_millis(500),
+            true,
+        );
+        assert_eq!(
+            ev4,
+            vec![
+                MouseEvent::MoveTo { x: 500, y: 300 },
+                MouseEvent::ButtonDown(MouseButton::Left),
+                MouseEvent::ButtonUp(MouseButton::Left),
+                MouseEvent::MoveTo { x: 100, y: 200 },
+            ]
+        );
+
+        // 5. restore_cursor = true + cursor_pos() == None -> no error, no restore move.
+        let ev5 = run_once(None, None, true, Duration::ZERO, false);
+        assert_eq!(
+            ev5,
+            vec![
+                MouseEvent::MoveTo { x: 500, y: 300 },
+                MouseEvent::ButtonDown(MouseButton::Left),
+                MouseEvent::ButtonUp(MouseButton::Left),
+            ]
         );
     }
 }

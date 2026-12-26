@@ -215,6 +215,10 @@ impl MouseSink for WinMouseSink {
         };
         dispatch_mouse_with(events, bounds, current_pos, &mut OsMouseSendInput)
     }
+
+    fn cursor_pos(&self) -> Option<(i32, i32)> {
+        query_cursor_pos().ok()
+    }
 }
 
 fn dispatch_mouse_with(

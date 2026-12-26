@@ -221,6 +221,26 @@ impl fmt::Display for MouseEvent {
     }
 }
 
+/// Default per-axis pixel tolerance for deciding whether the user physically moved
+/// the pointer during a fixed-position click/hold.
+pub const RESTORE_CURSOR_TOLERANCE_PX: u32 = 2;
+
+/// Decides whether Otto should restore the cursor after a click.
+///
+/// Returns `true` only when `current_pos` is still within `tolerance_px` (per axis) of
+/// `expected_target`. If the user physically moved the pointer further away during the
+/// click/hold, Otto avoids overriding that movement.
+pub fn should_restore_cursor(
+    expected_target: (i32, i32),
+    current_pos: (i32, i32),
+    tolerance_px: u32,
+) -> bool {
+    let dx = (i64::from(current_pos.0) - i64::from(expected_target.0)).unsigned_abs();
+    let dy = (i64::from(current_pos.1) - i64::from(expected_target.1)).unsigned_abs();
+    let tol = u64::from(tolerance_px);
+    dx <= tol && dy <= tol
+}
+
 /// A destination for mouse events (the Win32 backend in production, a mock in tests).
 ///
 /// Shares the exact [`DispatchError`] contract with [`super::sink::InputSink`]:
@@ -231,6 +251,11 @@ impl fmt::Display for MouseEvent {
 /// - Sinks must not retry internally.
 pub trait MouseSink {
     fn dispatch(&mut self, events: &[MouseEvent]) -> Result<(), DispatchError>;
+
+    /// Returns the current virtual-desktop cursor position in physical pixels, if available.
+    fn cursor_pos(&self) -> Option<(i32, i32)> {
+        None
+    }
 }
 
 /// Tracks mouse buttons currently held by Otto, in acquisition order.
