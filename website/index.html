@@ -1,0 +1,577 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Otto — Lightweight, offline Windows keyboard and mouse automation</title>
+  <meta name="description" content="Otto automates repetitive keyboard presses, shortcuts, mouse clicks, scrolls, and timed sequences on Windows. Single 842 KiB offline Rust executable with native Win32 UI." />
+  <meta property="og:title" content="Otto — Desktop automation in 842 KiB" />
+  <meta property="og:description" content="Lightweight, offline keyboard and mouse automation for Windows 10 and 11. Single standalone Otto.exe, zero telemetry, no admin rights." />
+  <meta property="og:type" content="website" />
+  <meta property="og:image" content="./assets/otto-dark-hero.png" />
+  <link rel="icon" type="image/png" href="./assets/otto-app-icon-compact.png" />
+  <link rel="stylesheet" href="./vendor/font.css" />
+  <link rel="stylesheet" href="./vendor/menu.css" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="./vendor/menu.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+
+  <!-- Monumental left-edge Otto gear, cropped by the left viewport edge, rotating clockwise on scroll -->
+  <div class="gear-stage" aria-hidden="true">
+    <div class="gear-dial">
+      <svg class="gear-ring" viewBox="0 0 600 600" fill="none">
+        <circle cx="300" cy="300" r="286" stroke="currentColor" stroke-width="1" stroke-dasharray="2 10" />
+        <circle cx="300" cy="300" r="264" stroke="currentColor" stroke-width="0.75" opacity="0.45" />
+      </svg>
+      <div class="gear-rotor" id="gear-rotor">
+        <svg class="gear-svg" viewBox="0 0 512 512" width="512" height="512">
+          <path fill="currentColor" fill-rule="evenodd" d="M 250.80,17.66 Q 256.00,12.50 261.20,17.66 L 272.75,37.04 Q 277.02,42.53 282.29,37.98 L 297.40,21.22 Q 303.50,17.18 307.60,23.25 L 315.15,44.52 Q 318.27,50.74 324.32,47.30 L 342.41,33.81 Q 349.18,31.04 352.01,37.79 L 355.27,60.12 Q 357.11,66.83 363.72,64.63 L 384.09,54.94 Q 391.28,53.54 392.74,60.71 L 391.58,83.25 Q 392.08,90.19 398.98,89.33 L 420.86,83.79 Q 428.18,83.82 428.21,91.14 L 422.67,113.02 Q 421.81,119.92 428.75,120.42 L 451.29,119.26 Q 458.46,120.72 457.06,127.91 L 447.37,148.28 Q 445.17,154.89 451.88,156.73 L 474.21,159.99 Q 480.96,162.82 478.19,169.59 L 464.70,187.68 Q 461.26,193.73 467.48,196.85 L 488.75,204.40 Q 494.82,208.50 490.78,214.60 L 474.02,229.71 Q 469.47,234.98 474.96,239.25 L 494.34,250.80 Q 499.50,256.00 494.34,261.20 L 474.96,272.75 Q 469.47,277.02 474.02,282.29 L 490.78,297.40 Q 494.82,303.50 488.75,307.60 L 467.48,315.15 Q 461.26,318.27 464.70,324.32 L 478.19,342.41 Q 480.96,349.18 474.21,352.01 L 451.88,355.27 Q 445.17,357.11 447.37,363.72 L 457.06,384.09 Q 458.46,391.28 451.29,392.74 L 428.75,391.58 Q 421.81,392.08 422.67,398.98 L 428.21,420.86 Q 428.18,428.18 420.86,428.21 L 398.98,422.67 Q 392.08,421.81 391.58,428.75 L 392.74,451.29 Q 391.28,458.46 384.09,457.06 L 363.72,447.37 Q 357.11,445.17 355.27,451.88 L 352.01,474.21 Q 349.18,480.96 342.41,478.19 L 324.32,464.70 Q 318.27,461.26 315.15,467.48 L 307.60,488.75 Q 303.50,494.82 297.40,490.78 L 282.29,474.02 Q 277.02,469.47 272.75,474.96 L 261.20,494.34 Q 256.00,499.50 250.80,494.34 L 239.25,474.96 Q 234.98,469.47 229.71,474.02 L 214.60,490.78 Q 208.50,494.82 204.40,488.75 L 196.85,467.48 Q 193.73,461.26 187.68,464.70 L 169.59,478.19 Q 162.82,480.96 159.99,474.21 L 156.73,451.88 Q 154.89,445.17 148.28,447.37 L 127.91,457.06 Q 120.72,458.46 119.26,451.29 L 120.42,428.75 Q 119.92,421.81 113.02,422.67 L 91.14,428.21 Q 83.82,428.18 83.79,420.86 L 89.33,398.98 Q 90.19,392.08 83.25,391.58 L 60.71,392.74 Q 53.54,391.28 54.94,384.09 L 64.63,363.72 Q 66.83,357.11 60.12,355.27 L 37.79,352.01 Q 31.04,349.18 33.81,342.41 L 47.30,324.32 Q 50.74,318.27 44.52,315.15 L 23.25,307.60 Q 17.18,303.50 21.22,297.40 L 37.98,282.29 Q 42.53,277.02 37.04,272.75 L 17.66,261.20 Q 12.50,256.00 17.66,250.80 L 37.04,239.25 Q 42.53,234.98 37.98,229.71 L 21.22,214.60 Q 17.18,208.50 23.25,204.40 L 44.52,196.85 Q 50.74,193.73 47.30,187.68 L 33.81,169.59 Q 31.04,162.82 37.79,159.99 L 60.12,156.73 Q 66.83,154.89 64.63,148.28 L 54.94,127.91 Q 53.54,120.72 60.71,119.26 L 83.25,120.42 Q 90.19,119.92 89.33,113.02 L 83.79,91.14 Q 83.82,83.82 91.14,83.79 L 113.02,89.33 Q 119.92,90.19 120.42,83.25 L 119.26,60.71 Q 120.72,53.54 127.91,54.94 L 148.28,64.63 Q 154.89,66.83 156.73,60.12 L 159.99,37.79 Q 162.82,31.04 169.59,33.81 L 187.68,47.30 Q 193.73,50.74 196.85,44.52 L 204.40,23.25 Q 208.50,17.18 214.60,21.22 L 229.71,37.98 Q 234.98,42.53 239.25,37.04 Z M 300.57,83.67 C 287.01,80.16 273.95,96.00 263.88,105.71 Q 256.00,113.50 248.12,105.71 C 238.05,96.00 224.99,80.16 211.43,83.67 A 178.00,178.00 0 0,0 105.88,160.36 C 98.35,172.17 109.38,189.49 115.50,202.07 Q 120.47,211.97 110.63,217.05 C 98.29,223.63 79.19,231.16 78.33,245.13 A 178.00,178.00 0 0,0 118.65,369.22 C 127.56,380.02 147.44,374.89 161.29,372.96 Q 172.24,371.28 174.03,382.22 C 176.48,395.99 177.74,416.48 190.76,421.61 A 178.00,178.00 0 0,0 321.24,421.61 C 334.26,416.48 335.52,395.99 337.97,382.22 Q 339.76,371.28 350.71,372.96 C 364.56,374.89 384.44,380.02 393.35,369.22 A 178.00,178.00 0 0,0 433.67,245.13 C 432.81,231.16 413.71,223.63 401.37,217.05 Q 391.53,211.97 396.50,202.07 C 402.62,189.49 413.65,172.17 406.12,160.36 A 178.00,178.00 0 0,0 300.57,83.67 Z M 270.00,70.00 A 14.00,14.00 0 1,0 242.00,70.00 A 14.00,14.00 0 1,0 270.00,70.00 Z M 446.90,198.52 A 14.00,14.00 0 1,0 418.90,198.52 A 14.00,14.00 0 1,0 446.90,198.52 Z M 379.33,406.48 A 14.00,14.00 0 1,0 351.33,406.48 A 14.00,14.00 0 1,0 379.33,406.48 Z M 160.67,406.48 A 14.00,14.00 0 1,0 132.67,406.48 A 14.00,14.00 0 1,0 160.67,406.48 Z M 93.10,198.52 A 14.00,14.00 0 1,0 65.10,198.52 A 14.00,14.00 0 1,0 93.10,198.52 Z"/>
+        </svg>
+      </div>
+    </div>
+    <div class="gear-readout">
+      <span class="gear-angle" id="gear-angle-label">0°</span>
+      <span class="gear-chapter-name" id="gear-chapter-label">Overview</span>
+    </div>
+  </div>
+
+  <!-- Top Navigation -->
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a class="brand" href="#top" rel="home" aria-label="Otto home">
+        <svg class="brand-mark" viewBox="0 0 512 512" width="24" height="24" aria-hidden="true">
+          <path fill="currentColor" fill-rule="evenodd" d="M 246.67,21.74 Q 256.00,12.59 265.33,21.74 L 290.13,56.74 Q 296.17,67.03 305.86,60.09 L 342.76,38.20 Q 355.00,33.63 359.80,45.79 L 368.22,87.85 Q 369.55,99.71 381.24,97.31 L 423.85,92.32 Q 436.89,93.13 436.33,106.18 L 426.91,148.04 Q 423.31,159.41 434.96,161.97 L 475.91,174.74 Q 487.50,180.78 481.67,192.48 L 456.05,226.89 Q 448.13,235.81 457.73,242.88 L 489.95,271.21 Q 498.08,281.44 488.00,289.76 L 450.60,310.77 Q 439.73,315.70 445.63,326.07 L 463.54,365.05 Q 466.80,377.71 454.21,381.21 L 411.49,385.19 Q 399.57,385.27 400.73,397.14 L 401.24,440.04 Q 399.07,452.92 386.15,451.00 L 345.51,437.26 Q 334.58,432.49 330.81,443.81 L 313.83,483.20 Q 306.61,494.09 295.58,487.08 L 264.04,458.00 Q 256.00,449.19 247.96,458.00 L 216.42,487.08 Q 205.39,494.09 198.17,483.20 L 181.19,443.81 Q 177.42,432.49 166.49,437.26 L 125.85,451.00 Q 112.93,452.92 110.76,440.04 L 111.27,397.14 Q 112.43,385.27 100.51,385.19 L 57.79,381.21 Q 45.20,377.71 48.46,365.05 L 66.37,326.07 Q 72.27,315.70 61.40,310.77 L 24.00,289.76 Q 13.92,281.44 22.05,271.21 L 54.27,242.88 Q 63.87,235.81 55.95,226.89 L 30.33,192.48 Q 24.50,180.78 36.09,174.74 L 77.04,161.97 Q 88.69,159.41 85.09,148.04 L 75.67,106.18 Q 75.11,93.13 88.15,92.32 L 130.76,97.31 Q 142.45,99.71 143.78,87.85 L 152.20,45.79 Q 157.00,33.63 169.24,38.20 L 206.14,60.09 Q 215.83,67.03 221.87,56.74 Z M 304.05,120.30 C 290.71,115.57 274.62,129.93 264.51,140.08 Q 256.00,149.21 247.49,140.08 C 237.38,129.93 221.29,115.57 207.95,120.30 A 143.96,143.96 0 0,0 141.79,168.36 C 133.17,179.60 141.85,199.34 148.39,212.08 Q 154.44,223.00 143.13,228.28 C 130.34,234.75 111.72,245.61 112.09,259.77 A 143.96,143.96 0 0,0 137.36,337.54 C 145.38,349.21 166.83,347.05 180.98,344.78 Q 193.23,342.39 194.75,354.78 C 196.96,368.94 201.54,390.01 215.11,394.03 A 143.96,143.96 0 0,0 296.89,394.03 C 310.46,390.01 315.04,368.94 317.25,354.78 Q 318.77,342.39 331.02,344.78 C 345.17,347.05 366.62,349.21 374.64,337.54 A 143.96,143.96 0 0,0 399.91,259.77 C 400.28,245.61 381.66,234.75 368.87,228.28 Q 357.56,223.00 363.61,212.08 C 370.15,199.34 378.83,179.60 370.21,168.36 A 143.96,143.96 0 0,0 304.05,120.30 Z M 276.65,95.52 A 20.65,20.65 0 1,0 235.35,95.52 A 20.65,20.65 0 1,0 276.65,95.52 Z M 429.28,206.41 A 20.65,20.65 0 1,0 387.98,206.41 A 20.65,20.65 0 1,0 429.28,206.41 Z M 370.98,385.83 A 20.65,20.65 0 1,0 329.68,385.83 A 20.65,20.65 0 1,0 370.98,385.83 Z M 182.32,385.83 A 20.65,20.65 0 1,0 141.02,385.83 A 20.65,20.65 0 1,0 182.32,385.83 Z M 124.02,206.41 A 20.65,20.65 0 1,0 82.72,206.41 A 20.65,20.65 0 1,0 124.02,206.41 Z"/>
+        </svg>
+        <span class="brand-name">Otto</span>
+      </a>
+
+      <nav class="menu" data-ts-menu aria-label="Primary">
+        <a href="#demo">Simulator</a>
+        <a href="#interface">Interface</a>
+        <a href="#features">Functions</a>
+        <a href="#safety">Safety</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#download" data-ts-keep>Download</a>
+      </nav>
+
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Switch to light theme" aria-pressed="false">
+        <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+        </svg>
+        <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+        </svg>
+        <span class="theme-toggle-text">Light</span>
+      </button>
+    </div>
+  </header>
+
+  <main id="main-content" class="page-column">
+
+    <!-- 1. OPENING / HERO -->
+    <section id="top" class="chapter chapter-hero is-active" data-chapter="Overview">
+      <div class="hero-copy">
+        <h1 class="ts-title hero-title">Desktop automation in 842 KiB.</h1>
+        <p class="hero-lead">
+          Otto automates repetitive keyboard presses, shortcuts, mouse clicks, scrolls, and timed sequences on Windows. It ships as one offline Rust executable with a native Win32 interface—no runtime installer, no browser engine, and no administrator rights.
+        </p>
+        <div class="hero-actions">
+          <a class="ts-button" href="https://github.com/yoonalexander/Otto/releases/latest" target="_blank" rel="noopener noreferrer">Download Otto.exe</a>
+          <a class="text-action" href="#download">Checksums &amp; portable ZIP</a>
+          <a class="text-action" href="https://github.com/yoonalexander/Otto" target="_blank" rel="noopener noreferrer">Source on GitHub</a>
+        </div>
+        <p class="hero-meta">
+          <span>v0.1.0</span>
+          <span>Windows 10 22H2 / Windows 11 (x64)</span>
+          <span>MIT License</span>
+          <span>Zero telemetry</span>
+        </p>
+      </div>
+
+      <figure class="hero-frame">
+        <img
+          id="hero-screenshot"
+          src="./assets/otto-dark-hero.png"
+          width="1152"
+          height="784"
+          alt="Otto running on Windows in dark mode showing profiles, actions, inline editor, and activity log"
+          fetchpriority="high"
+        />
+        <figcaption class="frame-caption">
+          <span>Native Win32 workspace with profiles, inline action editor, guards, and bounded activity log.</span>
+          <span class="caption-spec">251 ms cold start · 16.84 MB idle RAM</span>
+        </figcaption>
+      </figure>
+    </section>
+
+    <!-- 2. INTERACTIVE SIMULATOR (Taste Skill Signal / Track Beat) -->
+    <section id="demo" class="chapter" data-chapter="Simulator">
+      <div class="chapter-header">
+        <h2 class="ts-title chapter-title">Try an automation cycle</h2>
+        <p class="chapter-lead">
+          Configure an interval, hold duration, or guard below and run it. This browser simulation mirrors Otto's monotonic scheduler and instant mid-hold emergency stop without sending any input to your computer.
+        </p>
+      </div>
+
+      <div class="sim-shell" role="region" aria-label="Interactive Otto action simulator">
+        <div class="sim-topbar">
+          <div class="sim-status-group">
+            <span class="sim-dot" id="sim-phase-dot" data-phase="idle" aria-hidden="true"></span>
+            <span class="sim-phase" id="sim-phase-text">Idle</span>
+            <span class="sim-held" id="sim-held-text">Held: none</span>
+          </div>
+          <div class="sim-controls">
+            <button type="button" class="sim-btn sim-btn-primary" id="sim-toggle-btn">Start (F8)</button>
+            <button type="button" class="sim-btn" id="sim-stop-btn" disabled>Emergency Stop (F9)</button>
+            <button type="button" class="sim-btn" id="sim-reset-btn">Reset</button>
+          </div>
+        </div>
+
+        <div class="sim-grid">
+          <div class="sim-config">
+            <div class="sim-field">
+              <label for="sim-preset">Action preset</label>
+              <select id="sim-preset">
+                <option value="space">Space — Keyboard tap</option>
+                <option value="chord">Ctrl+Shift+S — Held keyboard chord</option>
+                <option value="click">Left Click (Fixed 960, 540) — Restore cursor</option>
+                <option value="chain">Space → After #1: Enter — Action chain</option>
+              </select>
+            </div>
+
+            <div class="sim-row">
+              <div class="sim-field">
+                <label for="sim-interval">Interval (ms)</label>
+                <input id="sim-interval" type="number" min="400" max="10000" step="100" value="1800" />
+              </div>
+              <div class="sim-field">
+                <label for="sim-hold">Hold duration (ms)</label>
+                <input id="sim-hold" type="number" min="0" max="2000" step="50" value="250" />
+              </div>
+            </div>
+
+            <div class="sim-guards">
+              <label class="sim-check">
+                <input type="checkbox" id="sim-guard-app" />
+                <span>Target App guard (simulate focus mismatch)</span>
+              </label>
+              <label class="sim-check">
+                <input type="checkbox" id="sim-guard-pixel" />
+                <span>Pixel Color guard (require #22C55E match)</span>
+              </label>
+            </div>
+
+            <p class="sim-note">
+              Browser preview only. Press <kbd>Start (F8)</kbd> to advance the drift-free deadline grid, or trigger <kbd>Emergency Stop (F9)</kbd> mid-hold to watch held inputs release in reverse order.
+            </p>
+          </div>
+
+          <div class="sim-stage">
+            <div class="sim-timeline-head">
+              <span>Monotonic deadline grid</span>
+              <span class="mono" id="sim-clock-readout">Elapsed 00.0s · Dispatched 0</span>
+            </div>
+
+            <div class="sim-track" aria-hidden="true">
+              <div class="sim-track-ticks">
+                <span>D0</span>
+                <span>D1</span>
+                <span>D2</span>
+                <span>D3</span>
+                <span>D4</span>
+              </div>
+              <div class="sim-track-bar">
+                <div class="sim-track-hold" id="sim-track-hold"></div>
+                <div class="sim-track-playhead" id="sim-playhead"></div>
+              </div>
+            </div>
+
+            <div class="sim-log-wrap">
+              <div class="sim-log-head">
+                <span>Activity log (bounded FIFO)</span>
+                <span class="mono" id="sim-log-count">3 entries</span>
+              </div>
+              <ol class="sim-log" id="sim-log" aria-live="polite">
+                <li>[INFO] Otto simulator initialized (idle).</li>
+                <li>[INFO] Action ready: Space every 1800 ms (hold 250 ms).</li>
+                <li>[INFO] Hotkeys bound: F8 Start/Pause, F9 Emergency Stop.</li>
+              </ol>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. REAL INTERFACE & SCREENSHOTS -->
+    <section id="interface" class="chapter" data-chapter="Interface">
+      <div class="chapter-header">
+        <h2 class="ts-title chapter-title">One window, zero browser engine</h2>
+        <p class="chapter-lead">
+          Drawn directly with Win32 and GDI+. Inspect the real Dark and Light themes and explore each workspace region.
+        </p>
+      </div>
+
+      <div class="inspector">
+        <div class="inspector-toolbar">
+          <div class="segmented" role="group" aria-label="Screenshot theme">
+            <button type="button" class="seg-btn is-active" data-shot="dark" aria-pressed="true">Dark theme</button>
+            <button type="button" class="seg-btn" data-shot="light" aria-pressed="false">Light theme</button>
+          </div>
+          <div class="hotspot-tabs" role="tablist" aria-label="Interface regions">
+            <button type="button" class="hotspot-tab is-active" role="tab" aria-selected="true" data-region="profiles">Profiles</button>
+            <button type="button" class="hotspot-tab" role="tab" aria-selected="false" data-region="actions">Action editor</button>
+            <button type="button" class="hotspot-tab" role="tab" aria-selected="false" data-region="guards">Guards &amp; hotkeys</button>
+            <button type="button" class="hotspot-tab" role="tab" aria-selected="false" data-region="log">Activity log</button>
+          </div>
+        </div>
+
+        <div class="inspector-stage">
+          <div class="inspector-media">
+            <img
+              id="inspector-img"
+              src="./assets/otto-dark-hero.png"
+              width="1152"
+              height="784"
+              alt="Otto Windows application screenshot"
+              loading="lazy"
+            />
+            <div class="inspector-highlight" id="inspector-highlight" data-region="profiles" aria-hidden="true"></div>
+          </div>
+          <div class="inspector-detail" id="inspector-detail" aria-live="polite">
+            <h3 class="detail-title" id="inspector-title">Profiles &amp; drag-and-drop sidebar</h3>
+            <p class="detail-copy" id="inspector-copy">
+              Organize separate automation sets with rename, duplicate, drag-and-drop reordering, starter templates, Undo/Redo, and JSON import/export. Saved atomically with automatic .bak recovery.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. CORE FUNCTIONS & CAPABILITIES -->
+    <section id="features" class="chapter" data-chapter="Functions">
+      <div class="chapter-header">
+        <h2 class="ts-title chapter-title">Built for predictable desktop input</h2>
+        <p class="chapter-lead">
+          Every key, mouse button, coordinate system, and schedule mode is strictly typed and validated before a run starts.
+        </p>
+      </div>
+
+      <div class="spec-tabs" role="tablist" aria-label="Feature categories">
+        <button type="button" class="spec-tab is-active" role="tab" aria-selected="true" aria-controls="panel-keyboard" id="tab-keyboard">Keyboard</button>
+        <button type="button" class="spec-tab" role="tab" aria-selected="false" aria-controls="panel-mouse" id="tab-mouse">Mouse</button>
+        <button type="button" class="spec-tab" role="tab" aria-selected="false" aria-controls="panel-modes" id="tab-modes">Modes &amp; chaining</button>
+        <button type="button" class="spec-tab" role="tab" aria-selected="false" aria-controls="panel-guards" id="tab-guards">Smart guards</button>
+      </div>
+
+      <div class="spec-panels">
+        <div class="spec-panel" id="panel-keyboard" role="tabpanel" aria-labelledby="tab-keyboard">
+          <dl class="spec-ledger">
+            <div class="spec-row">
+              <dt>121 keyboard identities</dt>
+              <dd>Letters, digits, F1–F24, navigation, system keys, numpad, OEM punctuation, multimedia keys, and distinct left/right modifiers.</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Canonical key chords</dt>
+              <dd>Modifiers press in deterministic Ctrl → Shift → Alt → Win order and release in exact reverse. Duplicate or conflicting left/right modifiers are rejected before launch.</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Interruptible holds</dt>
+              <dd>Zero-hold taps or continuous holds up to 1 hour. Every hold waits on a condition variable—never a blocking sleep—so Stop interrupts in microseconds.</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Privacy-safe text typing</dt>
+              <dd>Sends Unicode strings via <code>KEYEVENTF_UNICODE</code> without ever writing typed text to the activity log or disk logs.</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div class="spec-panel" id="panel-mouse" role="tabpanel" aria-labelledby="tab-mouse" hidden>
+          <dl class="spec-ledger">
+            <div class="spec-row">
+              <dt>Five mouse buttons</dt>
+              <dd>Left, Right, Middle, X1 (Mouse 4), and X2 (Mouse 5) with multi-click, scrolling, and interruptible button holds.</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Virtual-desktop coordinates</dt>
+              <dd>Click at current cursor position, fixed physical coordinates (including negative-origin secondary monitors), or relative pixel offsets.</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Visual position picker</dt>
+              <dd>Topmost crosshair overlay spans your multi-monitor desktop to capture coordinates cleanly. Automatically revalidates on <code>WM_DISPLAYCHANGE</code> and never silently redirects to another monitor.</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Smart cursor restore</dt>
+              <dd>Optional <code>restore_cursor</code> returns the pointer after a fixed click only if you haven't moved the mouse yourself.</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div class="spec-panel" id="panel-modes" role="tabpanel" aria-labelledby="tab-modes" hidden>
+          <dl class="spec-ledger">
+            <div class="spec-row">
+              <dt>Drift-free Interval mode</dt>
+              <dd>Computes deadlines on a monotonic grid (<code>D_n = start + n × interval</code>). Verified over 8 simulated hours (28,800 ticks) with zero accumulated drift and no missed-tick burst catch-up.</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Sequence &amp; Scheduled modes</dt>
+              <dd>Run ordered steps once, N times, or continuously, or trigger on calendar schedules (<code>Once</code>, <code>Daily</code>, <code>Weekdays</code>) that handle DST and sleep safely.</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Before / After chaining</dt>
+              <dd>Attach follow-up or prerequisite actions with optional millisecond delays. Built-in graph cycle detection prevents infinite trigger loops.</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Execution limits</dt>
+              <dd>Optional startup countdown, maximum run count, maximum duration, and immediate-first execution per profile.</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div class="spec-panel" id="panel-guards" role="tabpanel" aria-labelledby="tab-guards" hidden>
+          <dl class="spec-ledger">
+            <div class="spec-row">
+              <dt>Target App focus guard</dt>
+              <dd>Restricts actions to a specific foreground application without installing any global Windows hooks, with optional window-relative coordinates.</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Pixel Color condition</dt>
+              <dd>Samples a chosen screen coordinate before firing so an action only dispatches when the expected pixel color is present.</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Sleep &amp; session-lock stop</dt>
+              <dd>Listens to <code>WM_POWERBROADCAST</code> and <code>WM_WTSSESSION_CHANGE</code> to stop active automation when Windows sleeps or locks—and never auto-restarts on wake.</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Single-instance protection</dt>
+              <dd>Prevents duplicate instances from competing over hotkeys, profiles, or held keys.</dd>
+            </div>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. SAFETY & FAILURE ARCHITECTURE -->
+    <section id="safety" class="chapter" data-chapter="Safety">
+      <div class="chapter-header">
+        <h2 class="ts-title chapter-title">Fail-closed when anything goes wrong</h2>
+        <p class="chapter-lead">
+          Automation tools should never leave keys stuck down or fight you for control. Otto treats emergency stop and cleanup as hard engineering invariants.
+        </p>
+      </div>
+
+      <div class="safety-grid">
+        <div class="safety-block">
+          <h3>Zero global keyboard or mouse hooks</h3>
+          <p>
+            Otto registers <kbd>F8</kbd> (Start/Pause/Resume) and <kbd>F9</kbd> (Emergency Stop) via Win32 <code>RegisterHotKey</code> on a dedicated message thread. It never installs <code>WH_KEYBOARD_LL</code> or <code>WH_MOUSE_LL</code> hooks, so it cannot spy on unrelated typing or slow down system input.
+          </p>
+        </div>
+
+        <div class="safety-block">
+          <h3>Exclusive engine-thread ownership</h3>
+          <p>
+            Only the engine thread owns <code>HeldInputs</code> and calls <code>SendInput</code>. No UI thread, tray handler, or shutdown routine can dispatch conflicting input. On cancel, held keys and mouse buttons release in reverse acquisition order.
+          </p>
+        </div>
+
+        <div class="safety-block">
+          <h3>Partial-dispatch &amp; Faulted recovery</h3>
+          <p>
+            If Windows only accepts part of an input batch, Otto tracks strictly the OS-confirmed prefix. If cleanup fails, the engine enters <code>Faulted</code> and refuses to restart until explicit recovery clears every unresolved key.
+          </p>
+        </div>
+
+        <div class="safety-block">
+          <h3>Offline and verifiable</h3>
+          <p>
+            Compiled with Rust 2024 and <code>windows = "0.62.2"</code> as the sole direct dependency. Zero network crates, zero async runtimes, zero accounts, and zero telemetry. Core engine modules enforce <code>#![forbid(unsafe_code)]</code>.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. MEASURED BENCHMARKS & AUDIT -->
+    <section id="benchmarks" class="chapter" data-chapter="Benchmarks">
+      <div class="chapter-header">
+        <h2 class="ts-title chapter-title">Measured on v0.1.0, never estimated</h2>
+        <p class="chapter-lead">
+          Every figure below was measured directly against the v0.1.0 release build on Windows x64. We treat bloat as a bug.
+        </p>
+      </div>
+
+      <div class="metrics-ledger">
+        <div class="metric-row">
+          <div class="metric-label">
+            <strong>Release binary</strong>
+            <span>Single standalone Otto.exe</span>
+          </div>
+          <div class="metric-bar-wrap" aria-hidden="true">
+            <div class="metric-bar" style="--fill: 8.4%;"></div>
+          </div>
+          <div class="metric-value mono">842.0 KiB</div>
+        </div>
+
+        <div class="metric-row">
+          <div class="metric-label">
+            <strong>Cold startup</strong>
+            <span>Launch to MainWindowHandle</span>
+          </div>
+          <div class="metric-bar-wrap" aria-hidden="true">
+            <div class="metric-bar" style="--fill: 25.1%;"></div>
+          </div>
+          <div class="metric-value mono">251 ms</div>
+        </div>
+
+        <div class="metric-row">
+          <div class="metric-label">
+            <strong>Idle memory</strong>
+            <span>Visible window WorkingSet64</span>
+          </div>
+          <div class="metric-bar-wrap" aria-hidden="true">
+            <div class="metric-bar" style="--fill: 56.1%;"></div>
+          </div>
+          <div class="metric-value mono">16.84 MB</div>
+        </div>
+
+        <div class="metric-row">
+          <div class="metric-label">
+            <strong>Emergency stop request</strong>
+            <span>Max latency across 20 mid-hold cancels</span>
+          </div>
+          <div class="metric-bar-wrap" aria-hidden="true">
+            <div class="metric-bar" style="--fill: 4%;"></div>
+          </div>
+          <div class="metric-value mono">21 µs</div>
+        </div>
+
+        <div class="metric-row">
+          <div class="metric-label">
+            <strong>Cancel ack &amp; cleanup</strong>
+            <span>Max acknowledgement / held-input release</span>
+          </div>
+          <div class="metric-bar-wrap" aria-hidden="true">
+            <div class="metric-bar" style="--fill: 9%;"></div>
+          </div>
+          <div class="metric-value mono">167 µs / 20 µs</div>
+        </div>
+
+        <div class="metric-row">
+          <div class="metric-label">
+            <strong>Dependency audit</strong>
+            <span>cargo audit 0.23.0 across 16 crates</span>
+          </div>
+          <div class="metric-bar-wrap" aria-hidden="true">
+            <div class="metric-bar metric-bar-pass" style="--fill: 100%;"></div>
+          </div>
+          <div class="metric-value mono">0 advisories</div>
+        </div>
+      </div>
+
+      <p class="chapter-footnote">
+        Headless 8-hour simulated soak verified 28,800 ticks with zero accumulated drift and zero leaked held inputs. Full methodology in <a href="https://github.com/yoonalexander/Otto/blob/main/docs/BENCHMARKS.md" target="_blank" rel="noopener noreferrer">docs/BENCHMARKS.md</a>.
+      </p>
+    </section>
+
+    <!-- 7. INSTALL, PORTABLE MODE & BUILD -->
+    <section id="install" class="chapter" data-chapter="Setup">
+      <div class="chapter-header">
+        <h2 class="ts-title chapter-title">Run anywhere, or build it yourself</h2>
+        <p class="chapter-lead">
+          No installer wizard and no registry clutter. Choose standard per-user storage, explicit portable mode, or compile from source.
+        </p>
+      </div>
+
+      <div class="install-grid">
+        <div class="install-col">
+          <h3>Configuration storage</h3>
+          <dl class="path-list">
+            <div>
+              <dt>Default mode</dt>
+              <dd><code>%LOCALAPPDATA%\Otto\config.json</code></dd>
+            </div>
+            <div>
+              <dt>Portable mode</dt>
+              <dd>Create an empty <code>portable.flag</code> file beside <code>Otto.exe</code> to store <code>config.json</code> in the same directory. Otto never switches modes silently.</dd>
+            </div>
+          </dl>
+
+          <h3>Known Windows boundaries</h3>
+          <ul class="plain-list">
+            <li>Windows blocks synthetic input into elevated windows (unless Otto is also elevated) and the lock screen / UAC secure desktop.</li>
+            <li><code>Otto.exe</code> is unsigned because this is a free, zero-cost open-source release. Microsoft Defender SmartScreen may warn on first run—verify the download source and SHA-256 checksum below.</li>
+          </ul>
+        </div>
+
+        <div class="install-col">
+          <h3>Build from source</h3>
+          <p class="install-note">Requires Rust stable (<code>x86_64-pc-windows-msvc</code>) and Visual Studio 2022 Build Tools.</p>
+
+          <div class="code-box">
+            <pre><code>cargo build --release --locked</code></pre>
+            <button type="button" class="copy-btn" data-copy="cargo build --release --locked" aria-label="Copy build command">Copy</button>
+          </div>
+
+          <p class="install-note">Run the safe verification suite (never generates real input):</p>
+          <div class="code-box">
+            <pre><code>.\scripts\check.ps1</code></pre>
+            <button type="button" class="copy-btn" data-copy=".\scripts\check.ps1" aria-label="Copy verification command">Copy</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 8. DOWNLOAD & VERIFY -->
+    <section id="download" class="chapter chapter-download" data-chapter="Download">
+      <div class="download-box">
+        <div class="download-head">
+          <h2 class="ts-title chapter-title">Download Otto v0.1.0</h2>
+          <p class="chapter-lead">
+            Windows 10 22H2 and Windows 11 (x64). Free and MIT-licensed.
+          </p>
+        </div>
+
+        <div class="download-actions">
+          <a class="ts-button" href="https://github.com/yoonalexander/Otto/releases/latest" target="_blank" rel="noopener noreferrer">Download Otto.exe (842 KiB)</a>
+          <a class="ts-button ts-button-secondary" href="https://github.com/yoonalexander/Otto/releases/latest" target="_blank" rel="noopener noreferrer">Portable ZIP (425 KiB)</a>
+        </div>
+
+        <div class="checksums">
+          <div class="checksum-row">
+            <span class="checksum-file">Otto.exe · SHA-256</span>
+            <code class="checksum-hash">210594E64602FAA9C7379506A649127AC206EFDBFF8D21C1E4BF33933B8DBDA8</code>
+            <button type="button" class="copy-btn" data-copy="210594E64602FAA9C7379506A649127AC206EFDBFF8D21C1E4BF33933B8DBDA8">Copy</button>
+          </div>
+          <div class="checksum-row">
+            <span class="checksum-file">Otto-v0.1.0-windows-x64.zip · SHA-256</span>
+            <code class="checksum-hash">E714C5D0645227A11712C58E809ED61E96B47DD0C34410BA1E1718AAC4A81208</code>
+            <button type="button" class="copy-btn" data-copy="E714C5D0645227A11712C58E809ED61E96B47DD0C34410BA1E1718AAC4A81208">Copy</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="site-footer-inner">
+      <div class="footer-brand">
+        <span>Otto v0.1.0</span>
+        <span class="footer-sep">·</span>
+        <span>MIT License</span>
+      </div>
+      <nav class="footer-links" aria-label="Documentation and repository">
+        <a href="https://github.com/yoonalexander/Otto/blob/main/FEATURES.md" target="_blank" rel="noopener noreferrer">Features</a>
+        <a href="https://github.com/yoonalexander/Otto/blob/main/docs/BENCHMARKS.md" target="_blank" rel="noopener noreferrer">Benchmarks</a>
+        <a href="https://github.com/yoonalexander/Otto/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture</a>
+        <a href="https://github.com/yoonalexander/Otto/blob/main/docs/RELEASE_NOTES_v0.1.0.md" target="_blank" rel="noopener noreferrer">Release Notes</a>
+        <a href="https://github.com/yoonalexander/Otto/issues" target="_blank" rel="noopener noreferrer">Issues</a>
+        <a href="./vendor/OFL.txt">Font License</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

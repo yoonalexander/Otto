@@ -18,3 +18,5 @@ Thumbs.db
 Desktop.ini
 *.tmp
 *.log
+# Local website visual-review artifacts
+website/.taste-skill/
