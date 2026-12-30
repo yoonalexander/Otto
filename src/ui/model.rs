@@ -342,6 +342,7 @@ mod tests {
             title_contains: None,
             process_name: Some("notepad.exe".to_string()),
             on_focus_loss: FocusLossPolicy::Pause,
+            stop_on_close: false,
         };
         let ta_badge = format_target_app_badge(Some(&rule));
         assert!(ta_badge.starts_with('\u{25CF}'));

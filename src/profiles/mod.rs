@@ -11,6 +11,8 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::app::{EditableAction, default_actions};
+use crate::display::TargetWindowRule;
+use crate::hotkeys::conflict::HotkeyBinding;
 use crate::input::key::{Key, KeyChord, Modifier};
 use crate::input::mouse::{MouseButton, MousePosition};
 
@@ -99,6 +101,10 @@ pub struct Profile {
     pub id: ProfileId,
     pub name: String,
     pub actions: Vec<EditableAction>,
+    /// Optional global hotkey that switches straight to this profile while Idle.
+    pub hotkey: Option<HotkeyBinding>,
+    /// Optional per-profile target-window rule (persisted and swapped on profile switch).
+    pub target_rule: Option<TargetWindowRule>,
 }
 
 /// Structured errors returned by [`ProfileStore`] validation and CRUD operations.
@@ -110,6 +116,7 @@ pub enum ProfileError {
     CannotDeleteLastProfile,
     UnsupportedSchemaVersion { found: u32, supported: u32 },
     InvalidAction { index: usize, detail: String },
+    HotkeyConflict { detail: String },
 }
 
 impl fmt::Display for ProfileError {
@@ -130,6 +137,7 @@ impl fmt::Display for ProfileError {
             ProfileError::InvalidAction { index, detail } => {
                 write!(f, "Action {} is invalid: {detail}", index + 1)
             }
+            ProfileError::HotkeyConflict { detail } => f.write_str(detail),
         }
     }
 }
@@ -176,6 +184,8 @@ impl ProfileStore {
                 id,
                 name: "Default".to_string(),
                 actions: default_actions(),
+                hotkey: None,
+                target_rule: None,
             }],
             settings: AppSettings::default(),
             next_id_seq: 2,
@@ -250,8 +260,53 @@ impl ProfileStore {
             id: id.clone(),
             name: trimmed,
             actions,
+            hotkey: None,
+            target_rule: None,
         });
         Ok(id)
+    }
+
+    /// Sets or clears a profile's optional global switch hotkey after validating no
+    /// collision with global control hotkeys or any other profile's hotkey.
+    pub fn set_profile_hotkey(
+        &mut self,
+        id: &ProfileId,
+        hotkey: Option<HotkeyBinding>,
+        global_bindings: &[HotkeyBinding],
+    ) -> Result<(), ProfileError> {
+        let Some(pos) = self.profiles.iter().position(|p| &p.id == id) else {
+            return Err(ProfileError::NotFound { id: id.clone() });
+        };
+        if let Some(binding) = hotkey {
+            if let Some(global) = global_bindings
+                .iter()
+                .find(|g| g.key == binding.key && g.modifiers == binding.modifiers)
+            {
+                return Err(ProfileError::HotkeyConflict {
+                    detail: format!(
+                        "Hotkey '{binding}' conflicts with global {} hotkey.",
+                        global.role
+                    ),
+                });
+            }
+            if let Some(other) = self.profiles.iter().enumerate().find_map(|(i, p)| {
+                if i == pos {
+                    return None;
+                }
+                p.hotkey
+                    .filter(|h| h.key == binding.key && h.modifiers == binding.modifiers)
+                    .map(|_| p)
+            }) {
+                return Err(ProfileError::HotkeyConflict {
+                    detail: format!(
+                        "Hotkey '{binding}' is already assigned to profile '{}'.",
+                        other.name
+                    ),
+                });
+            }
+        }
+        self.profiles[pos].hotkey = hotkey;
+        Ok(())
     }
 
     /// Renames an existing profile, rejecting empty or duplicate names on other profiles.
@@ -381,7 +436,12 @@ impl ProfileStore {
         };
         let new_name = self.unique_name_with_suffix(&src.name, "copy");
         let actions = src.actions.clone();
-        self.create_profile(new_name, actions)
+        let target_rule = src.target_rule.clone();
+        let new_id = self.create_profile(new_name, actions)?;
+        if let Some(p) = self.profiles.iter_mut().find(|p| p.id == new_id) {
+            p.target_rule = target_rule;
+        }
+        Ok(new_id)
     }
 
     /// Validates schema version, profile list integrity, unique names, and action validity.

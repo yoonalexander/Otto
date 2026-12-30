@@ -66,7 +66,9 @@ use crate::display::{
     RgbColor, ScreenColorProvider, TargetWindowRule, WinForegroundProvider, WinScreenColorProvider,
     confirm_pick,
 };
-use crate::hotkeys::backend::{HotkeyEvent, hotkey_id, role_from_id};
+use crate::hotkeys::backend::{
+    HotkeyEvent, hotkey_id, profile_hotkey_id, profile_index_from_id, role_from_id,
+};
 use crate::hotkeys::conflict::{ControlHotkeyRole, HotkeyBinding, HotkeyModifiers};
 use crate::hotkeys::win::HotkeyThreadHandle;
 use crate::input::key::{Key, Modifier};
@@ -176,6 +178,7 @@ const MENU_PROF_DUPLICATE: usize = 3001;
 const MENU_PROF_TPL_KEEP_ACTIVE: usize = 3002;
 const MENU_PROF_TPL_CLICKER: usize = 3003;
 const MENU_PROF_TPL_REFRESH: usize = 3004;
+const MENU_PROF_HOTKEY: usize = 3005;
 const ID_BTN_UNDO: usize = 1063;
 const ID_BTN_REDO: usize = 1064;
 const ID_BTN_HOTKEYS: usize = 1065;
@@ -230,6 +233,15 @@ const ID_SET_TRAY_CHK: usize = 1113;
 const ID_SET_HOTKEYS_BTN: usize = 1114;
 const ID_SET_SAVE: usize = 1115;
 const ID_SET_CLOSE: usize = 1116;
+const ID_TGT_STOP_ON_CLOSE: usize = 1117;
+const ID_PHK_KEY: usize = 1118;
+const ID_PHK_CTRL: usize = 1119;
+const ID_PHK_SHIFT: usize = 1120;
+const ID_PHK_ALT: usize = 1121;
+const ID_PHK_WIN: usize = 1122;
+const ID_PHK_CLEAR: usize = 1123;
+const ID_PHK_CANCEL: usize = 1124;
+const ID_PHK_SAVE: usize = 1125;
 
 const BN_CLICKED: u32 = 0;
 const EN_SETFOCUS: u32 = 0x0100;
@@ -401,6 +413,7 @@ struct AppWindowState {
     allow_exit: bool,
     last_actions: Vec<String>,
     last_profiles: Vec<String>,
+    pending_hotkey_profile_id: Option<crate::profiles::ProfileId>,
     last_phase: Option<Phase>,
     last_picked_target: Option<MonitorTarget>,
     last_synced_mode: Option<RunMode>,
@@ -1288,7 +1301,32 @@ fn sync_ui(state: &mut AppWindowState) {
         .profiles()
         .profiles
         .iter()
-        .map(|p| p.name.clone())
+        .map(|p| {
+            let mut label = p.name.clone();
+            if let Some(app_tag) = p
+                .target_rule
+                .as_ref()
+                .filter(|r| !r.is_unrestricted())
+                .and_then(|r| {
+                    r.process_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            r.title_contains
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                        })
+                })
+            {
+                label.push_str(&format!(" \u{00B7} {app_tag}"));
+            }
+            if let Some(hk) = p.hotkey {
+                label.push_str(&format!("  [{hk}]"));
+            }
+            label
+        })
         .collect();
     if state.last_profiles != profile_names {
         set_list_items(state.profile_cb, profile_names.clone());
@@ -2440,38 +2478,228 @@ unsafe extern "system" fn rename_wnd_proc(
 fn spawn_hotkey_thread(
     hwnd: HWND,
     bindings: Vec<HotkeyBinding>,
+    profile_bindings: Vec<(usize, HotkeyBinding)>,
     control_opt: Option<std::sync::Arc<crate::automation::control::Control>>,
-) -> Result<HotkeyThreadHandle, String> {
+) -> Result<(HotkeyThreadHandle, Vec<String>), String> {
     let (hotkey_tx, hotkey_rx) = mpsc::channel();
-    let handle = HotkeyThreadHandle::spawn(bindings, hotkey_tx).map_err(|e| e.to_string())?;
+    let (handle, warnings) =
+        HotkeyThreadHandle::spawn_with_profiles(bindings, profile_bindings, hotkey_tx)
+            .map_err(|e| e.to_string())?;
     let hwnd_raw = hwnd.0 as isize;
     let _ = thread::Builder::new()
         .name("otto-hotkey-forward".to_string())
         .spawn(move || {
-            while let Ok(HotkeyEvent::Pressed(role)) = hotkey_rx.recv() {
-                // Cancel immediately on the forwarder thread before waking the UI thread.
-                if role == ControlHotkeyRole::EmergencyStop
-                    && let Some(ref control) = control_opt
-                {
-                    let cur_gen = control.snapshot().run_gen;
-                    if cur_gen > 0 {
-                        control.request_cancel(cur_gen);
-                    }
-                }
+            while let Ok(ev) = hotkey_rx.recv() {
                 let target = HWND(hwnd_raw as *mut _);
+                let msg_id = match ev {
+                    HotkeyEvent::Pressed(role) => {
+                        // Cancel immediately on the forwarder thread before waking the UI thread.
+                        if role == ControlHotkeyRole::EmergencyStop
+                            && let Some(ref control) = control_opt
+                        {
+                            let cur_gen = control.snapshot().run_gen;
+                            if cur_gen > 0 {
+                                control.request_cancel(cur_gen);
+                            }
+                        }
+                        hotkey_id(role)
+                    }
+                    HotkeyEvent::ProfilePressed(profile_idx) => profile_hotkey_id(profile_idx),
+                };
                 // SAFETY: Posts a custom notification message to the main window; safe
                 // if the window is already being destroyed (Win32 returns an error).
                 let _ = unsafe {
                     PostMessageW(
                         Some(target),
                         WM_HOTKEY_EVENT,
-                        WPARAM(hotkey_id(role) as usize),
+                        WPARAM(msg_id as usize),
                         LPARAM(0),
                     )
                 };
             }
         });
-    Ok(handle)
+    Ok((handle, warnings))
+}
+
+fn reregister_profile_hotkeys(owner: HWND, st: &mut AppWindowState) {
+    let global_bindings = st.controller.hotkeys().to_vec();
+    let profile_bindings = st.controller.profile_hotkey_bindings();
+    let _ = st.hotkey_thread.take();
+    match spawn_hotkey_thread(
+        owner,
+        global_bindings,
+        profile_bindings,
+        st.controller.control(),
+    ) {
+        Ok((handle, warnings)) => {
+            st.hotkey_thread = Some(handle);
+            st.controller.set_emergency_stop_available(true, None);
+            for w in warnings {
+                st.controller.log_error(w);
+            }
+        }
+        Err(err) => {
+            st.controller.set_emergency_stop_available(false, Some(err));
+        }
+    }
+}
+
+unsafe extern "system" fn profile_hotkey_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if let Some(res) = handle_dialog_chrome_msg(hwnd, msg, wparam, lparam) {
+        return res;
+    }
+    match msg {
+        WM_COMMAND => {
+            let id = wparam.0 & 0xFFFF;
+            match id {
+                ID_PHK_SAVE | ID_PHK_CLEAR => {
+                    let Some(chrome) = dialog_chrome_mut(hwnd) else {
+                        return LRESULT(0);
+                    };
+                    let owner = chrome.owner;
+                    let new_hk = if id == ID_PHK_CLEAR {
+                        None
+                    } else {
+                        read_hotkey_row(
+                            chrome,
+                            ID_PHK_KEY,
+                            ID_PHK_CTRL,
+                            ID_PHK_SHIFT,
+                            ID_PHK_ALT,
+                            ID_PHK_WIN,
+                        )
+                        .map(|(key, modifiers)| HotkeyBinding {
+                            role: ControlHotkeyRole::Toggle,
+                            key,
+                            modifiers,
+                        })
+                    };
+                    // SAFETY: Retrieves live `AppWindowState` pointer stored in owner's `GWLP_USERDATA`.
+                    let st_ptr =
+                        unsafe { GetWindowLongPtrW(owner, GWLP_USERDATA) } as *mut AppWindowState;
+                    if !st_ptr.is_null() {
+                        // SAFETY: Main UI thread owns `AppWindowState` exclusively during message dispatch.
+                        let st = unsafe { &mut *st_ptr };
+                        if let Some(profile_id) = st.pending_hotkey_profile_id.clone() {
+                            match st.controller.set_profile_hotkey(&profile_id, new_hk) {
+                                Ok(()) => {
+                                    st.pending_hotkey_profile_id = None;
+                                    reregister_profile_hotkeys(owner, st);
+                                    sync_ui(st);
+                                    // SAFETY: Closes profile hotkey dialog cleanly after save/clear.
+                                    let _ = unsafe { DestroyWindow(hwnd) };
+                                }
+                                Err(err) => {
+                                    show_error(st, err.to_string());
+                                    sync_ui(st);
+                                }
+                            }
+                        }
+                    }
+                    LRESULT(0)
+                }
+                ID_PHK_CANCEL => {
+                    // SAFETY: Closes profile hotkey dialog without applying changes.
+                    let _ = unsafe { DestroyWindow(hwnd) };
+                    LRESULT(0)
+                }
+                _ => LRESULT(0),
+            }
+        }
+        WM_CLOSE => {
+            // SAFETY: Closes profile hotkey dialog cleanly on title-bar X.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            LRESULT(0)
+        }
+        // SAFETY: Delegates unhandled messages to default Win32 window procedure.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn open_profile_hotkey_window(owner: HWND, profile_name: &str, current: Option<HotkeyBinding>) {
+    let title = format!("Profile Hotkey — {profile_name}");
+    let Some((dlg, hinstance)) = create_styled_dialog(
+        owner,
+        "OttoProfileHotkeyWindow",
+        &title,
+        420,
+        196,
+        profile_hotkey_wnd_proc,
+        108,
+        None,
+        ID_PHK_SAVE,
+        ID_PHK_CANCEL,
+    ) else {
+        return;
+    };
+    let Some(chrome) = dialog_chrome_mut(dlg) else {
+        return;
+    };
+
+    let key_items: Vec<String> = Key::ALL.iter().map(|k| k.label().to_string()).collect();
+    let default_key = current.map(|b| b.key).unwrap_or(Key::F6);
+    let key_idx = Key::ALL.iter().position(|&k| k == default_key).unwrap_or(0);
+    let mods = current
+        .map(|b| b.modifiers)
+        .unwrap_or(HotkeyModifiers::NONE);
+
+    chrome.add_label(dlg, hinstance, "Switch hotkey", 18, 21, 110, 20, true);
+    chrome.add_dropdown(dlg, hinstance, ID_PHK_KEY, key_items, key_idx, 138, 18, 180);
+    chrome.dropdowns.set_searchable(ID_PHK_KEY, true);
+    chrome.add_chip(dlg, hinstance, "Ctrl", ID_PHK_CTRL, mods.ctrl, 138, 52, 56);
+    chrome.add_chip(
+        dlg,
+        hinstance,
+        "Shift",
+        ID_PHK_SHIFT,
+        mods.shift,
+        200,
+        52,
+        56,
+    );
+    chrome.add_chip(dlg, hinstance, "Alt", ID_PHK_ALT, mods.alt, 262, 52, 56);
+    chrome.add_chip(dlg, hinstance, "Win", ID_PHK_WIN, mods.win, 324, 52, 56);
+
+    chrome.add_button(
+        dlg,
+        hinstance,
+        "Clear",
+        ID_PHK_CLEAR,
+        ButtonVariant::Secondary,
+        18,
+        120,
+        74,
+        28,
+    );
+    chrome.add_button(
+        dlg,
+        hinstance,
+        "Cancel",
+        ID_PHK_CANCEL,
+        ButtonVariant::Ghost,
+        228,
+        120,
+        74,
+        28,
+    );
+    chrome.add_button(
+        dlg,
+        hinstance,
+        "Save",
+        ID_PHK_SAVE,
+        ButtonVariant::Primary,
+        308,
+        120,
+        74,
+        28,
+    );
+
+    finalize_styled_dialog(dlg, None);
 }
 
 fn read_hotkey_row(
@@ -2561,11 +2789,15 @@ unsafe extern "system" fn hotkeys_wnd_proc(
                                 match spawn_hotkey_thread(
                                     owner,
                                     new_bindings,
+                                    st.controller.profile_hotkey_bindings(),
                                     st.controller.control(),
                                 ) {
-                                    Ok(handle) => {
+                                    Ok((handle, warnings)) => {
                                         st.hotkey_thread = Some(handle);
                                         st.controller.set_emergency_stop_available(true, None);
+                                        for w in warnings {
+                                            st.controller.log_error(w);
+                                        }
                                         sync_ui(st);
                                         // SAFETY: Closes the hotkeys dialog cleanly after apply.
                                         let _ = unsafe { DestroyWindow(hwnd) };
@@ -2576,9 +2808,10 @@ unsafe extern "system" fn hotkeys_wnd_proc(
                                         match spawn_hotkey_thread(
                                             owner,
                                             old_bindings,
+                                            st.controller.profile_hotkey_bindings(),
                                             st.controller.control(),
                                         ) {
-                                            Ok(restored) => {
+                                            Ok((restored, _)) => {
                                                 st.hotkey_thread = Some(restored);
                                                 st.controller
                                                     .set_emergency_stop_available(true, None);
@@ -3346,6 +3579,7 @@ unsafe extern "system" fn target_app_wnd_proc(
                     };
                     let owner = chrome.owner;
                     let policy_idx = chrome.dropdowns.selected(ID_TGT_POLICY_COMBO);
+                    let stop_on_close = chrome.is_toggle_on(ID_TGT_STOP_ON_CLOSE);
                     // SAFETY: Retrieves live `AppWindowState` pointer stored in owner's `GWLP_USERDATA`.
                     let st_ptr =
                         unsafe { GetWindowLongPtrW(owner, GWLP_USERDATA) } as *mut AppWindowState;
@@ -3402,6 +3636,7 @@ unsafe extern "system" fn target_app_wnd_proc(
                                     title_contains: title_opt.clone(),
                                     process_name: proc_opt.clone(),
                                     on_focus_loss,
+                                    stop_on_close,
                                 })
                             };
                             match st.controller.set_target_rule(rule) {
@@ -3457,9 +3692,9 @@ fn open_target_app_window(owner: HWND, current: Option<&TargetWindowRule>) {
         "OttoTargetAppWindow",
         "Target Application",
         416,
-        258,
+        294,
         target_app_wnd_proc,
-        172,
+        208,
         None,
         ID_TGT_APPLY,
         ID_TGT_CANCEL,
@@ -3529,6 +3764,18 @@ fn open_target_app_window(owner: HWND, current: Option<&TargetWindowRule>) {
         148,
     );
 
+    let stop_on_close = current.is_some_and(|r| r.stop_on_close);
+    chrome.add_chip(
+        dlg,
+        hinstance,
+        "Stop if target window closes",
+        ID_TGT_STOP_ON_CLOSE,
+        stop_on_close,
+        18,
+        168,
+        220,
+    );
+
     chrome.add_button(
         dlg,
         hinstance,
@@ -3536,7 +3783,7 @@ fn open_target_app_window(owner: HWND, current: Option<&TargetWindowRule>) {
         ID_TGT_CLEAR,
         ButtonVariant::Secondary,
         18,
-        182,
+        218,
         74,
         28,
     );
@@ -3547,7 +3794,7 @@ fn open_target_app_window(owner: HWND, current: Option<&TargetWindowRule>) {
         ID_TGT_CANCEL,
         ButtonVariant::Ghost,
         228,
-        182,
+        218,
         74,
         28,
     );
@@ -3558,7 +3805,7 @@ fn open_target_app_window(owner: HWND, current: Option<&TargetWindowRule>) {
         ID_TGT_APPLY,
         ButtonVariant::Primary,
         308,
-        182,
+        218,
         74,
         28,
     );
@@ -4456,6 +4703,7 @@ unsafe extern "system" fn wnd_proc(
                         let items = vec![
                             MenuItem::action("Rename\u{2026}", ID_BTN_RENAME_PROF, idle),
                             MenuItem::action("Duplicate", MENU_PROF_DUPLICATE, idle),
+                            MenuItem::action("Profile hotkey\u{2026}", MENU_PROF_HOTKEY, idle),
                             MenuItem::separator(),
                             MenuItem::action(
                                 "Template: Keep Active",
@@ -4495,6 +4743,14 @@ unsafe extern "system" fn wnd_proc(
                         Ok(_) => sync_ui(st),
                         Err(err) => show_error(st, err.to_string()),
                     },
+                    MENU_PROF_HOTKEY => {
+                        let active = st.controller.profiles().active_profile();
+                        let pid = active.id.clone();
+                        let pname = active.name.clone();
+                        let cur_hk = active.hotkey;
+                        st.pending_hotkey_profile_id = Some(pid);
+                        open_profile_hotkey_window(hwnd, &pname, cur_hk);
+                    }
                     MENU_PROF_TPL_KEEP_ACTIVE => {
                         match st.controller.create_profile_from_template(
                             crate::profiles::ProfileTemplate::KeepActive,
@@ -4569,6 +4825,7 @@ unsafe extern "system" fn wnd_proc(
                         if let Err(err) = st.controller.delete_active_profile() {
                             show_error(st, err.to_string());
                         } else {
+                            reregister_profile_hotkeys(hwnd, st);
                             sync_ui(st);
                         }
                     }
@@ -4894,11 +5151,15 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_HOTKEY_EVENT => {
-            if let Some(st) = window_state_mut(hwnd)
-                && let Some(role) = role_from_id(wparam.0 as i32)
-            {
-                st.controller.handle_hotkey_event(role);
-                sync_ui(st);
+            if let Some(st) = window_state_mut(hwnd) {
+                let id = wparam.0 as i32;
+                if let Some(role) = role_from_id(id) {
+                    st.controller.handle_hotkey_event(role);
+                    sync_ui(st);
+                } else if let Some(profile_idx) = profile_index_from_id(id) {
+                    st.controller.handle_profile_hotkey(profile_idx);
+                    sync_ui(st);
+                }
             }
             LRESULT(0)
         }
@@ -5023,6 +5284,7 @@ unsafe extern "system" fn wnd_proc(
                         MenuItem::action("New profile", ID_BTN_NEW_PROF, idle),
                         MenuItem::action("Rename\u{2026}", ID_BTN_RENAME_PROF, idle),
                         MenuItem::action("Duplicate", MENU_PROF_DUPLICATE, idle),
+                        MenuItem::action("Profile hotkey\u{2026}", MENU_PROF_HOTKEY, idle),
                         MenuItem::separator(),
                         MenuItem::action("Import\u{2026}", ID_BTN_IMPORT, idle),
                         MenuItem::action("Export\u{2026}", ID_BTN_EXPORT, true),
@@ -6196,10 +6458,14 @@ pub fn run_app() -> Result<(), String> {
     let hotkey_thread = match spawn_hotkey_thread(
         hwnd,
         HotkeyBinding::default_bindings(),
+        controller.profile_hotkey_bindings(),
         controller.control(),
     ) {
-        Ok(handle) => {
+        Ok((handle, warnings)) => {
             controller.set_emergency_stop_available(true, None);
+            for w in warnings {
+                controller.log_error(w);
+            }
             Some(handle)
         }
         Err(err) => {
@@ -6380,6 +6646,7 @@ pub fn run_app() -> Result<(), String> {
         allow_exit: false,
         last_actions: Vec::new(),
         last_profiles: Vec::new(),
+        pending_hotkey_profile_id: None,
         last_phase: None,
         last_picked_target: None,
         last_synced_mode: None,

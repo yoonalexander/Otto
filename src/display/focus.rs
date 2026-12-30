@@ -48,6 +48,8 @@ pub struct TargetWindowRule {
     pub title_contains: Option<String>,
     pub process_name: Option<String>,
     pub on_focus_loss: FocusLossPolicy,
+    /// When `true`, stop automation cleanly if no visible top-level window matches this rule.
+    pub stop_on_close: bool,
 }
 
 impl TargetWindowRule {
@@ -184,18 +186,26 @@ fn basename(path: &str) -> &str {
 /// Hook-free provider that inspects the current foreground window on demand.
 pub trait ForegroundProvider: Send + Sync {
     fn foreground(&self) -> Option<ForegroundWindowInfo>;
+
+    /// Hook-free check returning whether any visible top-level window matching `rule`
+    /// is currently open (`Some(true)`), none exist (`Some(false)`), or unknown (`None`).
+    fn is_rule_window_open(&self, _rule: &TargetWindowRule) -> Option<bool> {
+        None
+    }
 }
 
 /// Deterministic in-memory [`ForegroundProvider`] for headless tests.
 #[derive(Debug, Default)]
 pub struct MockForegroundProvider {
     current: Mutex<Option<ForegroundWindowInfo>>,
+    window_open: Mutex<Option<bool>>,
 }
 
 impl MockForegroundProvider {
     pub fn new(initial: Option<ForegroundWindowInfo>) -> Self {
         Self {
             current: Mutex::new(initial),
+            window_open: Mutex::new(None),
         }
     }
 
@@ -204,11 +214,21 @@ impl MockForegroundProvider {
             *guard = info;
         }
     }
+
+    pub fn set_window_open(&self, open: Option<bool>) {
+        if let Ok(mut guard) = self.window_open.lock() {
+            *guard = open;
+        }
+    }
 }
 
 impl ForegroundProvider for MockForegroundProvider {
     fn foreground(&self) -> Option<ForegroundWindowInfo> {
         self.current.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn is_rule_window_open(&self, _rule: &TargetWindowRule) -> Option<bool> {
+        self.window_open.lock().ok().and_then(|g| *g)
     }
 }
 
@@ -235,6 +255,7 @@ mod tests {
             title_contains: Some("   ".to_string()),
             process_name: None,
             on_focus_loss: FocusLossPolicy::Skip,
+            stop_on_close: false,
         };
         assert!(rule.is_unrestricted());
         assert!(rule.matches(&sample("Anything", None)));
@@ -247,6 +268,7 @@ mod tests {
             title_contains: Some("unsigned - note".to_string()),
             process_name: None,
             on_focus_loss: FocusLossPolicy::Pause,
+            stop_on_close: false,
         };
         assert!(!rule.is_unrestricted());
         assert!(rule.matches(&sample("My Unsigned - Notepad", Some("notepad.exe"))));
@@ -259,6 +281,7 @@ mod tests {
             title_contains: None,
             process_name: Some("Notepad.exe".to_string()),
             on_focus_loss: FocusLossPolicy::Stop,
+            stop_on_close: false,
         };
         assert!(rule.matches(&sample("Untitled", Some("notepad.exe"))));
         assert!(rule.matches(&sample("Untitled", Some("C:\\Windows\\notepad.exe"))));
@@ -272,6 +295,7 @@ mod tests {
             title_contains: Some("report".to_string()),
             process_name: Some("notepad.exe".to_string()),
             on_focus_loss: FocusLossPolicy::Skip,
+            stop_on_close: false,
         };
         assert!(rule.matches(&sample("Q4 Report - Notepad", Some("notepad.exe"))));
         assert!(!rule.matches(&sample("Q4 Report - Word", Some("winword.exe"))));

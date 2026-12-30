@@ -381,6 +381,35 @@ pub fn serialize_store(store: &ProfileStore) -> String {
         write_json_string(&mut out, &profile.id.0);
         out.push_str(",\n      \"name\": ");
         write_json_string(&mut out, &profile.name);
+        if let Some(hk) = profile.hotkey {
+            out.push_str(",\n      \"hotkey\": { \"modifiers\": [");
+            let mut mods: Vec<&str> = Vec::new();
+            if hk.modifiers.ctrl {
+                mods.push("Ctrl");
+            }
+            if hk.modifiers.alt {
+                mods.push("Alt");
+            }
+            if hk.modifiers.shift {
+                mods.push("Shift");
+            }
+            if hk.modifiers.win {
+                mods.push("Win");
+            }
+            for (mi, m) in mods.iter().enumerate() {
+                if mi > 0 {
+                    out.push_str(", ");
+                }
+                write_json_string(&mut out, m);
+            }
+            out.push_str("], \"key\": ");
+            write_json_string(&mut out, hk.key.label());
+            out.push_str(" }");
+        }
+        if let Some(ref rule) = profile.target_rule {
+            out.push_str(",\n      \"target_rule\": ");
+            out.push_str(&serialize_target_rule_json(rule));
+        }
         out.push_str(",\n      \"actions\": [\n");
 
         for (ai, action) in profile.actions.iter().enumerate() {
@@ -996,7 +1025,72 @@ pub fn parse_store(input: &str) -> Result<ProfileStore, StorageError> {
         }
 
         ensure_unique_action_ids(&mut actions);
-        profiles.push(Profile { id, name, actions });
+        let hotkey = match p_obj.iter().find(|(k, _)| k == "hotkey") {
+            None | Some((_, JsonValue::Null)) => None,
+            Some((_, JsonValue::Object(h_obj))) => {
+                let key_label = get_string(h_obj, "key")?;
+                let key = Key::ALL
+                    .iter()
+                    .copied()
+                    .find(|k| k.label().eq_ignore_ascii_case(&key_label))
+                    .ok_or_else(|| StorageError::Corrupt {
+                        detail: format!("unknown profile hotkey key '{key_label}'"),
+                    })?;
+                let mut modifiers = crate::hotkeys::conflict::HotkeyModifiers::NONE;
+                if let Some((_, mod_val)) = h_obj.iter().find(|(k, _)| k == "modifiers") {
+                    match mod_val {
+                        JsonValue::Array(arr) => {
+                            for item in arr {
+                                match item.as_str()? {
+                                    m if m.eq_ignore_ascii_case("Ctrl") => modifiers.ctrl = true,
+                                    m if m.eq_ignore_ascii_case("Alt") => modifiers.alt = true,
+                                    m if m.eq_ignore_ascii_case("Shift") => modifiers.shift = true,
+                                    m if m.eq_ignore_ascii_case("Win") => modifiers.win = true,
+                                    other => {
+                                        return Err(StorageError::Corrupt {
+                                            detail: format!(
+                                                "unknown profile hotkey modifier '{other}'"
+                                            ),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            return Err(StorageError::Corrupt {
+                                detail: "profile hotkey 'modifiers' must be an array".to_string(),
+                            });
+                        }
+                    }
+                }
+                Some(crate::hotkeys::conflict::HotkeyBinding {
+                    role: crate::hotkeys::conflict::ControlHotkeyRole::Toggle,
+                    key,
+                    modifiers,
+                })
+            }
+            Some(_) => {
+                return Err(StorageError::Corrupt {
+                    detail: "profile field 'hotkey' must be an object or null".to_string(),
+                });
+            }
+        };
+        let target_rule = match p_obj.iter().find(|(k, _)| k == "target_rule") {
+            None | Some((_, JsonValue::Null)) => None,
+            Some((_, JsonValue::Object(r_obj))) => Some(parse_target_rule_object(r_obj)?),
+            Some(_) => {
+                return Err(StorageError::Corrupt {
+                    detail: "profile field 'target_rule' must be an object or null".to_string(),
+                });
+            }
+        };
+        profiles.push(Profile {
+            id,
+            name,
+            actions,
+            hotkey,
+            target_rule,
+        });
     }
 
     let settings = match obj.iter().find(|(k, _)| k == "settings") {
@@ -1121,6 +1215,99 @@ fn get_array<'a>(
             detail: format!("field '{key}' must be an array"),
         }),
     }
+}
+
+/// Serializes a [`TargetWindowRule`] to JSON, including `stop_on_close`.
+pub fn serialize_target_rule_json(rule: &crate::display::TargetWindowRule) -> String {
+    let mut out = String::from("{");
+    if let Some(title) = rule.title_contains.as_deref() {
+        out.push_str("\"title_contains\": ");
+        write_json_string(&mut out, title);
+        out.push_str(", ");
+    }
+    if let Some(proc_name) = rule.process_name.as_deref() {
+        out.push_str("\"process_name\": ");
+        write_json_string(&mut out, proc_name);
+        out.push_str(", ");
+    }
+    out.push_str("\"on_focus_loss\": ");
+    let policy = match rule.on_focus_loss {
+        crate::display::FocusLossPolicy::Skip => "skip",
+        crate::display::FocusLossPolicy::Pause => "pause",
+        crate::display::FocusLossPolicy::Stop => "stop",
+    };
+    write_json_string(&mut out, policy);
+    out.push_str(", \"stop_on_close\": ");
+    out.push_str(if rule.stop_on_close { "true" } else { "false" });
+    out.push('}');
+    out
+}
+
+/// Strictly parses a [`TargetWindowRule`] from JSON.
+///
+/// Legacy payloads missing `"stop_on_close"` default cleanly to `false`.
+pub fn parse_target_rule_json(
+    input: &str,
+) -> Result<crate::display::TargetWindowRule, StorageError> {
+    let mut parser = JsonParser::new(input);
+    let value = parser.parse_value()?;
+    parser.skip_ws();
+    if !parser.is_eof() {
+        return Err(StorageError::Corrupt {
+            detail: "trailing data after target window rule JSON".to_string(),
+        });
+    }
+    let obj = value.as_object()?;
+    parse_target_rule_object(obj)
+}
+
+fn parse_target_rule_object(
+    obj: &[(String, JsonValue)],
+) -> Result<crate::display::TargetWindowRule, StorageError> {
+    let opt_str = |key: &str| -> Result<Option<String>, StorageError> {
+        match obj.iter().find(|(k, _)| k == key).map(|(_, v)| v) {
+            None | Some(JsonValue::Null) => Ok(None),
+            Some(v) => Ok(Some(v.as_str()?.to_string())),
+        }
+    };
+    let title_contains = opt_str("title_contains")?;
+    let process_name = opt_str("process_name")?;
+    let on_focus_loss = match obj
+        .iter()
+        .find(|(k, _)| k == "on_focus_loss")
+        .map(|(_, v)| v)
+    {
+        None | Some(JsonValue::Null) => crate::display::FocusLossPolicy::Skip,
+        Some(v) => match v.as_str()? {
+            "skip" => crate::display::FocusLossPolicy::Skip,
+            "pause" => crate::display::FocusLossPolicy::Pause,
+            "stop" => crate::display::FocusLossPolicy::Stop,
+            other => {
+                return Err(StorageError::Corrupt {
+                    detail: format!("unknown on_focus_loss policy '{other}'"),
+                });
+            }
+        },
+    };
+    let stop_on_close = match obj
+        .iter()
+        .find(|(k, _)| k == "stop_on_close")
+        .map(|(_, v)| v)
+    {
+        None | Some(JsonValue::Null) => false,
+        Some(JsonValue::Bool(b)) => *b,
+        Some(_) => {
+            return Err(StorageError::Corrupt {
+                detail: "field 'stop_on_close' must be a boolean".to_string(),
+            });
+        }
+    };
+    Ok(crate::display::TargetWindowRule {
+        title_contains,
+        process_name,
+        on_focus_loss,
+        stop_on_close,
+    })
 }
 
 /// Exports a single [`Profile`] as a schema-versioned JSON string compatible with
@@ -1574,6 +1761,8 @@ mod tests {
                 Duration::from_millis(1250),
                 Duration::from_millis(75),
             )],
+            hotkey: None,
+            target_rule: None,
         };
         ensure_unique_action_ids(&mut profile.actions);
 
@@ -1960,5 +2149,94 @@ mod tests {
         let legacy = r#"{"schema_version":1,"active_profile_id":"default","profiles":[{"id":"default","name":"Default","actions":[]}]}"#;
         let legacy_parsed = parse_store(legacy).unwrap();
         assert_eq!(legacy_parsed.settings, AppSettings::default());
+    }
+
+    #[test]
+    fn target_rule_stop_on_close_round_trip_and_legacy_default() {
+        let rule = crate::display::TargetWindowRule {
+            title_contains: Some("Untitled".to_string()),
+            process_name: Some("notepad.exe".to_string()),
+            on_focus_loss: crate::display::FocusLossPolicy::Pause,
+            stop_on_close: true,
+        };
+        let json = serialize_target_rule_json(&rule);
+        assert!(json.contains("\"stop_on_close\": true"));
+        assert_eq!(parse_target_rule_json(&json).unwrap(), rule);
+
+        let rule_false = crate::display::TargetWindowRule {
+            stop_on_close: false,
+            ..rule.clone()
+        };
+        let json_false = serialize_target_rule_json(&rule_false);
+        assert!(json_false.contains("\"stop_on_close\": false"));
+        assert_eq!(parse_target_rule_json(&json_false).unwrap(), rule_false);
+
+        // Legacy payload without `stop_on_close` defaults cleanly to `false`.
+        let legacy = r#"{"process_name":"notepad.exe","on_focus_loss":"skip"}"#;
+        let parsed = parse_target_rule_json(legacy).unwrap();
+        assert!(!parsed.stop_on_close);
+        assert_eq!(parsed.process_name.as_deref(), Some("notepad.exe"));
+        assert_eq!(parsed.on_focus_loss, crate::display::FocusLossPolicy::Skip);
+    }
+
+    #[test]
+    fn profile_hotkey_round_trip_and_legacy_missing() {
+        let mut store = ProfileStore::default_store();
+        let hk = crate::hotkeys::conflict::HotkeyBinding {
+            role: crate::hotkeys::conflict::ControlHotkeyRole::Toggle,
+            key: Key::F6,
+            modifiers: crate::hotkeys::conflict::HotkeyModifiers {
+                ctrl: true,
+                alt: false,
+                shift: true,
+                win: false,
+            },
+        };
+        store.profiles[0].hotkey = Some(hk);
+        let json = serialize_store(&store);
+        assert!(json.contains("\"hotkey\""));
+        assert!(json.contains("\"F6\""));
+        let parsed = parse_store(&json).unwrap();
+        assert_eq!(parsed.profiles[0].hotkey, Some(hk));
+
+        // None omits hotkey field.
+        let mut store_none = ProfileStore::default_store();
+        store_none.profiles[0].hotkey = None;
+        let json_none = serialize_store(&store_none);
+        assert!(!json_none.contains("\"hotkey\""));
+        assert_eq!(parse_store(&json_none).unwrap().profiles[0].hotkey, None);
+
+        // Legacy payload missing "hotkey" defaults cleanly to None.
+        let legacy = r#"{"schema_version":1,"active_profile_id":"default","profiles":[{"id":"default","name":"Default","actions":[]}]}"#;
+        assert_eq!(parse_store(legacy).unwrap().profiles[0].hotkey, None);
+    }
+
+    #[test]
+    fn profile_target_rule_round_trip_and_legacy_missing() {
+        let rule = crate::display::TargetWindowRule {
+            title_contains: Some("Editor".to_string()),
+            process_name: Some("notepad.exe".to_string()),
+            on_focus_loss: crate::display::FocusLossPolicy::Pause,
+            stop_on_close: true,
+        };
+        let mut store = ProfileStore::default_store();
+        store.profiles[0].target_rule = Some(rule.clone());
+        let json = serialize_store(&store);
+        assert!(json.contains("\"target_rule\""));
+        assert!(json.contains("\"stop_on_close\": true"));
+        let parsed = parse_store(&json).unwrap();
+        assert_eq!(parsed.profiles[0].target_rule, Some(rule));
+
+        let mut store_none = ProfileStore::default_store();
+        store_none.profiles[0].target_rule = None;
+        let json_none = serialize_store(&store_none);
+        assert!(!json_none.contains("\"target_rule\""));
+        assert_eq!(
+            parse_store(&json_none).unwrap().profiles[0].target_rule,
+            None
+        );
+
+        let legacy = r#"{"schema_version":1,"active_profile_id":"default","profiles":[{"id":"default","name":"Default","actions":[]}]}"#;
+        assert_eq!(parse_store(legacy).unwrap().profiles[0].target_rule, None);
     }
 }

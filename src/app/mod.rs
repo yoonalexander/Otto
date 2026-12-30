@@ -1492,6 +1492,7 @@ impl AppController {
         match load_store(&location) {
             LoadOutcome::Loaded { store } => {
                 self.actions = store.active_profile().actions.clone();
+                self.target_rule = store.active_profile().target_rule.clone();
                 self.profiles = store;
                 self.edit_history.clear();
                 self.persistence_read_only = false;
@@ -1502,6 +1503,7 @@ impl AppController {
             }
             LoadOutcome::DefaultLoaded { store, warning } => {
                 self.actions = store.active_profile().actions.clone();
+                self.target_rule = store.active_profile().target_rule.clone();
                 self.profiles = store;
                 self.edit_history.clear();
                 self.persistence_read_only = false;
@@ -1520,6 +1522,7 @@ impl AppController {
             }
             LoadOutcome::RecoveredFromCorruption { store, warning, .. } => {
                 self.actions = store.active_profile().actions.clone();
+                self.target_rule = store.active_profile().target_rule.clone();
                 self.profiles = store;
                 self.edit_history.clear();
                 self.persistence_read_only = false;
@@ -1569,11 +1572,27 @@ impl AppController {
         self.target_rule.as_ref()
     }
 
-    /// Updates the optional target-window focus rule (Idle-only).
+    /// Updates the optional target-window focus rule for the active profile (Idle-only)
+    /// and persists immediately when storage is attached.
     pub fn set_target_rule(&mut self, rule: Option<TargetWindowRule>) -> Result<(), AppError> {
         self.ensure_idle()?;
-        self.target_rule = rule;
+        self.target_rule = rule.clone();
+        self.profiles.active_profile_mut().target_rule = rule;
+        self.persist_if_enabled();
         Ok(())
+    }
+
+    /// Pure hook-free lookup returning the index of the first profile whose
+    /// `target_rule` is restricted and matches `win` (or `None`).
+    pub fn find_matching_profile_for_window(
+        &self,
+        win: &crate::display::ForegroundWindowInfo,
+    ) -> Option<usize> {
+        self.profiles.profiles.iter().position(|p| {
+            p.target_rule
+                .as_ref()
+                .is_some_and(|rule| !rule.is_unrestricted() && rule.matches(win))
+        })
     }
 
     /// Installs the hook-free [`ForegroundProvider`] used when a target-window rule is active.
@@ -1640,16 +1659,88 @@ impl AppController {
         base.join(format!("exported-{id}.json"))
     }
 
+    /// Updates a profile's optional global switch hotkey after validating no collision with
+    /// global control hotkeys or other profiles. Persists immediately when storage is attached.
+    pub fn set_profile_hotkey(
+        &mut self,
+        id: &ProfileId,
+        hotkey: Option<HotkeyBinding>,
+    ) -> Result<(), AppError> {
+        self.profiles
+            .set_profile_hotkey(id, hotkey, &self.hotkeys)
+            .map_err(AppError::Profile)?;
+        let name = self
+            .profiles
+            .profiles
+            .iter()
+            .find(|p| &p.id == id)
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        match hotkey {
+            Some(b) => self
+                .log
+                .info(format!("Set hotkey for profile '{name}' to {b}.")),
+            None => self
+                .log
+                .info(format!("Cleared hotkey for profile '{name}'.")),
+        }
+        self.persist_if_enabled();
+        Ok(())
+    }
+
+    /// Returns `(profile_index, binding)` pairs for all profiles with a switch hotkey assigned.
+    pub fn profile_hotkey_bindings(&self) -> Vec<(usize, HotkeyBinding)> {
+        self.profiles
+            .profiles
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.hotkey.map(|b| (i, b)))
+            .collect()
+    }
+
+    /// Handles a profile-specific global hotkey press.
+    ///
+    /// Switches immediately when `Idle`. Refuses cleanly without interrupting an active run.
+    pub fn handle_profile_hotkey(&mut self, profile_index: usize) -> bool {
+        let Some(profile) = self.profiles.profiles.get(profile_index) else {
+            return false;
+        };
+        let target_id = profile.id.clone();
+        let target_name = profile.name.clone();
+        if self.snapshot().phase != Phase::Idle {
+            self.log.warn(format!(
+                "Cannot switch to profile '{target_name}' via hotkey while automation is active."
+            ));
+            return false;
+        }
+        if self.profiles.active_profile_id == target_id {
+            return false;
+        }
+        if let Ok(switched) = self.profiles.select_profile(&target_id) {
+            self.actions = switched.actions.clone();
+            self.target_rule = switched.target_rule.clone();
+            self.edit_history.clear();
+            self.log
+                .info(format!("Switched to profile '{target_name}' via hotkey."));
+            self.persist_if_enabled();
+            true
+        } else {
+            false
+        }
+    }
+
     /// Switches the active profile (Idle-only), syncs editable actions, and persists.
     pub fn select_profile(&mut self, id: &ProfileId) -> Result<(), AppError> {
         self.ensure_idle()?;
-        let actions = self
-            .profiles
-            .select_profile(id)
-            .map_err(AppError::Profile)?
-            .actions
-            .clone();
+        let (actions, target_rule) = {
+            let p = self
+                .profiles
+                .select_profile(id)
+                .map_err(AppError::Profile)?;
+            (p.actions.clone(), p.target_rule.clone())
+        };
         self.actions = actions;
+        self.target_rule = target_rule;
         self.edit_history.clear();
         let name = self.profiles.active_profile().name.clone();
         self.log.info(format!("Switched to profile '{name}'."));
@@ -1664,13 +1755,15 @@ impl AppController {
             .profiles
             .create_profile(name, default_actions())
             .map_err(AppError::Profile)?;
-        let actions = self
-            .profiles
-            .select_profile(&id)
-            .map_err(AppError::Profile)?
-            .actions
-            .clone();
+        let (actions, target_rule) = {
+            let p = self
+                .profiles
+                .select_profile(&id)
+                .map_err(AppError::Profile)?;
+            (p.actions.clone(), p.target_rule.clone())
+        };
         self.actions = actions;
+        self.target_rule = target_rule;
         self.edit_history.clear();
         self.log.info(format!("Created profile '{name}'."));
         self.persist_if_enabled();
@@ -1718,6 +1811,7 @@ impl AppController {
             .delete_profile(&active_id)
             .map_err(AppError::Profile)?;
         self.actions = self.profiles.active_profile().actions.clone();
+        self.target_rule = self.profiles.active_profile().target_rule.clone();
         self.edit_history.clear();
         self.log.info(format!("Deleted profile '{active_name}'."));
         self.persist_if_enabled();
@@ -1825,6 +1919,7 @@ impl AppController {
             .select_profile(&new_id)
             .map_err(AppError::Profile)?;
         self.actions = self.profiles.active_profile().actions.clone();
+        self.target_rule = self.profiles.active_profile().target_rule.clone();
         self.edit_history.clear();
         let new_name = self.profiles.active_profile().name.clone();
         self.log
@@ -1850,6 +1945,7 @@ impl AppController {
             .select_profile(&id)
             .map_err(AppError::Profile)?;
         self.actions = self.profiles.active_profile().actions.clone();
+        self.target_rule = self.profiles.active_profile().target_rule.clone();
         self.edit_history.clear();
         self.log
             .info(format!("Created profile '{name}' from template."));
@@ -2442,6 +2538,21 @@ impl AppController {
             }
             return Err(AppError::HotkeyConflict(conflicts));
         }
+        // Reject colliding with any existing profile-specific switch hotkey.
+        if let Some(p) = self.profiles.profiles.iter().find(|p| {
+            p.hotkey
+                .is_some_and(|h| h.key == new_key && h.modifiers == new_mods)
+        }) {
+            let msg = format!(
+                "Hotkey '{new_mods}{}' is already assigned to profile '{}'.",
+                new_key.label(),
+                p.name
+            );
+            self.log.error(msg.clone());
+            return Err(AppError::Profile(
+                crate::profiles::ProfileError::HotkeyConflict { detail: msg },
+            ));
+        }
 
         self.hotkeys = candidate.clone();
         let label = self.hotkey_label(role);
@@ -2949,6 +3060,16 @@ impl AppController {
                     }
                     self.stats.last_stop_reason = Some("Stopped cleanly".to_string());
                     self.log.info(format!("Run #{run_gen} stopped cleanly."));
+                }
+                EngineEvent::StoppedWithReason { run_gen, reason } => {
+                    if self.active_run_gen == Some(run_gen) {
+                        self.active_run_gen = None;
+                    }
+                    if let Some(started) = self.stats.run_started_at.take() {
+                        self.stats.last_elapsed = started.elapsed();
+                    }
+                    self.stats.last_stop_reason = Some(reason.clone());
+                    self.log.warn(format!("Run #{run_gen}: {reason}"));
                 }
                 EngineEvent::Faulted { detail } => {
                     if let Some(started) = self.stats.run_started_at.take() {
@@ -4492,6 +4613,162 @@ mod tests {
         // Removing an action leaves surviving IDs intact.
         ctrl.remove_action(moved).unwrap();
         assert_eq!(ctrl.actions()[moved].id, id0);
+
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn profile_hotkey_conflicts_and_switch_guards() {
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        let p1 = ctrl.profiles().active_profile_id.clone();
+        let p2 = ctrl.create_profile("Gaming").unwrap();
+
+        let hk_f8 = HotkeyBinding {
+            role: ControlHotkeyRole::Toggle,
+            key: Key::F8,
+            modifiers: crate::hotkeys::conflict::HotkeyModifiers::NONE,
+        };
+        let hk_f9 = HotkeyBinding {
+            role: ControlHotkeyRole::Toggle,
+            key: Key::F9,
+            modifiers: crate::hotkeys::conflict::HotkeyModifiers::NONE,
+        };
+        let hk_f6 = HotkeyBinding {
+            role: ControlHotkeyRole::Toggle,
+            key: Key::F6,
+            modifiers: crate::hotkeys::conflict::HotkeyModifiers::NONE,
+        };
+
+        // Colliding with global Toggle (F8) or EmergencyStop (F9) is rejected.
+        assert!(matches!(
+            ctrl.set_profile_hotkey(&p1, Some(hk_f8)),
+            Err(AppError::Profile(
+                crate::profiles::ProfileError::HotkeyConflict { .. }
+            ))
+        ));
+        assert!(matches!(
+            ctrl.set_profile_hotkey(&p1, Some(hk_f9)),
+            Err(AppError::Profile(
+                crate::profiles::ProfileError::HotkeyConflict { .. }
+            ))
+        ));
+
+        // Assigning F6 to p1 succeeds; assigning F6 to p2 is rejected as duplicate.
+        ctrl.set_profile_hotkey(&p1, Some(hk_f6)).unwrap();
+        assert!(matches!(
+            ctrl.set_profile_hotkey(&p2, Some(hk_f6)),
+            Err(AppError::Profile(
+                crate::profiles::ProfileError::HotkeyConflict { .. }
+            ))
+        ));
+
+        // Pressing p1's hotkey while Idle switches from p2 back to p1.
+        assert_eq!(ctrl.profiles().active_profile_id, p2);
+        let p1_idx = ctrl
+            .profiles()
+            .profiles
+            .iter()
+            .position(|p| p.id == p1)
+            .unwrap();
+        assert!(ctrl.handle_profile_hotkey(p1_idx));
+        assert_eq!(ctrl.profiles().active_profile_id, p1);
+        assert!(ctrl.snapshot().log.iter().any(|e| {
+            e.message
+                .contains("Switched to profile 'Default' via hotkey.")
+        }));
+
+        // Pressing p2's hotkey while Running refuses cleanly without interrupting the run.
+        let p2_idx = ctrl
+            .profiles()
+            .profiles
+            .iter()
+            .position(|p| p.id == p2)
+            .unwrap();
+        ctrl.start().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while ctrl.snapshot().phase != Phase::Running && std::time::Instant::now() < deadline {
+            ctrl.drain_events();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(ctrl.snapshot().phase, Phase::Running);
+        assert!(!ctrl.handle_profile_hotkey(p2_idx));
+        assert_eq!(ctrl.profiles().active_profile_id, p1);
+        assert_eq!(ctrl.snapshot().phase, Phase::Running);
+
+        ctrl.stop();
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn per_profile_target_rule_swaps_duplicates_and_matches_window() {
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        let p1 = ctrl.profiles().active_profile_id.clone();
+
+        let notepad_rule = TargetWindowRule {
+            title_contains: None,
+            process_name: Some("notepad.exe".to_string()),
+            on_focus_loss: crate::display::FocusLossPolicy::Pause,
+            stop_on_close: true,
+        };
+        ctrl.set_target_rule(Some(notepad_rule.clone())).unwrap();
+        assert_eq!(ctrl.target_rule(), Some(&notepad_rule));
+
+        // New profile starts with no target rule; switching clears active rule.
+        let p2 = ctrl.create_profile("Browser").unwrap();
+        assert_eq!(ctrl.target_rule(), None);
+
+        let chrome_rule = TargetWindowRule {
+            title_contains: Some("docs".to_string()),
+            process_name: Some("chrome.exe".to_string()),
+            on_focus_loss: crate::display::FocusLossPolicy::Skip,
+            stop_on_close: false,
+        };
+        ctrl.set_target_rule(Some(chrome_rule.clone())).unwrap();
+
+        // Switching back to p1 restores notepad_rule.
+        ctrl.select_profile(&p1).unwrap();
+        assert_eq!(ctrl.target_rule(), Some(&notepad_rule));
+
+        // Duplicating p1 preserves notepad_rule on the copy.
+        let _copy_id = ctrl.duplicate_active_profile().unwrap();
+        assert_eq!(ctrl.target_rule(), Some(&notepad_rule));
+
+        // find_matching_profile_for_window returns first matching index or None.
+        let rect = crate::display::MonitorRect {
+            left: 0,
+            top: 0,
+            width: 800,
+            height: 600,
+        };
+        let notepad_win = crate::display::ForegroundWindowInfo {
+            title: "Untitled".to_string(),
+            process_name: Some("notepad.exe".to_string()),
+            rect,
+        };
+        let chrome_win = crate::display::ForegroundWindowInfo {
+            title: "Otto Docs".to_string(),
+            process_name: Some("chrome.exe".to_string()),
+            rect,
+        };
+        let other_win = crate::display::ForegroundWindowInfo {
+            title: "Terminal".to_string(),
+            process_name: Some("wt.exe".to_string()),
+            rect,
+        };
+        assert_eq!(ctrl.find_matching_profile_for_window(&notepad_win), Some(0));
+        let p2_idx = ctrl
+            .profiles()
+            .profiles
+            .iter()
+            .position(|p| p.id == p2)
+            .unwrap();
+        assert_eq!(
+            ctrl.find_matching_profile_for_window(&chrome_win),
+            Some(p2_idx)
+        );
+        assert_eq!(ctrl.find_matching_profile_for_window(&other_win), None);
 
         assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
     }

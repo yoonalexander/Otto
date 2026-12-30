@@ -19,7 +19,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::input::win::translate::translate_key;
 
-use super::backend::{HotkeyError, HotkeyEvent, hotkey_error_from_win32, hotkey_id, role_from_id};
+use super::backend::{
+    HotkeyError, HotkeyEvent, hotkey_error_from_win32, hotkey_id, profile_hotkey_id,
+    profile_index_from_id, role_from_id,
+};
 use super::conflict::{HotkeyBinding, HotkeyModifiers, validate_hotkey_bindings};
 
 /// Converts Otto's side-independent modifiers to Win32 `RegisterHotKey` flags,
@@ -106,6 +109,19 @@ impl HotkeyThreadHandle {
         bindings: Vec<HotkeyBinding>,
         event_tx: Sender<HotkeyEvent>,
     ) -> Result<Self, HotkeyError> {
+        Self::spawn_with_profiles(bindings, Vec::new(), event_tx).map(|(handle, _)| handle)
+    }
+
+    /// Spawns the hotkey thread registering global control hotkeys (`Toggle`, `EmergencyStop`)
+    /// plus optional profile switch hotkeys.
+    ///
+    /// On partial failure of a profile hotkey, global control hotkeys (`EmergencyStop`) remain
+    /// registered and active; the failure message is returned in the `warnings` vector.
+    pub fn spawn_with_profiles(
+        bindings: Vec<HotkeyBinding>,
+        profile_bindings: Vec<(usize, HotkeyBinding)>,
+        event_tx: Sender<HotkeyEvent>,
+    ) -> Result<(Self, Vec<String>), HotkeyError> {
         let (ready_tx, ready_rx) = mpsc::channel();
         let join_handle = thread::Builder::new()
             .name("otto-hotkeys".to_string())
@@ -120,7 +136,7 @@ impl HotkeyThreadHandle {
                 let thread_id = unsafe { GetCurrentThreadId() };
 
                 let mut registrar = OsHotkeyRegistrar;
-                let registered = match register_all(&bindings, &mut registrar) {
+                let mut registered = match register_all(&bindings, &mut registrar) {
                     Ok(ids) => ids,
                     Err(err) => {
                         let _ = ready_tx.send(Err(err));
@@ -128,7 +144,29 @@ impl HotkeyThreadHandle {
                     }
                 };
 
-                let _ = ready_tx.send(Ok(thread_id));
+                let mut warnings = Vec::new();
+                for (profile_idx, binding) in profile_bindings {
+                    let id = profile_hotkey_id(profile_idx);
+                    let mods = to_win32_mods(binding.modifiers);
+                    let vk = u32::from(translate_key(binding.key).vk.0);
+                    match registrar.register(id, mods, vk) {
+                        Ok(()) => registered.push(id),
+                        Err(code) => {
+                            let err = if code == super::backend::ERROR_HOTKEY_ALREADY_REGISTERED {
+                                format!(
+                                    "Profile hotkey ({binding}) is already used by another program."
+                                )
+                            } else {
+                                format!(
+                                    "Could not register profile hotkey ({binding}) (Win32 error {code})."
+                                )
+                            };
+                            warnings.push(err);
+                        }
+                    }
+                }
+
+                let _ = ready_tx.send(Ok((thread_id, warnings)));
 
                 loop {
                     // SAFETY: `msg` is a valid writable `MSG` on the stack; `hwnd = None`
@@ -137,10 +175,13 @@ impl HotkeyThreadHandle {
                     if status <= 0 {
                         break;
                     }
-                    if msg.message == WM_HOTKEY
-                        && let Some(role) = role_from_id(msg.wParam.0 as i32)
-                    {
-                        let _ = event_tx.send(HotkeyEvent::Pressed(role));
+                    if msg.message == WM_HOTKEY {
+                        let id = msg.wParam.0 as i32;
+                        if let Some(role) = role_from_id(id) {
+                            let _ = event_tx.send(HotkeyEvent::Pressed(role));
+                        } else if let Some(profile_idx) = profile_index_from_id(id) {
+                            let _ = event_tx.send(HotkeyEvent::ProfilePressed(profile_idx));
+                        }
                     }
                 }
 
@@ -153,10 +194,13 @@ impl HotkeyThreadHandle {
             })?;
 
         match ready_rx.recv() {
-            Ok(Ok(thread_id)) => Ok(Self {
-                thread_id,
-                join_handle: Some(join_handle),
-            }),
+            Ok(Ok((thread_id, warnings))) => Ok((
+                Self {
+                    thread_id,
+                    join_handle: Some(join_handle),
+                },
+                warnings,
+            )),
             Ok(Err(err)) => {
                 let _ = join_handle.join();
                 Err(err)

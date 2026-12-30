@@ -509,6 +509,10 @@ pub enum EngineEvent {
     Stopped {
         run_gen: u64,
     },
+    StoppedWithReason {
+        run_gen: u64,
+        reason: String,
+    },
     Faulted {
         detail: String,
     },
@@ -903,6 +907,18 @@ fn check_focus_guard(
     let Some(provider) = options.foreground_provider.as_ref() else {
         return FocusCheckOutcome::Allow;
     };
+    if rule.stop_on_close && provider.is_rule_window_open(rule) == Some(false) {
+        return match handle_cancel_with_reason(
+            control,
+            res,
+            event_tx,
+            run_gen,
+            Some("Stopped: target window closed."),
+        ) {
+            Some(exit) => FocusCheckOutcome::Shutdown(exit),
+            None => FocusCheckOutcome::Ended,
+        };
+    }
     if let Some(info) = provider.foreground()
         && rule.matches(&info)
     {
@@ -2155,6 +2171,16 @@ fn handle_cancel(
     event_tx: &Sender<EngineEvent>,
     run_gen: u64,
 ) -> Option<ShutdownNotice> {
+    handle_cancel_with_reason(control, res, event_tx, run_gen, None)
+}
+
+fn handle_cancel_with_reason(
+    control: &Control,
+    res: &mut EngineResources<'_>,
+    event_tx: &Sender<EngineEvent>,
+    run_gen: u64,
+    reason: Option<&str>,
+) -> Option<ShutdownNotice> {
     transition_phase(control, Phase::Stopping);
     control.acknowledge_cancel(run_gen);
     let _ = event_tx.send(EngineEvent::Acknowledged { run_gen });
@@ -2162,7 +2188,14 @@ fn handle_cancel(
     match res.release_all() {
         Ok(()) => {
             transition_phase(control, Phase::Idle);
-            let _ = event_tx.send(EngineEvent::Stopped { run_gen });
+            if let Some(reason) = reason {
+                let _ = event_tx.send(EngineEvent::StoppedWithReason {
+                    run_gen,
+                    reason: reason.to_string(),
+                });
+            } else {
+                let _ = event_tx.send(EngineEvent::Stopped { run_gen });
+            }
         }
         Err(err) => {
             transition_phase(control, Phase::Faulted);
@@ -3253,6 +3286,7 @@ mod tests {
                 title_contains: None,
                 process_name: Some("notepad.exe".to_string()),
                 on_focus_loss: FocusLossPolicy::Skip,
+                stop_on_close: false,
             }),
             foreground_provider: Some(fg_skip.clone()),
             immediate_first: true,
@@ -3305,6 +3339,7 @@ mod tests {
                 title_contains: None,
                 process_name: Some("notepad.exe".to_string()),
                 on_focus_loss: FocusLossPolicy::Stop,
+                stop_on_close: false,
             }),
             foreground_provider: Some(fg_stop),
             immediate_first: true,
@@ -3346,6 +3381,7 @@ mod tests {
                 title_contains: None,
                 process_name: Some("notepad.exe".to_string()),
                 on_focus_loss: FocusLossPolicy::Pause,
+                stop_on_close: false,
             }),
             foreground_provider: Some(fg_pause),
             immediate_first: true,
@@ -3926,6 +3962,164 @@ mod tests {
 
         assert_eq!(
             engine.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+    }
+
+    #[test]
+    fn target_window_stop_on_close_guard_behaviors() {
+        use crate::display::{ForegroundWindowInfo, MockForegroundProvider, MonitorRect};
+
+        let sample_win = |title: &str, proc_name: &str| ForegroundWindowInfo {
+            title: title.to_string(),
+            process_name: Some(proc_name.to_string()),
+            rect: MonitorRect {
+                left: 0,
+                top: 0,
+                width: 800,
+                height: 600,
+            },
+        };
+
+        let make_plan = |stop_on_close: bool,
+                         on_focus_loss: FocusLossPolicy,
+                         fg: Arc<MockForegroundProvider>| {
+            IntervalPlan::new(vec![
+                IntervalAction::keyboard(
+                    0,
+                    KeyboardAction::press(KeyChord::key(Key::A)),
+                    Duration::from_millis(15),
+                )
+                .unwrap()
+                .with_trigger(ActionTrigger::Interval),
+                IntervalAction::keyboard(
+                    1,
+                    KeyboardAction::press(KeyChord::key(Key::Z)),
+                    Duration::from_secs(1),
+                )
+                .unwrap()
+                .with_trigger(ActionTrigger::OnCompletion),
+            ])
+            .unwrap()
+            .with_options(ExecutionOptions {
+                target_rule: Some(TargetWindowRule {
+                    title_contains: None,
+                    process_name: Some("notepad.exe".to_string()),
+                    on_focus_loss,
+                    stop_on_close,
+                }),
+                foreground_provider: Some(fg),
+                immediate_first: true,
+                ..ExecutionOptions::default()
+            })
+        };
+
+        struct LogKb(Arc<Mutex<Vec<InputEvent>>>);
+        impl InputSink for LogKb {
+            fn dispatch(&mut self, events: &[InputEvent]) -> Result<(), DispatchError> {
+                self.0.lock().unwrap().extend_from_slice(events);
+                Ok(())
+            }
+        }
+
+        // 1. stop_on_close = true + window closed (Some(false)):
+        //    aborts run, releases held inputs, skips OnCompletion, emits StoppedWithReason.
+        let log1 = Arc::new(Mutex::new(Vec::<InputEvent>::new()));
+        let fg1 = Arc::new(MockForegroundProvider::new(Some(sample_win(
+            "Browser",
+            "chrome.exe",
+        ))));
+        fg1.set_window_open(Some(false));
+        let engine1 = EngineHandle::spawn(
+            Box::new(LogKb(Arc::clone(&log1))),
+            Box::new(MonotonicClock::new()),
+        );
+        let run1 = engine1
+            .start(make_plan(true, FocusLossPolicy::Skip, fg1))
+            .unwrap();
+        assert!(wait_for_phase(
+            &engine1,
+            Phase::Idle,
+            Duration::from_secs(1)
+        ));
+        let mut events1 = Vec::new();
+        while let Some(ev) = engine1.try_recv_event() {
+            events1.push(ev);
+        }
+        assert!(
+            events1.iter().any(|e| matches!(
+                e,
+                EngineEvent::StoppedWithReason { run_gen, reason }
+                if *run_gen == run1 && reason == "Stopped: target window closed."
+            )),
+            "expected StoppedWithReason, got: {events1:?}"
+        );
+        assert!(
+            log1.lock().unwrap().is_empty(),
+            "neither Interval action nor OnCompletion should fire when target window is closed"
+        );
+        assert_eq!(
+            engine1.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+
+        // 2. stop_on_close = true + window still open (Some(true), merely unfocused):
+        //    uses existing FocusLossPolicy::Pause instead of falsely stopping as closed.
+        let log2 = Arc::new(Mutex::new(Vec::<InputEvent>::new()));
+        let fg2 = Arc::new(MockForegroundProvider::new(Some(sample_win(
+            "Browser",
+            "chrome.exe",
+        ))));
+        fg2.set_window_open(Some(true));
+        let engine2 = EngineHandle::spawn(
+            Box::new(LogKb(Arc::clone(&log2))),
+            Box::new(MonotonicClock::new()),
+        );
+        let run2 = engine2
+            .start(make_plan(true, FocusLossPolicy::Pause, fg2))
+            .unwrap();
+        assert!(wait_for_phase(
+            &engine2,
+            Phase::Paused,
+            Duration::from_secs(1)
+        ));
+        engine2.stop(run2);
+        assert!(wait_for_phase(
+            &engine2,
+            Phase::Idle,
+            Duration::from_secs(1)
+        ));
+        assert_eq!(
+            engine2.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+
+        // 3. stop_on_close = false + window closed (Some(false)):
+        //    does NOT trigger close-stop; obeys FocusLossPolicy::Skip and stays Running.
+        let log3 = Arc::new(Mutex::new(Vec::<InputEvent>::new()));
+        let fg3 = Arc::new(MockForegroundProvider::new(Some(sample_win(
+            "Browser",
+            "chrome.exe",
+        ))));
+        fg3.set_window_open(Some(false));
+        let engine3 = EngineHandle::spawn(
+            Box::new(LogKb(Arc::clone(&log3))),
+            Box::new(MonotonicClock::new()),
+        );
+        let run3 = engine3
+            .start(make_plan(false, FocusLossPolicy::Skip, fg3))
+            .unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(engine3.state().phase, Phase::Running);
+        assert!(log3.lock().unwrap().is_empty());
+        engine3.stop(run3);
+        assert!(wait_for_phase(
+            &engine3,
+            Phase::Idle,
+            Duration::from_secs(1)
+        ));
+        assert_eq!(
+            engine3.shutdown(Duration::from_secs(1)),
             ShutdownResult::Clean
         );
     }

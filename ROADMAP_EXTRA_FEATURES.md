@@ -260,11 +260,11 @@ v0.3.0 — Usability & configuration (COMPLETE — local, awaiting push/publish 
   • Live execution dashboard (low-overhead, visible-only updates)
   • Profile duplication & starter templates
 
-v0.4.0 — Application-aware automation
+v0.4.0 — Application-aware automation (COMPLETE — local, awaiting push/publish approval)
   • Foreground process / window targeting (GetForegroundWindow)
   • Window-relative coordinates
-  • Focus-loss protection (pause / skip / stop) & window-close stop
-  • Profile-specific hotkeys & app-specific profiles
+  • Focus-loss protection (pause / skip / stop) & window-close stop (EnumWindows)
+  • Profile-specific hotkeys (RegisterHotKey + conflict checks) & persisted app-specific profiles
 
 v0.5.0+ — Advanced automation (evaluate separately)
   • Nested repeat groups, custom weekdays, multiple daily times

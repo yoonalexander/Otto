@@ -8,10 +8,14 @@ use super::conflict::{ControlHotkeyRole, HotkeyBinding};
 /// Win32 `ERROR_HOTKEY_ALREADY_REGISTERED`.
 pub const ERROR_HOTKEY_ALREADY_REGISTERED: u32 = 1409;
 
+/// Base Win32 registration ID for profile-specific global switch hotkeys.
+pub const PROFILE_HOTKEY_ID_BASE: i32 = 100;
+
 /// Event emitted by the global hotkey message thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HotkeyEvent {
     Pressed(ControlHotkeyRole),
+    ProfilePressed(usize),
 }
 
 /// Errors reported when starting or registering global control hotkeys.
@@ -67,6 +71,20 @@ pub const fn role_from_id(id: i32) -> Option<ControlHotkeyRole> {
         1 => Some(ControlHotkeyRole::Toggle),
         2 => Some(ControlHotkeyRole::EmergencyStop),
         _ => None,
+    }
+}
+
+/// Maps a profile index to its Win32 `RegisterHotKey` ID.
+pub const fn profile_hotkey_id(index: usize) -> i32 {
+    PROFILE_HOTKEY_ID_BASE + index as i32
+}
+
+/// Reverse lookup from a Win32 `WM_HOTKEY` ID to its profile index.
+pub const fn profile_index_from_id(id: i32) -> Option<usize> {
+    if id >= PROFILE_HOTKEY_ID_BASE {
+        Some((id - PROFILE_HOTKEY_ID_BASE) as usize)
+    } else {
+        None
     }
 }
 

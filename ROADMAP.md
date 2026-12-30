@@ -1,6 +1,6 @@
 # Roadmap
 
-Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **v0.3.0 release prep (local, awaiting user approval to commit/push/tag/publish)** (**v0.2.0** pushed at `9055ed8`, **v0.1.0** released at tag `v0.1.0` / `7b39940`).
+Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **v0.4.0 release prep (local, awaiting user approval to commit/push/tag/publish)** (**v0.3.0** pushed at `50a3bd6`, **v0.2.0** pushed at `9055ed8`, **v0.1.0** released at tag `v0.1.0` / `7b39940`).
 
 ## Phase 0 – Foundation: **Reviewed (approved and closed at `40cb37f`)**
 - P0-1 Environment inspection, stack evaluation, docs – reviewed.
@@ -65,8 +65,13 @@ Statuses: planned → implemented → verified → reviewed. Currently authorize
 - **Custom Dark/Light Right-Click Context Menus (Reviewed).** Replaced stock Win32 `TrackPopupMenu` with reusable borderless rounded `ContextMenuPopup` (`src/ui/menu.rs`, `DWMWCP_ROUNDSMALL`, `DWMWA_TRANSITIONS_FORCEDISABLED`, crimson destructive hover) wired to Actions right-click, Profiles right-click, and sidebar `···`.
 - **Dedicated Settings Dialog & Persisted `AppSettings` (Reviewed).** Added persisted `AppSettings { dark_mode, minimize_to_tray }` in `config.json` (backward-compatible) and top-right Gear button opening Antigravity-styled `OttoSettingsWindow` (Theme, Minimize-to-tray, Hotkeys quick-open, Storage mode/path, About `v0.3.0`).
 
-## v0.4.0+ Future Work
-Future development shifts to **v0.4.0+** candidates tracked in [ROADMAP_EXTRA_FEATURES.md](ROADMAP_EXTRA_FEATURES.md). Nothing in that file is authorized for implementation until promoted into a work package above.
+## v0.4.0 — Application-Aware Automation: **Verified locally (awaiting approval to commit/push/tag/publish)**
+- **Target Window-Close Stop Guard (Reviewed).** Added `stop_on_close: bool` on `TargetWindowRule`, hook-free `EnumWindows` check `WinForegroundProvider::is_rule_window_open`, clean engine abort releasing held inputs and skipping `OnCompletion` when target closes (`"Stopped: target window closed."`), and `"Stop if target window closes"` toggle chip in Target App dialog.
+- **Profile-Specific Global Hotkeys (Reviewed).** Added optional `Profile.hotkey: Option<HotkeyBinding>` persisted in JSON, `HotkeyEvent::ProfilePressed(usize)` via `RegisterHotKey` (`MOD_NOREPEAT`, never drops `EmergencyStop`), full conflict checks against global hotkeys & other profiles, Idle-only switching, `"Profile hotkey…"` dialog, and sidebar badges.
+- **App-Specific Profiles & Persisted Target Rule (Reviewed).** Attached `target_rule: Option<TargetWindowRule>` directly to `Profile` (persisted in `config.json`, swapped automatically on profile switch, duplicated with clone), added pure `find_matching_profile_for_window`, and compact sidebar `· <app>` / `[<hotkey>]` badges.
+
+## v0.5.0+ Future Work
+Future development shifts to **v0.5.0+** candidates tracked in [ROADMAP_EXTRA_FEATURES.md](ROADMAP_EXTRA_FEATURES.md). Nothing in that file is authorized for implementation until promoted into a work package above.
 
 ## Open questions
 None blocking P1-1.
