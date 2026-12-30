@@ -1,6 +1,6 @@
 # Roadmap
 
-Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **v0.2.0 release prep (local, awaiting user approval to push/tag/publish)** (**v0.1.0 released** at tag `v0.1.0` / `7b39940`).
+Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **v0.3.0 release prep (local, awaiting user approval to commit/push/tag/publish)** (**v0.2.0** pushed at `9055ed8`, **v0.1.0** released at tag `v0.1.0` / `7b39940`).
 
 ## Phase 0 – Foundation: **Reviewed (approved and closed at `40cb37f`)**
 - P0-1 Environment inspection, stack evaluation, docs – reviewed.
@@ -59,8 +59,14 @@ Statuses: planned → implemented → verified → reviewed. Currently authorize
 - **Explicit Key Down / Key Up Modes (Reviewed).** Added `KeyActionMode::{Tap, Down, Up}` with conservative `HeldInputs` tracking (no double-press, unheld `KeyUp` no-op, guaranteed reverse-order release on Stop/Pause/Cancel/Exit, UI `Mode` dropdown, JSON persistence, unit tests).
 - **Additional Triggers (Reviewed).** Extended `ActionTrigger` with `OnStart`, `OnCompletion` (natural completion only — never on manual Stop/Cancel/Fault/Sleep/Lock), and `AfterElapsed { elapsed_ms }` (`1..=86_400_000 ms`, UI `When` dropdown, JSON persistence, unit tests).
 
-## v0.3.0+ Future Work
-Future development shifts to **v0.3.0+** candidates tracked in [ROADMAP_EXTRA_FEATURES.md](ROADMAP_EXTRA_FEATURES.md). Nothing in that file is authorized for implementation until promoted into a work package above.
+## v0.3.0 — Usability & Configuration: **Verified locally (awaiting approval to commit/push/tag/publish)**
+- **Stable Action IDs (`ActionId`) (Reviewed).** Added persistent `ActionId` on every `EditableAction` (`"action-1"`, `"action-2"`, ...) preserved across reordering/removal, unique on add/duplicate, and deterministically migrated when loading legacy v1/v2 configs missing `"id"`.
+- **Searchable Key Picker (Reviewed).** Added opt-in filter-as-you-type search header (`draw_search_icon`, `WM_CHAR`/`WM_KEYDOWN`, zero child `EDIT`, case-insensitive substring matching preserving original indices, `Esc` clears then closes) on `ID_KEY_COMBO` and Global Hotkeys pickers.
+- **Custom Dark/Light Right-Click Context Menus (Reviewed).** Replaced stock Win32 `TrackPopupMenu` with reusable borderless rounded `ContextMenuPopup` (`src/ui/menu.rs`, `DWMWCP_ROUNDSMALL`, `DWMWA_TRANSITIONS_FORCEDISABLED`, crimson destructive hover) wired to Actions right-click, Profiles right-click, and sidebar `···`.
+- **Dedicated Settings Dialog & Persisted `AppSettings` (Reviewed).** Added persisted `AppSettings { dark_mode, minimize_to_tray }` in `config.json` (backward-compatible) and top-right Gear button opening Antigravity-styled `OttoSettingsWindow` (Theme, Minimize-to-tray, Hotkeys quick-open, Storage mode/path, About `v0.3.0`).
+
+## v0.4.0+ Future Work
+Future development shifts to **v0.4.0+** candidates tracked in [ROADMAP_EXTRA_FEATURES.md](ROADMAP_EXTRA_FEATURES.md). Nothing in that file is authorized for implementation until promoted into a work package above.
 
 ## Open questions
 None blocking P1-1.

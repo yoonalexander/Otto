@@ -7,6 +7,7 @@ pub mod capture;
 pub mod draw;
 pub mod dropdown;
 pub mod instance;
+pub mod menu;
 pub mod model;
 pub mod scroll;
 pub mod win;

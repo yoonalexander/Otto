@@ -8,11 +8,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::app::{ActionTrigger, DEFAULT_CLICK_SPACING, EditableAction, EditableActionKind};
+use crate::app::{
+    ActionId, ActionTrigger, DEFAULT_CLICK_SPACING, EditableAction, EditableActionKind,
+    ensure_unique_action_ids,
+};
 use crate::input::key::{Key, KeyChord, Modifier};
 use crate::input::mouse::{MouseButton, MousePosition};
 
-use super::{CURRENT_SCHEMA_VERSION, Profile, ProfileError, ProfileId, ProfileStore};
+use super::{AppSettings, CURRENT_SCHEMA_VERSION, Profile, ProfileError, ProfileId, ProfileStore};
 
 const CONFIG_FILE_NAME: &str = "config.json";
 const TEMP_FILE_NAME: &str = "config.json.tmp";
@@ -360,6 +363,15 @@ pub fn serialize_store(store: &ProfileStore) -> String {
         "  \"schema_version\": {},\n",
         store.schema_version
     ));
+    out.push_str(&format!(
+        "  \"settings\": {{\n    \"theme\": \"{}\",\n    \"minimize_to_tray\": {}\n  }},\n",
+        if store.settings.dark_mode {
+            "dark"
+        } else {
+            "light"
+        },
+        store.settings.minimize_to_tray
+    ));
     out.push_str("  \"active_profile_id\": ");
     write_json_string(&mut out, &store.active_profile_id.0);
     out.push_str(",\n  \"profiles\": [\n");
@@ -375,6 +387,11 @@ pub fn serialize_store(store: &ProfileStore) -> String {
             let interval_ms = action.interval.as_millis() as u64;
             let hold_ms = action.hold.as_millis() as u64;
             out.push_str("        {\n");
+            if !action.id.is_empty() {
+                out.push_str("          \"id\": ");
+                write_json_string(&mut out, action.id.as_str());
+                out.push_str(",\n");
+            }
             out.push_str(&format!("          \"enabled\": {},\n", action.enabled));
             if let Some(action_name) = action
                 .name
@@ -960,14 +977,66 @@ pub fn parse_store(input: &str) -> Result<ProfileStore, StorageError> {
                 }
             };
 
-            actions.push(action.with_trigger(trigger).with_name(action_name));
+            let action_id = match a_obj.iter().find(|(k, _)| k == "id") {
+                None | Some((_, JsonValue::Null)) => ActionId::empty(),
+                Some((_, JsonValue::String(s))) => ActionId(s.trim().to_string()),
+                Some(_) => {
+                    return Err(StorageError::Corrupt {
+                        detail: "action field 'id' must be a string or null".to_string(),
+                    });
+                }
+            };
+
+            actions.push(
+                action
+                    .with_trigger(trigger)
+                    .with_name(action_name)
+                    .with_id(action_id),
+            );
         }
 
+        ensure_unique_action_ids(&mut actions);
         profiles.push(Profile { id, name, actions });
     }
 
-    ProfileStore::from_parts(schema_version, active_id, profiles)
-        .map_err(StorageError::InvalidStore)
+    let settings = match obj.iter().find(|(k, _)| k == "settings") {
+        None | Some((_, JsonValue::Null)) => AppSettings::default(),
+        Some((_, JsonValue::Object(s_obj))) => {
+            let dark_mode = match s_obj.iter().find(|(k, _)| k == "theme") {
+                None => true,
+                Some((_, JsonValue::String(s))) if s.eq_ignore_ascii_case("dark") => true,
+                Some((_, JsonValue::String(s))) if s.eq_ignore_ascii_case("light") => false,
+                Some(_) => {
+                    return Err(StorageError::Corrupt {
+                        detail: "settings.theme must be \"dark\" or \"light\"".to_string(),
+                    });
+                }
+            };
+            let minimize_to_tray = match s_obj.iter().find(|(k, _)| k == "minimize_to_tray") {
+                None => true,
+                Some((_, JsonValue::Bool(b))) => *b,
+                Some(_) => {
+                    return Err(StorageError::Corrupt {
+                        detail: "settings.minimize_to_tray must be a boolean".to_string(),
+                    });
+                }
+            };
+            AppSettings {
+                dark_mode,
+                minimize_to_tray,
+            }
+        }
+        Some(_) => {
+            return Err(StorageError::Corrupt {
+                detail: "'settings' must be an object".to_string(),
+            });
+        }
+    };
+
+    let mut store = ProfileStore::from_parts(schema_version, active_id, profiles)
+        .map_err(StorageError::InvalidStore)?;
+    store.settings = settings;
+    Ok(store)
 }
 
 #[derive(Debug, Clone)]
@@ -1062,6 +1131,7 @@ pub fn export_profile_json(profile: &Profile) -> String {
         active_profile_id: profile.id.clone(),
         profiles: vec![profile.clone()],
         next_id_seq: 2,
+        settings: crate::profiles::AppSettings::default(),
     };
     serialize_store(&store)
 }
@@ -1407,6 +1477,7 @@ mod tests {
             )
             .unwrap();
         store.select_profile(&id).unwrap();
+        ensure_unique_action_ids(&mut store.active_profile_mut().actions);
 
         let json = serialize_store(&store);
         let parsed = parse_store(&json).unwrap();
@@ -1494,7 +1565,7 @@ mod tests {
 
     #[test]
     fn export_and_import_profile_round_trip_and_rejections() {
-        let profile = Profile {
+        let mut profile = Profile {
             id: ProfileId("export-1".to_string()),
             name: "Exported Profile".to_string(),
             actions: vec![EditableAction::keyboard(
@@ -1504,6 +1575,7 @@ mod tests {
                 Duration::from_millis(75),
             )],
         };
+        ensure_unique_action_ids(&mut profile.actions);
 
         let json = export_profile_json(&profile);
         let imported = import_profile_json(&json).unwrap();
@@ -1649,21 +1721,22 @@ mod tests {
         assert!(json.contains("\"x\": -500"));
         assert!(json.contains("\"position\": \"current\""));
 
+        ensure_unique_action_ids(&mut store.active_profile_mut().actions);
+        let json = serialize_store(&store);
         let parsed = parse_store(&json).unwrap();
         assert_eq!(parsed, store);
 
-        // Legacy keyboard JSON without "type" field parses as Keyboard.
+        // Legacy keyboard JSON without "type" field parses as Keyboard and migrates ActionId.
         let legacy = r#"{"schema_version":1,"active_profile_id":"default","profiles":[{"id":"default","name":"Default","actions":[{"enabled":true,"key":"Space","modifiers":[],"interval_ms":1000,"hold_ms":0}]}]}"#;
         let legacy_parsed = parse_store(legacy).unwrap();
-        assert_eq!(
-            legacy_parsed.active_profile().actions,
-            vec![EditableAction::keyboard(
-                true,
-                KeyChord::key(Key::Space),
-                Duration::from_secs(1),
-                Duration::ZERO,
-            )]
-        );
+        let mut expected_legacy = vec![EditableAction::keyboard(
+            true,
+            KeyChord::key(Key::Space),
+            Duration::from_secs(1),
+            Duration::ZERO,
+        )];
+        ensure_unique_action_ids(&mut expected_legacy);
+        assert_eq!(legacy_parsed.active_profile().actions, expected_legacy);
     }
 
     #[test]
@@ -1710,6 +1783,7 @@ mod tests {
             ),
         ];
 
+        ensure_unique_action_ids(&mut store.active_profile_mut().actions);
         let json = serialize_store(&store);
         assert!(json.contains("\"name\": \"Jump\""));
         let parsed = parse_store(&json).unwrap();
@@ -1747,6 +1821,7 @@ mod tests {
             ),
         ];
 
+        ensure_unique_action_ids(&mut store.active_profile_mut().actions);
         let json = serialize_store(&store);
         assert!(json.contains("\"type\": \"mouse_drag\""));
         let parsed = parse_store(&json).unwrap();
@@ -1766,6 +1841,7 @@ mod tests {
             EditableAction::key_down(true, KeyChord::key(Key::A), Duration::from_secs(2)),
             EditableAction::key_up(true, KeyChord::key(Key::A), Duration::from_secs(2)),
         ];
+        ensure_unique_action_ids(&mut store.active_profile_mut().actions);
         let json = serialize_store(&store);
         assert!(json.contains("\"key_mode\": \"down\""));
         assert!(json.contains("\"key_mode\": \"up\""));
@@ -1808,6 +1884,7 @@ mod tests {
             .with_trigger(ActionTrigger::OnCompletion),
         ];
 
+        ensure_unique_action_ids(&mut store.active_profile_mut().actions);
         let json = serialize_store(&store);
         assert!(json.contains("\"kind\": \"on_start\""));
         assert!(json.contains("\"kind\": \"after_elapsed\""));
@@ -1820,5 +1897,68 @@ mod tests {
         assert!(parse_store(zero).is_err());
         let too_big = r#"{"schema_version":1,"active_profile_id":"default","profiles":[{"id":"default","name":"Default","actions":[{"enabled":true,"type":"keyboard","key":"A","modifiers":[],"interval_ms":1000,"hold_ms":0,"trigger":{"kind":"after_elapsed","elapsed_ms":90000000}}]}]}"#;
         assert!(parse_store(too_big).is_err());
+    }
+
+    #[test]
+    fn action_id_round_trips_and_legacy_missing_ids_migrate() {
+        let mut store = ProfileStore::default_store();
+        store.active_profile_mut().actions = vec![
+            EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::Space),
+                Duration::from_secs(1),
+                Duration::ZERO,
+            )
+            .with_id(ActionId("custom-1".to_string())),
+            EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::Enter),
+                Duration::from_secs(2),
+                Duration::ZERO,
+            )
+            .with_id(ActionId("custom-2".to_string())),
+        ];
+        let json = serialize_store(&store);
+        assert!(json.contains("\"id\": \"custom-1\""));
+        assert!(json.contains("\"id\": \"custom-2\""));
+        let parsed = parse_store(&json).unwrap();
+        assert_eq!(parsed.active_profile().actions[0].id.as_str(), "custom-1");
+        assert_eq!(parsed.active_profile().actions[1].id.as_str(), "custom-2");
+
+        // Legacy JSON missing "id" migrates deterministically to unique IDs.
+        let legacy = r#"{"schema_version":1,"active_profile_id":"default","profiles":[{"id":"default","name":"Default","actions":[{"enabled":true,"type":"keyboard","key":"A","modifiers":[],"interval_ms":1000,"hold_ms":0},{"enabled":true,"type":"keyboard","key":"B","modifiers":[],"interval_ms":1000,"hold_ms":0}]}]}"#;
+        let migrated = parse_store(legacy).unwrap();
+        let id0 = &migrated.active_profile().actions[0].id;
+        let id1 = &migrated.active_profile().actions[1].id;
+        assert_eq!(id0.as_str(), "action-1");
+        assert_eq!(id1.as_str(), "action-2");
+        assert_ne!(id0, id1);
+    }
+
+    #[test]
+    fn app_settings_defaults_round_trip_and_legacy_missing() {
+        assert_eq!(
+            AppSettings::default(),
+            AppSettings {
+                dark_mode: true,
+                minimize_to_tray: true,
+            }
+        );
+
+        let mut store = ProfileStore::default_store();
+        store.settings = AppSettings {
+            dark_mode: false,
+            minimize_to_tray: false,
+        };
+        let json = serialize_store(&store);
+        assert!(json.contains("\"theme\": \"light\""));
+        assert!(json.contains("\"minimize_to_tray\": false"));
+        let parsed = parse_store(&json).unwrap();
+        assert_eq!(parsed.settings, store.settings);
+
+        // Legacy config missing "settings" defaults cleanly to dark + minimize_to_tray.
+        let legacy = r#"{"schema_version":1,"active_profile_id":"default","profiles":[{"id":"default","name":"Default","actions":[]}]}"#;
+        let legacy_parsed = parse_store(legacy).unwrap();
+        assert_eq!(legacy_parsed.settings, AppSettings::default());
     }
 }

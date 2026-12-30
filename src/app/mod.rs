@@ -37,7 +37,7 @@ use crate::input::mouse::{
 use crate::input::sink::{DispatchError, InputSink, TextSink};
 use crate::logging::{ActivityLog, LogEntry};
 use crate::profiles::{
-    LoadOutcome, ProfileError, ProfileId, ProfileStore, StorageError, StorageLocation,
+    AppSettings, LoadOutcome, ProfileError, ProfileId, ProfileStore, StorageError, StorageLocation,
     export_profile_json, export_profile_to_path, import_profile_from_path, import_profile_json,
     load_store, save_atomic,
 };
@@ -245,9 +245,72 @@ impl EditableActionKind {
     }
 }
 
+/// Stable, profile-local identifier for an [`EditableAction`].
+///
+/// Preserved across reordering, insertion, and deletion of sibling actions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ActionId(pub String);
+
+impl ActionId {
+    /// Creates a placeholder empty ID (normalized to `"action-N"` by [`ensure_unique_action_ids`]).
+    pub const fn empty() -> Self {
+        Self(String::new())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.trim().is_empty()
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+/// Returns the lowest unused `"action-N"` identifier (`N >= 1`) for `actions`.
+pub fn next_unused_action_id(actions: &[EditableAction]) -> ActionId {
+    let mut n = 1u64;
+    loop {
+        let candidate = format!("action-{n}");
+        if !actions.iter().any(|a| a.id.0 == candidate) {
+            return ActionId(candidate);
+        }
+        n = n.saturating_add(1);
+    }
+}
+
+/// Deterministically ensures every action in `actions` has a unique, non-empty [`ActionId`].
+///
+/// Existing unique non-empty IDs are preserved untouched; missing, blank, or duplicate IDs
+/// receive the lowest unused `"action-N"` identifier.
+pub fn ensure_unique_action_ids(actions: &mut [EditableAction]) {
+    let mut seen: Vec<String> = Vec::with_capacity(actions.len());
+    let mut needs_id: Vec<usize> = Vec::new();
+    for (idx, action) in actions.iter().enumerate() {
+        let trimmed = action.id.0.trim();
+        if trimmed.is_empty() || seen.iter().any(|s| s == trimmed) {
+            needs_id.push(idx);
+        } else {
+            seen.push(trimmed.to_string());
+        }
+    }
+    let mut n = 1u64;
+    for idx in needs_id {
+        loop {
+            let candidate = format!("action-{n}");
+            n = n.saturating_add(1);
+            if !seen.iter().any(|s| s == &candidate) {
+                actions[idx].id = ActionId(candidate.clone());
+                seen.push(candidate);
+                break;
+            }
+        }
+    }
+}
+
 /// User-editable action entry owned by [`AppController`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EditableAction {
+    pub id: ActionId,
     pub enabled: bool,
     pub name: Option<String>,
     pub kind: EditableActionKind,
@@ -265,6 +328,7 @@ impl EditableAction {
         hold: Duration,
     ) -> Self {
         Self {
+            id: ActionId::empty(),
             enabled,
             name: None,
             kind: EditableActionKind::Keyboard { chord },
@@ -277,6 +341,7 @@ impl EditableAction {
     /// Convenience constructor for an explicit key-down (hold-until-released) action entry.
     pub const fn key_down(enabled: bool, chord: KeyChord, interval: Duration) -> Self {
         Self {
+            id: ActionId::empty(),
             enabled,
             name: None,
             kind: EditableActionKind::KeyDown { chord },
@@ -289,6 +354,7 @@ impl EditableAction {
     /// Convenience constructor for an explicit key-up (release held key) action entry.
     pub const fn key_up(enabled: bool, chord: KeyChord, interval: Duration) -> Self {
         Self {
+            id: ActionId::empty(),
             enabled,
             name: None,
             kind: EditableActionKind::KeyUp { chord },
@@ -332,6 +398,7 @@ impl EditableAction {
         hold: Duration,
     ) -> Self {
         Self {
+            id: ActionId::empty(),
             enabled,
             name: None,
             kind: EditableActionKind::Mouse {
@@ -360,6 +427,7 @@ impl EditableAction {
         interval: Duration,
     ) -> Self {
         Self {
+            id: ActionId::empty(),
             enabled,
             name: None,
             kind: EditableActionKind::MouseDrag {
@@ -379,6 +447,7 @@ impl EditableAction {
     /// Convenience constructor for a move-without-click mouse action entry.
     pub const fn mouse_move(enabled: bool, position: MousePosition, interval: Duration) -> Self {
         Self {
+            id: ActionId::empty(),
             enabled,
             name: None,
             kind: EditableActionKind::MouseMove { position },
@@ -391,6 +460,7 @@ impl EditableAction {
     /// Convenience constructor for a privacy-safe Unicode text typing action entry.
     pub fn type_text(enabled: bool, text: impl Into<String>, interval: Duration) -> Self {
         Self {
+            id: ActionId::empty(),
             enabled,
             name: None,
             kind: EditableActionKind::TypeText { text: text.into() },
@@ -403,6 +473,7 @@ impl EditableAction {
     /// Convenience constructor for a mouse scroll action entry.
     pub const fn scroll(enabled: bool, vertical: bool, delta: i32, interval: Duration) -> Self {
         Self {
+            id: ActionId::empty(),
             enabled,
             name: None,
             kind: EditableActionKind::Scroll { vertical, delta },
@@ -410,6 +481,12 @@ impl EditableAction {
             hold: Duration::ZERO,
             trigger: ActionTrigger::Interval,
         }
+    }
+
+    /// Sets an explicit [`ActionId`].
+    pub fn with_id(mut self, id: ActionId) -> Self {
+        self.id = id;
+        self
     }
 
     /// Sets the execution trigger (`Interval`, `Before`, or `After`).
@@ -1294,7 +1371,7 @@ pub fn default_plan() -> IntervalPlan {
 
 /// Builds the default editable actions matching [`default_plan`].
 pub fn default_actions() -> Vec<EditableAction> {
-    vec![
+    let mut actions = vec![
         EditableAction::keyboard(
             true,
             KeyChord::key(Key::Space),
@@ -1307,7 +1384,9 @@ pub fn default_actions() -> Vec<EditableAction> {
             Duration::from_secs(30),
             Duration::ZERO,
         ),
-    ]
+    ];
+    ensure_unique_action_ids(&mut actions);
+    actions
 }
 
 struct NoopMouseSink;
@@ -1852,6 +1931,20 @@ impl AppController {
         self.plan = plan;
     }
 
+    pub fn settings(&self) -> &AppSettings {
+        &self.profiles.settings
+    }
+
+    /// Updates persisted [`AppSettings`] and writes `config.json` when storage is enabled.
+    pub fn update_settings(&mut self, settings: AppSettings) {
+        self.profiles.settings = settings;
+        self.persist_if_enabled();
+    }
+
+    pub fn storage_location(&self) -> Option<&StorageLocation> {
+        self.storage.as_ref()
+    }
+
     pub fn actions(&self) -> &[EditableAction] {
         &self.actions
     }
@@ -1901,9 +1994,12 @@ impl AppController {
         Ok(true)
     }
 
-    pub fn add_action(&mut self, action: EditableAction) -> Result<usize, AppError> {
+    pub fn add_action(&mut self, mut action: EditableAction) -> Result<usize, AppError> {
         self.ensure_idle()?;
         let _ = action.to_interval_action().map_err(AppError::Validation)?;
+        if action.id.is_empty() || self.actions.iter().any(|a| a.id == action.id) {
+            action.id = next_unused_action_id(&self.actions);
+        }
         self.edit_history.push_undo(self.actions.clone());
         self.actions.push(action);
         let idx = self.actions.len() - 1;
@@ -2006,7 +2102,9 @@ impl AppController {
         self.edit_history.push_undo(self.actions.clone());
         let summary = action.summary();
         let prev_enabled = self.actions[index].enabled;
+        let prev_id = self.actions[index].id.clone();
         self.actions[index] = EditableAction {
+            id: prev_id,
             enabled: prev_enabled,
             ..action
         };
@@ -2025,6 +2123,7 @@ impl AppController {
         };
         let mut cloned = original.clone();
         self.edit_history.push_undo(self.actions.clone());
+        cloned.id = next_unused_action_id(&self.actions);
         cloned.name = cloned
             .name
             .as_deref()
@@ -4363,5 +4462,37 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn action_ids_unique_on_add_duplicate_preserved_on_reorder_and_remove() {
+        let mut ctrl =
+            AppController::new_with_sink(Box::new(MockInput::new()), Box::new(MonotonicClock));
+        let a0 = ctrl
+            .add_action(EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::A),
+                Duration::from_secs(1),
+                Duration::ZERO,
+            ))
+            .unwrap();
+        let id0 = ctrl.actions()[a0].id.clone();
+        assert!(!id0.is_empty());
+
+        let dup = ctrl.duplicate_action(a0).unwrap();
+        let id_dup = ctrl.actions()[dup].id.clone();
+        assert!(!id_dup.is_empty());
+        assert_ne!(id0, id_dup);
+
+        // Moving preserves each action's ActionId.
+        let moved = ctrl.move_action_up(dup).unwrap();
+        assert_eq!(ctrl.actions()[moved].id, id_dup);
+        assert_eq!(ctrl.actions()[moved + 1].id, id0);
+
+        // Removing an action leaves surviving IDs intact.
+        ctrl.remove_action(moved).unwrap();
+        assert_eq!(ctrl.actions()[moved].id, id0);
+
+        assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
     }
 }

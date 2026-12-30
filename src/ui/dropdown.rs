@@ -7,32 +7,33 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, EndPaint, HBRUSH,
-    HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT, SRCCOPY, SelectObject, SetBkMode, SetTextColor,
-    TRANSPARENT,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DT_CENTER, DT_END_ELLIPSIS,
+    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, EndPaint,
+    GetTextExtentPoint32W, HBRUSH, HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT, SRCCOPY,
+    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT, VK_PRIOR, VK_RETURN, VK_SPACE, VK_UP,
+    GetKeyState, SetFocus, VK_BACK, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT,
+    VK_PRIOR, VK_RETURN, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
     GWLP_USERDATA, GetClientRect, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, IDC_ARROW,
     KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SM_CYSCREEN, SW_SHOW, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, WA_INACTIVE,
-    WM_ACTIVATE, WM_APP, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCDESTROY, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-    WS_VISIBLE,
+    WM_ACTIVATE, WM_APP, WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP, WS_VISIBLE,
 };
 use windows::core::PCWSTR;
 
-use super::draw::{draw_checkmark, draw_rounded_box, fill_solid_rect, utf16_vec};
+use super::draw::{draw_checkmark, draw_rounded_box, draw_search_icon, fill_solid_rect, utf16_vec};
 use super::model::ThemePalette;
 
 /// Posted to the main window when the user selects an item in a custom dropdown popup.
@@ -45,17 +46,35 @@ pub const WM_DROPDOWN_CLOSED: u32 = WM_APP + 4;
 
 const ROW_H: i32 = 28;
 const PAD_Y: i32 = 6;
+const SEARCH_HDR_H: i32 = 34;
 const MAX_VISIBLE_ROWS: usize = 10;
+const MAX_QUERY_CHARS: usize = 48;
 const TIMER_REVEAL: usize = 1;
 const REVEAL_DURATION_SECS: f32 = 0.09;
+
+/// Filters dropdown items by case-insensitive substring match against `query`,
+/// returning original 0-based indices into `items`.
+pub fn filter_dropdown_indices(items: &[String], query: &str) -> Vec<usize> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return (0..items.len()).collect();
+    }
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, label)| label.to_lowercase().contains(&q))
+        .map(|(i, _)| i)
+        .collect()
+}
 
 struct DropdownEntry {
     hwnd: HWND,
     items: Vec<String>,
     selected: usize,
+    searchable: bool,
 }
 
-/// Manages all custom dropdown controls belonging to the main window.
+/// Manages all custom dropdown controls belonging to a window.
 #[derive(Default)]
 pub struct DropdownRegistry {
     entries: HashMap<usize, DropdownEntry>,
@@ -75,8 +94,16 @@ impl DropdownRegistry {
                 hwnd,
                 items,
                 selected: clamped,
+                searchable: false,
             },
         );
+    }
+
+    /// Enables or disables the filter-as-you-type search header for a registered dropdown.
+    pub fn set_searchable(&mut self, id: usize, enabled: bool) {
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.searchable = enabled;
+        }
     }
 
     pub fn contains(&self, id: usize) -> bool {
@@ -152,8 +179,10 @@ impl DropdownRegistry {
         }
 
         let visible_rows = entry.items.len().min(MAX_VISIBLE_ROWS);
-        let popup_w = (anchor.right - anchor.left).max(120);
-        let popup_h = (visible_rows as i32) * ROW_H + PAD_Y * 2;
+        let search_h = if entry.searchable { SEARCH_HDR_H } else { 0 };
+        let min_w = if entry.searchable { 176 } else { 120 };
+        let popup_w = (anchor.right - anchor.left).max(min_w);
+        let popup_h = search_h + (visible_rows as i32) * ROW_H + PAD_Y * 2;
 
         // SAFETY: Queries primary screen height to flip popup above anchor when near bottom.
         let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(600);
@@ -195,11 +224,17 @@ impl DropdownRegistry {
         // SAFETY: Registers popup class (harmless if already registered on subsequent opens).
         let _ = unsafe { RegisterClassExW(&wc) };
 
-        let start_h = ((popup_h as f32) * 0.45).round().max(24.0) as i32;
+        let start_h = ((popup_h as f32) * 0.45)
+            .round()
+            .max((search_h + 24) as f32) as i32;
+        let initial_filtered: Vec<usize> = (0..entry.items.len()).collect();
         let popup_state = Box::new(PopupState {
             owner,
             control_id: id,
             items: entry.items.clone(),
+            filtered: initial_filtered,
+            searchable: entry.searchable,
+            query: String::new(),
             selected: entry.selected,
             hovered: entry.selected,
             scroll_offset: initial_scroll,
@@ -263,7 +298,11 @@ struct PopupState {
     owner: HWND,
     control_id: usize,
     items: Vec<String>,
+    filtered: Vec<usize>,
+    searchable: bool,
+    query: String,
     selected: usize,
+    /// Highlighted index inside `filtered` (`0..filtered.len()`).
     hovered: usize,
     scroll_offset: usize,
     visible_rows: usize,
@@ -278,17 +317,42 @@ struct PopupState {
 }
 
 impl PopupState {
+    fn list_top(&self) -> i32 {
+        if self.searchable {
+            SEARCH_HDR_H + PAD_Y
+        } else {
+            PAD_Y
+        }
+    }
+
     fn max_scroll(&self) -> usize {
-        self.items.len().saturating_sub(self.visible_rows)
+        self.filtered.len().saturating_sub(self.visible_rows)
     }
 
     fn ensure_hovered_visible(&mut self) {
+        if self.filtered.is_empty() {
+            self.hovered = 0;
+            self.scroll_offset = 0;
+            return;
+        }
         if self.hovered < self.scroll_offset {
             self.scroll_offset = self.hovered;
         } else if self.hovered >= self.scroll_offset + self.visible_rows {
             self.scroll_offset = self.hovered + 1 - self.visible_rows;
         }
         self.scroll_offset = self.scroll_offset.min(self.max_scroll());
+    }
+
+    fn apply_filter(&mut self) {
+        self.filtered = filter_dropdown_indices(&self.items, &self.query);
+        if self.query.trim().is_empty() {
+            self.hovered = self.selected.min(self.filtered.len().saturating_sub(1));
+            self.scroll_offset = 0;
+            self.ensure_hovered_visible();
+        } else {
+            self.hovered = 0;
+            self.scroll_offset = 0;
+        }
     }
 }
 
@@ -309,7 +373,7 @@ fn paint_popup(hwnd: HWND, st: &PopupState) {
     let w = (rect.right - rect.left).max(1);
     let h = (rect.bottom - rect.top).max(1);
 
-    // Double-buffered offscreen DC to guarantee zero flicker while scrolling.
+    // Double-buffered offscreen DC to guarantee zero flicker while typing or scrolling.
     // SAFETY: Creates compatible memory DC and bitmap, paints into them, blits to `hdc`,
     // then restores and deletes all temporary GDI objects.
     unsafe {
@@ -326,75 +390,189 @@ fn paint_popup(hwnd: HWND, st: &PopupState) {
             Some(st.pal.control_border_rgb),
         );
 
-        let has_scroll = st.items.len() > st.visible_rows;
+        SetBkMode(mem_dc, TRANSPARENT);
+
+        // Optional filter-as-you-type search header at top of popup.
+        if st.searchable {
+            let search_rect = RECT {
+                left: 6,
+                top: 6,
+                right: rect.right - 6,
+                bottom: SEARCH_HDR_H - 4,
+            };
+            draw_rounded_box(
+                mem_dc,
+                search_rect,
+                4.0,
+                st.pal.control_bg_rgb,
+                Some(st.pal.control_border_rgb),
+            );
+            let icon_cy = (search_rect.top + search_rect.bottom) as f32 * 0.5;
+            draw_search_icon(
+                mem_dc,
+                search_rect.left as f32 + 11.5,
+                icon_cy,
+                st.pal.muted_fg_rgb,
+            );
+
+            let text_left = search_rect.left + 23;
+            let text_right = (search_rect.right - 8).max(text_left + 8);
+            let old_font = SelectObject(mem_dc, HGDIOBJ(st.font_regular.0));
+            let mut text_rect = RECT {
+                left: text_left,
+                top: search_rect.top,
+                right: text_right,
+                bottom: search_rect.bottom,
+            };
+            if st.query.is_empty() {
+                let mut ph = utf16_vec("Search keys\u{2026}");
+                SetTextColor(mem_dc, COLORREF(st.pal.disabled_fg_rgb));
+                let _ = DrawTextW(
+                    mem_dc,
+                    &mut ph,
+                    &mut text_rect,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
+                // Crisp non-blinking caret at start of empty query.
+                fill_solid_rect(
+                    mem_dc,
+                    RECT {
+                        left: text_left,
+                        top: search_rect.top + 5,
+                        right: text_left + 1,
+                        bottom: search_rect.bottom - 5,
+                    },
+                    st.pal.accent_rgb,
+                );
+            } else {
+                let mut q_w = utf16_vec(&st.query);
+                SetTextColor(mem_dc, COLORREF(st.pal.fg_rgb));
+                let _ = DrawTextW(
+                    mem_dc,
+                    &mut q_w,
+                    &mut text_rect,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
+                let mut sz = SIZE::default();
+                let _ = GetTextExtentPoint32W(mem_dc, &q_w, &mut sz);
+                let caret_x = (text_left + sz.cx + 1).min(text_right);
+                fill_solid_rect(
+                    mem_dc,
+                    RECT {
+                        left: caret_x,
+                        top: search_rect.top + 5,
+                        right: caret_x + 1,
+                        bottom: search_rect.bottom - 5,
+                    },
+                    st.pal.accent_rgb,
+                );
+            }
+            let _ = SelectObject(mem_dc, old_font);
+
+            // Subtle 1px hairline divider beneath search header.
+            fill_solid_rect(
+                mem_dc,
+                RECT {
+                    left: 1,
+                    top: SEARCH_HDR_H,
+                    right: rect.right - 1,
+                    bottom: SEARCH_HDR_H + 1,
+                },
+                st.pal.border_rgb,
+            );
+        }
+
+        let list_top = st.list_top();
+        let has_scroll = st.filtered.len() > st.visible_rows;
         let content_right = if has_scroll {
             rect.right - 12
         } else {
             rect.right - 6
         };
 
-        SetBkMode(mem_dc, TRANSPARENT);
-        for slot in 0..st.visible_rows {
-            let idx = st.scroll_offset + slot;
-            let Some(label) = st.items.get(idx) else {
-                break;
+        if st.filtered.is_empty() {
+            let mut empty_rc = RECT {
+                left: 8,
+                top: list_top,
+                right: rect.right - 8,
+                bottom: (rect.bottom - PAD_Y).max(list_top + ROW_H),
             };
-            let top = PAD_Y + (slot as i32) * ROW_H;
-            let row_rect = RECT {
-                left: 6,
-                top: top + 1,
-                right: content_right,
-                bottom: top + ROW_H - 1,
-            };
-            let is_selected = idx == st.selected;
-            let is_hovered = idx == st.hovered;
-
-            if is_selected {
-                draw_rounded_box(mem_dc, row_rect, 4.0, st.pal.row_selected_rgb, None);
-            } else if is_hovered {
-                draw_rounded_box(mem_dc, row_rect, 4.0, st.pal.control_hover_rgb, None);
-            }
-
-            let mut text_w = utf16_vec(label);
-            let mut text_rect = RECT {
-                left: row_rect.left + 10,
-                top: row_rect.top,
-                right: row_rect.right - if is_selected { 24 } else { 8 },
-                bottom: row_rect.bottom,
-            };
-            let font = if is_selected {
-                st.font_semibold
-            } else {
-                st.font_regular
-            };
-            let old_font = SelectObject(mem_dc, HGDIOBJ(font.0));
-            SetTextColor(
-                mem_dc,
-                COLORREF(if is_selected || is_hovered {
-                    st.pal.fg_rgb
-                } else {
-                    st.pal.muted_fg_rgb
-                }),
-            );
+            let mut empty_w = utf16_vec("No matching keys");
+            let old_font = SelectObject(mem_dc, HGDIOBJ(st.font_regular.0));
+            SetTextColor(mem_dc, COLORREF(st.pal.disabled_fg_rgb));
             let _ = DrawTextW(
                 mem_dc,
-                &mut text_w,
-                &mut text_rect,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                &mut empty_w,
+                &mut empty_rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
             let _ = SelectObject(mem_dc, old_font);
+        } else {
+            for slot in 0..st.visible_rows {
+                let f_idx = st.scroll_offset + slot;
+                let Some(&orig_idx) = st.filtered.get(f_idx) else {
+                    break;
+                };
+                let Some(label) = st.items.get(orig_idx) else {
+                    break;
+                };
+                let top = list_top + (slot as i32) * ROW_H;
+                let row_rect = RECT {
+                    left: 6,
+                    top: top + 1,
+                    right: content_right,
+                    bottom: top + ROW_H - 1,
+                };
+                let is_selected = orig_idx == st.selected;
+                let is_hovered = f_idx == st.hovered;
 
-            if is_selected {
-                let cy = (row_rect.top + row_rect.bottom) as f32 * 0.5;
-                draw_checkmark(mem_dc, row_rect.right as f32 - 12.0, cy, st.pal.accent_rgb);
+                if is_selected {
+                    draw_rounded_box(mem_dc, row_rect, 4.0, st.pal.row_selected_rgb, None);
+                } else if is_hovered {
+                    draw_rounded_box(mem_dc, row_rect, 4.0, st.pal.control_hover_rgb, None);
+                }
+
+                let mut text_w = utf16_vec(label);
+                let mut text_rect = RECT {
+                    left: row_rect.left + 10,
+                    top: row_rect.top,
+                    right: row_rect.right - if is_selected { 24 } else { 8 },
+                    bottom: row_rect.bottom,
+                };
+                let font = if is_selected {
+                    st.font_semibold
+                } else {
+                    st.font_regular
+                };
+                let old_font = SelectObject(mem_dc, HGDIOBJ(font.0));
+                SetTextColor(
+                    mem_dc,
+                    COLORREF(if is_selected || is_hovered {
+                        st.pal.fg_rgb
+                    } else {
+                        st.pal.muted_fg_rgb
+                    }),
+                );
+                let _ = DrawTextW(
+                    mem_dc,
+                    &mut text_w,
+                    &mut text_rect,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
+                let _ = SelectObject(mem_dc, old_font);
+
+                if is_selected {
+                    let cy = (row_rect.top + row_rect.bottom) as f32 * 0.5;
+                    draw_checkmark(mem_dc, row_rect.right as f32 - 12.0, cy, st.pal.accent_rgb);
+                }
             }
         }
 
-        // Subtle rounded scrollbar thumb for long lists (e.g. 121-key dropdown).
+        // Subtle rounded scrollbar thumb for long filtered lists.
         if has_scroll {
-            let track_top = PAD_Y + 2;
-            let track_h = (rect.bottom - rect.top - PAD_Y * 2 - 4).max(16);
-            let thumb_h = ((track_h as usize * st.visible_rows) / st.items.len()).max(20) as i32;
+            let track_top = list_top + 2;
+            let track_h = (rect.bottom - track_top - PAD_Y - 2).max(16);
+            let thumb_h = ((track_h as usize * st.visible_rows) / st.filtered.len()).max(20) as i32;
             let max_s = st.max_scroll().max(1);
             let thumb_y =
                 track_top + ((track_h - thumb_h) * (st.scroll_offset as i32)) / (max_s as i32);
@@ -461,15 +639,16 @@ unsafe extern "system" fn popup_wnd_proc(
         WM_MOUSEMOVE => {
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             // SAFETY: Reads live `PopupState` owned by this popup window.
-            if let Some(st) = unsafe { popup_state_mut(hwnd) }
-                && y >= PAD_Y
-            {
-                let slot = ((y - PAD_Y) / ROW_H) as usize;
-                let idx = st.scroll_offset + slot;
-                if slot < st.visible_rows && idx < st.items.len() && st.hovered != idx {
-                    st.hovered = idx;
-                    // SAFETY: Repaints popup cleanly on hover row change.
-                    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            if let Some(st) = unsafe { popup_state_mut(hwnd) } {
+                let list_top = st.list_top();
+                if y >= list_top {
+                    let slot = ((y - list_top) / ROW_H) as usize;
+                    let f_idx = st.scroll_offset + slot;
+                    if slot < st.visible_rows && f_idx < st.filtered.len() && st.hovered != f_idx {
+                        st.hovered = f_idx;
+                        // SAFETY: Repaints popup cleanly on hover row change.
+                        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                    }
                 }
             }
             LRESULT(0)
@@ -495,27 +674,45 @@ unsafe extern "system" fn popup_wnd_proc(
         WM_LBUTTONUP => {
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             // SAFETY: Reads live `PopupState` owned by this popup window.
-            if let Some(st) = unsafe { popup_state_mut(hwnd) }
-                && y >= PAD_Y
-            {
-                let slot = ((y - PAD_Y) / ROW_H) as usize;
-                let idx = st.scroll_offset + slot;
-                if slot < st.visible_rows && idx < st.items.len() {
-                    st.picked = true;
-                    let owner = st.owner;
-                    let ctrl_id = st.control_id;
-                    // SAFETY: Posts selected index to owner and destroys popup.
-                    unsafe {
-                        let _ = PostMessageW(
-                            Some(owner),
-                            WM_DROPDOWN_PICK,
-                            WPARAM(ctrl_id),
-                            LPARAM(idx as isize),
-                        );
-                        let _ = DestroyWindow(hwnd);
+            if let Some(st) = unsafe { popup_state_mut(hwnd) } {
+                let list_top = st.list_top();
+                if y >= list_top {
+                    let slot = ((y - list_top) / ROW_H) as usize;
+                    let f_idx = st.scroll_offset + slot;
+                    if slot < st.visible_rows
+                        && let Some(&orig_idx) = st.filtered.get(f_idx)
+                    {
+                        st.picked = true;
+                        let owner = st.owner;
+                        let ctrl_id = st.control_id;
+                        // SAFETY: Posts original selected index to owner and destroys popup.
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(owner),
+                                WM_DROPDOWN_PICK,
+                                WPARAM(ctrl_id),
+                                LPARAM(orig_idx as isize),
+                            );
+                            let _ = DestroyWindow(hwnd);
+                        }
+                        return LRESULT(0);
                     }
-                    return LRESULT(0);
                 }
+            }
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            // SAFETY: Reads live `PopupState` owned by this popup window.
+            if let Some(st) = unsafe { popup_state_mut(hwnd) }
+                && st.searchable
+                && let Some(ch) = char::from_u32(wparam.0 as u32)
+                && !ch.is_control()
+                && st.query.chars().count() < MAX_QUERY_CHARS
+            {
+                st.query.push(ch);
+                st.apply_filter();
+                // SAFETY: Repaints search query and filtered items.
+                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
             LRESULT(0)
         }
@@ -524,23 +721,45 @@ unsafe extern "system" fn popup_wnd_proc(
             // SAFETY: Reads live `PopupState` owned by this popup window.
             if let Some(st) = unsafe { popup_state_mut(hwnd) } {
                 if vk == VK_ESCAPE.0 {
+                    if st.searchable && !st.query.is_empty() {
+                        st.query.clear();
+                        st.apply_filter();
+                        // SAFETY: Repaints cleared search query and full list.
+                        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                        return LRESULT(0);
+                    }
                     // SAFETY: Destroys popup on Escape.
                     let _ = unsafe { DestroyWindow(hwnd) };
                     return LRESULT(0);
-                } else if vk == VK_RETURN.0 || vk == VK_SPACE.0 {
-                    st.picked = true;
-                    let owner = st.owner;
-                    let ctrl_id = st.control_id;
-                    let idx = st.hovered.min(st.items.len().saturating_sub(1));
-                    // SAFETY: Posts chosen item to owner and destroys popup.
-                    unsafe {
-                        let _ = PostMessageW(
-                            Some(owner),
-                            WM_DROPDOWN_PICK,
-                            WPARAM(ctrl_id),
-                            LPARAM(idx as isize),
-                        );
-                        let _ = DestroyWindow(hwnd);
+                } else if vk == VK_BACK.0 && st.searchable {
+                    if !st.query.is_empty() {
+                        // SAFETY: Queries Ctrl key state for Ctrl+Backspace query clear.
+                        let ctrl_down = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+                        if ctrl_down {
+                            st.query.clear();
+                        } else {
+                            st.query.pop();
+                        }
+                        st.apply_filter();
+                        // SAFETY: Repaints updated search query and filtered items.
+                        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                    }
+                    return LRESULT(0);
+                } else if vk == VK_RETURN.0 || (vk == VK_SPACE.0 && !st.searchable) {
+                    if let Some(&orig_idx) = st.filtered.get(st.hovered) {
+                        st.picked = true;
+                        let owner = st.owner;
+                        let ctrl_id = st.control_id;
+                        // SAFETY: Posts original item index to owner and destroys popup.
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(owner),
+                                WM_DROPDOWN_PICK,
+                                WPARAM(ctrl_id),
+                                LPARAM(orig_idx as isize),
+                            );
+                            let _ = DestroyWindow(hwnd);
+                        }
                     }
                     return LRESULT(0);
                 } else if vk == VK_UP.0 {
@@ -550,7 +769,7 @@ unsafe extern "system" fn popup_wnd_proc(
                     let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
                     return LRESULT(0);
                 } else if vk == VK_DOWN.0 {
-                    st.hovered = (st.hovered + 1).min(st.items.len().saturating_sub(1));
+                    st.hovered = (st.hovered + 1).min(st.filtered.len().saturating_sub(1));
                     st.ensure_hovered_visible();
                     // SAFETY: Repaints after keyboard navigation.
                     let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
@@ -563,7 +782,7 @@ unsafe extern "system" fn popup_wnd_proc(
                     return LRESULT(0);
                 } else if vk == VK_NEXT.0 {
                     st.hovered =
-                        (st.hovered + st.visible_rows).min(st.items.len().saturating_sub(1));
+                        (st.hovered + st.visible_rows).min(st.filtered.len().saturating_sub(1));
                     st.ensure_hovered_visible();
                     // SAFETY: Repaints after PageDown.
                     let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
@@ -575,7 +794,7 @@ unsafe extern "system" fn popup_wnd_proc(
                     let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
                     return LRESULT(0);
                 } else if vk == VK_END.0 {
-                    st.hovered = st.items.len().saturating_sub(1);
+                    st.hovered = st.filtered.len().saturating_sub(1);
                     st.ensure_hovered_visible();
                     // SAFETY: Repaints after End.
                     let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
@@ -615,5 +834,40 @@ unsafe extern "system" fn popup_wnd_proc(
         }
         // SAFETY: Delegates unhandled messages to the default Win32 window procedure.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filter_dropdown_indices;
+
+    #[test]
+    fn empty_or_whitespace_query_returns_all_indices_in_order() {
+        let items: Vec<String> = ["Space", "Enter", "F12", "Left Ctrl"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(filter_dropdown_indices(&items, ""), vec![0, 1, 2, 3]);
+        assert_eq!(filter_dropdown_indices(&items, "   "), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn case_insensitive_substring_preserves_original_indices() {
+        let items: Vec<String> = ["Space", "F1", "F10", "F12", "Left Ctrl", "Right Ctrl"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(filter_dropdown_indices(&items, "ctrl"), vec![4, 5]);
+        assert_eq!(filter_dropdown_indices(&items, "F1"), vec![1, 2, 3]);
+        assert_eq!(filter_dropdown_indices(&items, "SPACE"), vec![0]);
+    }
+
+    #[test]
+    fn no_matches_returns_empty_vec() {
+        let items: Vec<String> = ["Space", "Enter", "Tab"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert!(filter_dropdown_indices(&items, "numpad").is_empty());
     }
 }

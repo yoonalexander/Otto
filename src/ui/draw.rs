@@ -80,8 +80,8 @@ pub const STATUSBAR_H: i32 = 26;
 pub const CAPTION_BTN_W: i32 = 28;
 pub const CAPTION_BTN_H: i32 = 26;
 pub const CAPTION_BTN_GAP: i32 = 4;
-/// Total right-side title-bar cluster width (Theme + Min + Max + Close + right margin).
-pub const TITLEBAR_RIGHT_CLUSTER_W: i32 = CAPTION_BTN_W * 4 + CAPTION_BTN_GAP * 3 + 12;
+/// Total right-side title-bar cluster width (Settings + Theme + Min + Max + Close + right margin).
+pub const TITLEBAR_RIGHT_CLUSTER_W: i32 = CAPTION_BTN_W * 5 + CAPTION_BTN_GAP * 4 + 12;
 
 /// Computed dynamic flat-workspace coordinates derived from current client size
 /// and animated sidebar width (`0..=SIDEBAR_W`).
@@ -936,6 +936,31 @@ pub fn draw_checkmark(hdc: HDC, cx: f32, cy: f32, color_rgb: u32) {
     }
 }
 
+/// Draws a crisp anti-aliased magnifying glass icon for searchable dropdown headers.
+pub fn draw_search_icon(hdc: HDC, cx: f32, cy: f32, color_rgb: u32) {
+    let mut g: *mut GpGraphics = std::ptr::null_mut();
+    // SAFETY: Creates GDI+ graphics + rounded pen over valid `hdc`, draws lens + handle, deletes both.
+    unsafe {
+        if GdipCreateFromHDC(hdc, &mut g) != Status(0) || g.is_null() {
+            return;
+        }
+        let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        let mut pen: *mut GpPen = std::ptr::null_mut();
+        if GdipCreatePen1(colorref_to_argb(color_rgb, 0xFF), 1.3, UnitPixel, &mut pen) == Status(0)
+            && !pen.is_null()
+        {
+            let _ = GdipSetPenLineCap197819(pen, LineCapRound, LineCapRound, DashCapFlat);
+            let r = 3.8_f32;
+            let lx = cx - 1.0;
+            let ly = cy - 1.0;
+            let _ = GdipDrawEllipse(g, pen, lx - r, ly - r, r * 2.0, r * 2.0);
+            let _ = GdipDrawLine(g, pen, lx + 2.7, ly + 2.7, lx + 5.6, ly + 5.6);
+            let _ = GdipDeletePen(pen);
+        }
+        let _ = GdipDeleteGraphics(g);
+    }
+}
+
 /// Paints a smooth flat `5px`-radius recessed input well around a borderless `EDIT` control.
 /// Borderless/ultra-subtle at rest; crisp focus accent ring when focused.
 pub fn paint_edit_well(hdc: HDC, edit_rect: RECT, pal: &ThemePalette, focused: bool) {
@@ -1387,6 +1412,57 @@ pub fn paint_workspace_chrome(
 }
 
 /// Draws a crisp anti-aliased Sun (when in Dark mode) or Moon (when in Light mode)
+/// Draws a subtle anti-aliased Settings gear icon button matching the title-bar icon style.
+pub fn draw_gear_icon_button(dis: &DrawItemStruct, pal: &ThemePalette, hovered: bool) {
+    let pressed = (dis.item_state & ODS_SELECTED) != 0;
+    with_double_buffer(dis.hdc, dis.rc_item, |hdc, rc| {
+        fill_solid_rect(hdc, rc, pal.sidebar_bg_rgb);
+        if pressed {
+            draw_rounded_box(hdc, rc, 6.0, pal.control_pressed_rgb, None);
+        } else if hovered {
+            draw_rounded_box(hdc, rc, 6.0, pal.control_hover_rgb, None);
+        }
+        let color = if hovered || pressed {
+            pal.fg_rgb
+        } else {
+            pal.muted_fg_rgb
+        };
+        let cx = (rc.left + rc.right) as f32 * 0.5;
+        let cy = (rc.top + rc.bottom) as f32 * 0.5;
+
+        let mut g: *mut GpGraphics = std::ptr::null_mut();
+        // SAFETY: Draws anti-aliased gear icon via GDI+ and deletes all handles.
+        unsafe {
+            if GdipCreateFromHDC(hdc, &mut g) != Status(0) || g.is_null() {
+                return;
+            }
+            let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+            let mut pen: *mut GpPen = std::ptr::null_mut();
+            if GdipCreatePen1(colorref_to_argb(color, 0xFF), 1.4, UnitPixel, &mut pen) == Status(0)
+                && !pen.is_null()
+            {
+                let _ = GdipSetPenLineCap197819(pen, LineCapRound, LineCapRound, DashCapFlat);
+                let _ = GdipDrawEllipse(g, pen, cx - 2.4, cy - 2.4, 4.8, 4.8);
+                let _ = GdipDrawEllipse(g, pen, cx - 4.7, cy - 4.7, 9.4, 9.4);
+                for i in 0..8 {
+                    let angle = (i as f32) * std::f32::consts::FRAC_PI_4;
+                    let (sa, ca) = angle.sin_cos();
+                    let _ = GdipDrawLine(
+                        g,
+                        pen,
+                        cx + ca * 4.7,
+                        cy + sa * 4.7,
+                        cx + ca * 6.4,
+                        cy + sa * 6.4,
+                    );
+                }
+                let _ = GdipDeletePen(pen);
+            }
+            let _ = GdipDeleteGraphics(g);
+        }
+    });
+}
+
 /// theme toggle icon button matching the title-bar icon style.
 pub fn draw_theme_icon_button(
     dis: &DrawItemStruct,

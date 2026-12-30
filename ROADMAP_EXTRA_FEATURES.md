@@ -253,10 +253,10 @@ v0.2.0 — Expanded automation (COMPLETE — local, awaiting push/publish approv
   • Contextual Mode Settings UI (Interval / Sequence / Schedule + delay labels)
   • Segoe UI Variable Text & Cascadia Mono typography + dual-DIB theme cross-fade
 
-v0.3.0 — Usability & configuration
-  • Named actions & stable action IDs
-  • Action duplication, reordering, undo/redo, context menus, searchable key picker
-  • Dedicated Settings window & customizable global hotkeys
+v0.3.0 — Usability & configuration (COMPLETE — local, awaiting push/publish approval)
+  • Named actions & stable action IDs (ActionId + legacy JSON migration)
+  • Action duplication, reordering, undo/redo, custom context menus, searchable key picker
+  • Dedicated Settings window (Theme, Minimize-to-tray, Hotkeys, Storage, About) & persisted AppSettings
   • Live execution dashboard (low-overhead, visible-only updates)
   • Profile duplication & starter templates
 

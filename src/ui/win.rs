@@ -29,27 +29,25 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RETURN, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, BS_OWNERDRAW, BeginDeferWindowPos, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
-    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyMenu, DestroyWindow,
-    DispatchMessageW, ES_AUTOHSCROLL, EndDeferWindowPos, GWLP_USERDATA, GetClientRect, GetDlgItem,
-    GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HDWP, HMENU, HTBOTTOM,
-    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
-    HTTOPRIGHT, IDC_ARROW, IDC_CROSS, IDI_APPLICATION, IsWindowVisible, IsZoomed, KillTimer,
-    LWA_ALPHA, LoadCursorW, LoadIconW, MB_ICONINFORMATION, MB_OK, MF_SEPARATOR, MF_STRING,
-    MINMAXINFO, MSG, MessageBoxW, NCCALCSIZE_PARAMS, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
-    PBT_APMSUSPEND, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER,
-    SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW,
-    SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_TOPALIGN, TrackPopupMenu, TranslateMessage,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_DRAWITEM,
-    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MOVE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT,
-    WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SETREDRAW, WM_SIZE,
-    WM_SYSKEYDOWN, WM_TIMER, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WNDCLASSEXW, WS_CAPTION,
-    WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE,
-    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    BS_OWNERDRAW, BeginDeferWindowPos, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
+    DefWindowProcW, DeferWindowPos, DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL,
+    EndDeferWindowPos, GWLP_USERDATA, GetClientRect, GetCursorPos, GetDlgItem, GetMessageW,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HDWP, HMENU, HTBOTTOM, HTBOTTOMLEFT,
+    HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW,
+    IDC_CROSS, IDI_APPLICATION, IsWindowVisible, IsZoomed, KillTimer, LWA_ALPHA, LoadCursorW,
+    LoadIconW, MB_ICONINFORMATION, MB_OK, MINMAXINFO, MSG, MessageBoxW, NCCALCSIZE_PARAMS,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
+    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_DRAWITEM, WM_ERASEBKGND, WM_GETMINMAXINFO,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOVE,
+    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETFONT, WM_SETREDRAW, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WM_WTSSESSION_CHANGE,
+    WM_XBUTTONDOWN, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_EX_LAYERED, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP,
+    WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::PCWSTR;
 
@@ -75,6 +73,7 @@ use crate::input::key::{Key, Modifier};
 use crate::input::mouse::{MouseButton, MousePosition};
 use crate::input::win::WinKeyboardSink;
 use crate::input::win::mouse::{WinMouseSink, query_cursor_pos, query_virtual_desktop_bounds};
+use crate::profiles::{AppSettings, StorageMode};
 use crate::scheduler::clock::MonotonicClock;
 use crate::scheduler::schedule::ScheduleRecurrence;
 use crate::scheduler::sequence::SequenceRepeat;
@@ -89,21 +88,22 @@ use super::draw::{
     DrawItemStruct, GdiPlusGuard, ODT_BUTTON, ODT_STATIC, PANE_HDR_H, SIDEBAR_W, SS_OWNERDRAW,
     TITLEBAR_H, TITLEBAR_RIGHT_CLUSTER_W, ThemeFadeOverlay, TooltipPopup, WM_TOOLTIP_HOVER,
     WM_TOOLTIP_LEAVE, WorkspaceMetrics, apply_dwm_dark_mode, draw_caption_icon_button,
-    draw_chip_toggle, draw_dropdown_field, draw_owner_button, draw_rounded_box,
-    draw_status_indicator, draw_theme_icon_button, draw_toggle_switch, fill_solid_rect,
-    install_button_hover, install_dialog_edit_keys, install_no_erase, is_button_hovered,
-    paint_edit_well, paint_workspace_chrome, set_dwm_dark_mode,
+    draw_chip_toggle, draw_dropdown_field, draw_gear_icon_button, draw_owner_button,
+    draw_rounded_box, draw_status_indicator, draw_theme_icon_button, draw_toggle_switch,
+    fill_solid_rect, install_button_hover, install_dialog_edit_keys, install_no_erase,
+    is_button_hovered, paint_edit_well, paint_workspace_chrome, set_dwm_dark_mode,
 };
 use super::dropdown::{DropdownRegistry, WM_DROPDOWN_CLOSED, WM_DROPDOWN_PICK};
 use super::instance::{InstanceError, SingleInstanceGuard};
+use super::menu::{MenuItem, show_context_menu};
 use super::model::{
     SAMPLE_MODES, ThemeMode, ThemePalette, format_pixel_condition_badge, format_target_app_badge,
     rgb,
 };
 use super::scroll::{
-    ListKind, WM_LIST_REORDER, WM_LIST_SELCHANGE, create_custom_list, create_custom_log,
-    get_list_selected, set_list_items, set_list_reorderable, set_list_selected, set_list_theme,
-    set_log_text, set_log_theme,
+    ListKind, WM_LIST_RCLICK, WM_LIST_REORDER, WM_LIST_SELCHANGE, create_custom_list,
+    create_custom_log, get_list_selected, set_list_items, set_list_reorderable, set_list_selected,
+    set_list_theme, set_log_text, set_log_theme,
 };
 
 /// Posted by the hotkey forwarder thread when a registered global hotkey fires.
@@ -224,6 +224,12 @@ const ID_EDIT_DRAG_END_X: usize = 1107;
 const ID_EDIT_DRAG_END_Y: usize = 1108;
 const ID_EDIT_DRAG_DUR: usize = 1109;
 const ID_KEY_MODE_COMBO: usize = 1110;
+const ID_BTN_SETTINGS: usize = 1111;
+const ID_SET_THEME_COMBO: usize = 1112;
+const ID_SET_TRAY_CHK: usize = 1113;
+const ID_SET_HOTKEYS_BTN: usize = 1114;
+const ID_SET_SAVE: usize = 1115;
+const ID_SET_CLOSE: usize = 1116;
 
 const BN_CLICKED: u32 = 0;
 const EN_SETFOCUS: u32 = 0x0100;
@@ -362,6 +368,7 @@ struct AppWindowState {
     max_dur_label_hwnd: HWND,
     stats_hwnd: HWND,
     theme_btn_hwnd: HWND,
+    btn_settings: HWND,
     guard_target_label: HWND,
     guard_pixel_label: HWND,
     guard_hotkey_label: HWND,
@@ -2688,6 +2695,7 @@ fn open_hotkeys_window(owner: HWND, bindings: &[HotkeyBinding]) {
             y,
             132,
         );
+        chrome.dropdowns.set_searchable(key_id, true);
         let mods = binding.map(|b| b.modifiers).unwrap_or_default();
         chrome.add_chip(dlg, hinstance, "Ctrl", ctrl_id, mods.ctrl, 140, y + 32, 56);
         chrome.add_chip(
@@ -2723,6 +2731,236 @@ fn open_hotkeys_window(owner: HWND, bindings: &[HotkeyBinding]) {
         ButtonVariant::Primary,
         320,
         172,
+        74,
+        28,
+    );
+
+    finalize_styled_dialog(dlg, None);
+}
+
+fn format_path_ellipsis(path: &str, max_chars: usize) -> String {
+    let count = path.chars().count();
+    if count <= max_chars || max_chars <= 4 {
+        return path.to_string();
+    }
+    let tail: String = path.chars().skip(count - (max_chars - 3)).collect();
+    format!("...{tail}")
+}
+
+unsafe extern "system" fn settings_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if let Some(res) = handle_dialog_chrome_msg(hwnd, msg, wparam, lparam) {
+        return res;
+    }
+    match msg {
+        WM_COMMAND => {
+            let id = wparam.0 & 0xFFFF;
+            match id {
+                ID_SET_HOTKEYS_BTN => {
+                    let Some(chrome) = dialog_chrome_mut(hwnd) else {
+                        return LRESULT(0);
+                    };
+                    let owner = chrome.owner;
+                    // SAFETY: Retrieves live `AppWindowState` pointer stored in owner's `GWLP_USERDATA`.
+                    let st_ptr =
+                        unsafe { GetWindowLongPtrW(owner, GWLP_USERDATA) } as *mut AppWindowState;
+                    if !st_ptr.is_null() {
+                        // SAFETY: Main UI thread owns `AppWindowState` exclusively during message dispatch.
+                        let st = unsafe { &mut *st_ptr };
+                        let bindings = st.controller.hotkeys().to_vec();
+                        // SAFETY: Closes Settings dialog before opening Global Hotkeys dialog cleanly.
+                        let _ = unsafe { DestroyWindow(hwnd) };
+                        open_hotkeys_window(owner, &bindings);
+                    }
+                    LRESULT(0)
+                }
+                ID_SET_SAVE => {
+                    let Some(chrome) = dialog_chrome_mut(hwnd) else {
+                        return LRESULT(0);
+                    };
+                    let owner = chrome.owner;
+                    let dark_mode = chrome.dropdowns.selected(ID_SET_THEME_COMBO) == 0;
+                    let minimize_to_tray = chrome.is_toggle_on(ID_SET_TRAY_CHK);
+                    // SAFETY: Retrieves live `AppWindowState` pointer stored in owner's `GWLP_USERDATA`.
+                    let st_ptr =
+                        unsafe { GetWindowLongPtrW(owner, GWLP_USERDATA) } as *mut AppWindowState;
+                    if !st_ptr.is_null() {
+                        // SAFETY: Main UI thread owns `AppWindowState` exclusively during message dispatch.
+                        let st = unsafe { &mut *st_ptr };
+                        let new_theme = if dark_mode {
+                            ThemeMode::Dark
+                        } else {
+                            ThemeMode::Light
+                        };
+                        st.controller.update_settings(AppSettings {
+                            dark_mode,
+                            minimize_to_tray,
+                        });
+                        if st.theme != new_theme {
+                            st.theme = new_theme;
+                            apply_theme_visual(st, owner);
+                            finish_theme_fade(st, owner);
+                        }
+                        sync_ui(st);
+                    }
+                    // SAFETY: Closes Settings dialog cleanly after saving preferences.
+                    let _ = unsafe { DestroyWindow(hwnd) };
+                    LRESULT(0)
+                }
+                ID_SET_CLOSE => {
+                    // SAFETY: Closes Settings dialog without saving changes.
+                    let _ = unsafe { DestroyWindow(hwnd) };
+                    LRESULT(0)
+                }
+                _ => LRESULT(0),
+            }
+        }
+        WM_CLOSE => {
+            // SAFETY: Closes Settings dialog cleanly on title-bar X.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            LRESULT(0)
+        }
+        // SAFETY: Delegates unhandled messages to default Win32 window procedure.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn open_settings_window(owner: HWND, st: &AppWindowState) {
+    let Some((dlg, hinstance)) = create_styled_dialog(
+        owner,
+        "OttoSettingsWindow",
+        "Settings",
+        460,
+        366,
+        settings_wnd_proc,
+        278,
+        None,
+        ID_SET_SAVE,
+        ID_SET_CLOSE,
+    ) else {
+        return;
+    };
+    let Some(chrome) = dialog_chrome_mut(dlg) else {
+        return;
+    };
+
+    let settings = st.controller.settings();
+
+    // Appearance
+    chrome.add_label(dlg, hinstance, "Appearance", 20, 18, 130, 20, true);
+    chrome.add_label(dlg, hinstance, "Theme", 20, 46, 90, 20, false);
+    let theme_idx = if st.theme == ThemeMode::Dark { 0 } else { 1 };
+    chrome.add_dropdown(
+        dlg,
+        hinstance,
+        ID_SET_THEME_COMBO,
+        vec!["Dark".to_string(), "Light".to_string()],
+        theme_idx,
+        120,
+        42,
+        140,
+    );
+
+    // Window behavior
+    chrome.add_label(dlg, hinstance, "Window", 20, 82, 130, 20, true);
+    chrome.add_chip(
+        dlg,
+        hinstance,
+        "Minimize / close to system tray",
+        ID_SET_TRAY_CHK,
+        settings.minimize_to_tray,
+        20,
+        106,
+        250,
+    );
+
+    // Global hotkeys summary + link
+    chrome.add_label(dlg, hinstance, "Global Hotkeys", 20, 144, 150, 20, true);
+    let bindings = st.controller.hotkeys();
+    let toggle_txt = bindings
+        .iter()
+        .find(|b| b.role == ControlHotkeyRole::Toggle)
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "Unset".to_string());
+    let stop_txt = bindings
+        .iter()
+        .find(|b| b.role == ControlHotkeyRole::EmergencyStop)
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "Unset".to_string());
+    let hk_summary = format!("Start / Pause: {toggle_txt}  ·  Stop: {stop_txt}");
+    chrome.add_label(dlg, hinstance, &hk_summary, 20, 168, 250, 20, false);
+    chrome.add_button(
+        dlg,
+        hinstance,
+        "Configure hotkeys…",
+        ID_SET_HOTKEYS_BTN,
+        ButtonVariant::Secondary,
+        282,
+        163,
+        142,
+        26,
+    );
+
+    // Storage info (read-only)
+    chrome.add_label(
+        dlg,
+        hinstance,
+        "Configuration Storage",
+        20,
+        200,
+        180,
+        20,
+        true,
+    );
+    let storage_line = match st.controller.storage_location() {
+        Some(loc) => {
+            let mode = match loc.mode {
+                StorageMode::Default => "Default",
+                StorageMode::Portable => "Portable",
+            };
+            let path = format_path_ellipsis(&loc.config_path.display().to_string(), 46);
+            format!("{mode}: {path}")
+        }
+        None => "In-memory only (no config file attached)".to_string(),
+    };
+    chrome.add_label(dlg, hinstance, &storage_line, 20, 222, 410, 18, false);
+
+    // About
+    chrome.add_label(
+        dlg,
+        hinstance,
+        "Otto v0.3.0 · MIT License · Offline native Win32 (zero telemetry)",
+        20,
+        250,
+        410,
+        18,
+        false,
+    );
+
+    // Footer buttons
+    chrome.add_button(
+        dlg,
+        hinstance,
+        "Close",
+        ID_SET_CLOSE,
+        ButtonVariant::Ghost,
+        268,
+        290,
+        74,
+        28,
+    );
+    chrome.add_button(
+        dlg,
+        hinstance,
+        "Save",
+        ID_SET_SAVE,
+        ButtonVariant::Primary,
+        350,
+        290,
         74,
         28,
     );
@@ -3499,7 +3737,9 @@ fn finish_theme_fade(st: &mut AppWindowState, hwnd: HWND) {
 
 fn button_style_for_id(id: usize, pal: &super::model::ThemePalette) -> (ButtonVariant, u32) {
     match id {
-        ID_BTN_CAPTION_MIN | ID_BTN_CAPTION_MAX => (ButtonVariant::Caption, pal.sidebar_bg_rgb),
+        ID_BTN_CAPTION_MIN | ID_BTN_CAPTION_MAX | ID_BTN_SETTINGS => {
+            (ButtonVariant::Caption, pal.sidebar_bg_rgb)
+        }
         ID_BTN_CAPTION_CLOSE => (ButtonVariant::CaptionClose, pal.sidebar_bg_rgb),
         ID_BTN_TOGGLE_SIDEBAR | ID_BTN_PROF_MORE => (ButtonVariant::Ghost, pal.sidebar_bg_rgb),
         ID_BTN_NEW_PROF => (ButtonVariant::Secondary, pal.sidebar_bg_rgb),
@@ -3520,6 +3760,8 @@ fn button_style_for_id(id: usize, pal: &super::model::ThemePalette) -> (ButtonVa
 fn tooltip_for_hwnd(st: &AppWindowState, btn: HWND) -> Option<&'static str> {
     if btn == st.btn_toggle_sidebar {
         Some("Toggle sidebar")
+    } else if btn == st.btn_settings {
+        Some("Settings")
     } else if btn == st.theme_btn_hwnd {
         Some(match st.theme {
             ThemeMode::Dark => "Switch to light mode",
@@ -3655,6 +3897,15 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
     let max_x = close_x - CAPTION_BTN_GAP - CAPTION_BTN_W;
     let min_x = max_x - CAPTION_BTN_GAP - CAPTION_BTN_W;
     let theme_x = min_x - CAPTION_BTN_GAP - CAPTION_BTN_W;
+    let settings_x = theme_x - CAPTION_BTN_GAP - CAPTION_BTN_W;
+    defer_move(
+        &mut hdwp,
+        st.btn_settings,
+        settings_x,
+        cap_y,
+        CAPTION_BTN_W,
+        CAPTION_BTN_H,
+    );
     defer_move(
         &mut hdwp,
         st.theme_btn_hwnd,
@@ -4200,80 +4451,45 @@ unsafe extern "system" fn wnd_proc(
                         let mut rect = RECT::default();
                         // SAFETY: `anchor` is a valid HWND and `rect` is writable.
                         let _ = unsafe { GetWindowRect(anchor, &mut rect) };
-                        // SAFETY: Creates a temporary popup menu destroyed before returning.
-                        if let Ok(menu) = unsafe { CreatePopupMenu() } {
-                            let ren_lbl = wide("Rename Profile");
-                            let dup_lbl = wide("Duplicate Profile");
-                            let del_lbl = wide("Delete Profile");
-                            let t1_lbl = wide("Template: Keep Active");
-                            let t2_lbl = wide("Template: Fast Left Clicker");
-                            let t3_lbl = wide("Template: Dashboard Refresh");
-                            let imp_lbl = wide("Import Profile");
-                            let exp_lbl = wide("Export Profile");
-                            // SAFETY: `menu` is valid and all label buffers are NUL-terminated UTF-16.
-                            unsafe {
-                                let _ = AppendMenuW(
-                                    menu,
-                                    MF_STRING,
-                                    ID_BTN_RENAME_PROF,
-                                    PCWSTR(ren_lbl.as_ptr()),
-                                );
-                                let _ = AppendMenuW(
-                                    menu,
-                                    MF_STRING,
-                                    MENU_PROF_DUPLICATE,
-                                    PCWSTR(dup_lbl.as_ptr()),
-                                );
-                                let _ = AppendMenuW(
-                                    menu,
-                                    MF_STRING,
-                                    ID_BTN_DEL_PROF,
-                                    PCWSTR(del_lbl.as_ptr()),
-                                );
-                                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-                                let _ = AppendMenuW(
-                                    menu,
-                                    MF_STRING,
-                                    MENU_PROF_TPL_KEEP_ACTIVE,
-                                    PCWSTR(t1_lbl.as_ptr()),
-                                );
-                                let _ = AppendMenuW(
-                                    menu,
-                                    MF_STRING,
-                                    MENU_PROF_TPL_CLICKER,
-                                    PCWSTR(t2_lbl.as_ptr()),
-                                );
-                                let _ = AppendMenuW(
-                                    menu,
-                                    MF_STRING,
-                                    MENU_PROF_TPL_REFRESH,
-                                    PCWSTR(t3_lbl.as_ptr()),
-                                );
-                                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-                                let _ = AppendMenuW(
-                                    menu,
-                                    MF_STRING,
-                                    ID_BTN_IMPORT,
-                                    PCWSTR(imp_lbl.as_ptr()),
-                                );
-                                let _ = AppendMenuW(
-                                    menu,
-                                    MF_STRING,
-                                    ID_BTN_EXPORT,
-                                    PCWSTR(exp_lbl.as_ptr()),
-                                );
-                                let _ = TrackPopupMenu(
-                                    menu,
-                                    TPM_LEFTALIGN | TPM_TOPALIGN,
-                                    rect.left,
-                                    rect.bottom,
-                                    None,
-                                    hwnd,
-                                    None,
-                                );
-                                let _ = DestroyMenu(menu);
-                            }
-                        }
+                        let idle = st.controller.snapshot().phase == Phase::Idle;
+                        let prof_count = st.controller.profiles().profiles.len();
+                        let items = vec![
+                            MenuItem::action("Rename\u{2026}", ID_BTN_RENAME_PROF, idle),
+                            MenuItem::action("Duplicate", MENU_PROF_DUPLICATE, idle),
+                            MenuItem::separator(),
+                            MenuItem::action(
+                                "Template: Keep Active",
+                                MENU_PROF_TPL_KEEP_ACTIVE,
+                                idle,
+                            ),
+                            MenuItem::action(
+                                "Template: Fast Left Clicker",
+                                MENU_PROF_TPL_CLICKER,
+                                idle,
+                            ),
+                            MenuItem::action(
+                                "Template: Dashboard Refresh",
+                                MENU_PROF_TPL_REFRESH,
+                                idle,
+                            ),
+                            MenuItem::separator(),
+                            MenuItem::action("Import\u{2026}", ID_BTN_IMPORT, idle),
+                            MenuItem::action("Export\u{2026}", ID_BTN_EXPORT, true),
+                            MenuItem::separator(),
+                            MenuItem::destructive(
+                                "Delete profile",
+                                ID_BTN_DEL_PROF,
+                                idle && prof_count > 1,
+                            ),
+                        ];
+                        show_context_menu(
+                            hwnd,
+                            rect.left,
+                            rect.bottom + 4,
+                            items,
+                            st.theme.palette(),
+                            st.font_regular,
+                        );
                     }
                     MENU_PROF_DUPLICATE => match st.controller.duplicate_active_profile() {
                         Ok(_) => sync_ui(st),
@@ -4372,10 +4588,17 @@ unsafe extern "system" fn wnd_proc(
                             sync_ui(st);
                         }
                     }
+                    ID_BTN_SETTINGS => {
+                        st.tooltip.hide();
+                        open_settings_window(hwnd, st);
+                    }
                     ID_BTN_THEME => {
                         st.tooltip.hide();
                         let animating = st.theme_fade.prepare_transition(hwnd);
                         st.theme = st.theme.toggle();
+                        let mut s = *st.controller.settings();
+                        s.dark_mode = st.theme == ThemeMode::Dark;
+                        st.controller.update_settings(s);
                         apply_theme_visual(st, hwnd);
                         if animating && st.theme_fade.commit_transition(hwnd) {
                             // SAFETY: Starts smooth 150ms cross-fade timer (8ms interval, killed on completion).
@@ -4756,6 +4979,65 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
+        WM_LIST_RCLICK => {
+            if let Some(st) = window_state_mut(hwnd) {
+                let mut pt = POINT::default();
+                // SAFETY: Queries current cursor screen coordinates for context menu placement.
+                let _ = unsafe { GetCursorPos(&mut pt) };
+                let cid = wparam.0;
+                let idle = st.controller.snapshot().phase == Phase::Idle;
+                let pal = st.theme.palette();
+                let font = st.font_regular;
+
+                if cid == ID_ACTION_LIST {
+                    let actions = st.controller.actions();
+                    let count = actions.len();
+                    let sel = if lparam.0 >= 0 {
+                        Some(lparam.0 as usize)
+                    } else {
+                        get_list_selected(st.list_hwnd)
+                    }
+                    .filter(|&i| i < count);
+                    let has_sel = sel.is_some();
+                    let toggle_lbl = match sel.and_then(|i| actions.get(i)) {
+                        Some(a) if a.enabled => "Disable",
+                        Some(_) => "Enable",
+                        None => "Enable / Disable",
+                    };
+                    let can_up = idle && sel.is_some_and(|i| i > 0);
+                    let can_down = idle && sel.is_some_and(|i| i + 1 < count);
+                    let items = vec![
+                        MenuItem::action("Test action", ID_BTN_TEST_ACTION, idle && has_sel),
+                        MenuItem::action(toggle_lbl, ID_BTN_TOGGLE_ACTION, idle && has_sel),
+                        MenuItem::separator(),
+                        MenuItem::action("Duplicate", ID_BTN_DUP_ACTION, idle && has_sel),
+                        MenuItem::action("Move up", ID_BTN_MOVE_UP, can_up),
+                        MenuItem::action("Move down", ID_BTN_MOVE_DOWN, can_down),
+                        MenuItem::separator(),
+                        MenuItem::destructive("Remove", ID_BTN_REMOVE, idle && has_sel),
+                    ];
+                    show_context_menu(hwnd, pt.x, pt.y, items, pal, font);
+                } else if cid == ID_PROFILE_COMBO {
+                    let prof_count = st.controller.profiles().profiles.len();
+                    let items = vec![
+                        MenuItem::action("New profile", ID_BTN_NEW_PROF, idle),
+                        MenuItem::action("Rename\u{2026}", ID_BTN_RENAME_PROF, idle),
+                        MenuItem::action("Duplicate", MENU_PROF_DUPLICATE, idle),
+                        MenuItem::separator(),
+                        MenuItem::action("Import\u{2026}", ID_BTN_IMPORT, idle),
+                        MenuItem::action("Export\u{2026}", ID_BTN_EXPORT, true),
+                        MenuItem::separator(),
+                        MenuItem::destructive(
+                            "Delete profile",
+                            ID_BTN_DEL_PROF,
+                            idle && prof_count > 1,
+                        ),
+                    ];
+                    show_context_menu(hwnd, pt.x, pt.y, items, pal, font);
+                }
+            }
+            LRESULT(0)
+        }
         WM_TOOLTIP_HOVER => {
             if let Some(st) = window_state_mut(hwnd) {
                 let btn = HWND(wparam.0 as *mut _);
@@ -4940,8 +5222,12 @@ unsafe extern "system" fn wnd_proc(
                 finish_theme_fade(st, hwnd);
             }
             if wparam.0 == SIZE_MINIMIZED {
-                // SAFETY: Minimizing hides the window to the system tray.
-                let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+                let to_tray = window_state_mut(hwnd)
+                    .is_none_or(|st| st.controller.settings().minimize_to_tray);
+                if to_tray {
+                    // SAFETY: Minimizing hides the window to the system tray when enabled in Settings.
+                    let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+                }
             } else if let Some(st) = window_state_mut(hwnd) {
                 layout_workspace(hwnd, st);
             }
@@ -4970,12 +5256,14 @@ unsafe extern "system" fn wnd_proc(
             {
                 finish_theme_fade(st, hwnd);
             }
-            let allow_exit = window_state_mut(hwnd).is_some_and(|st| st.allow_exit);
-            if allow_exit {
-                // SAFETY: Destroys our own window on explicit exit.
+            let (allow_exit, minimize_to_tray) = window_state_mut(hwnd)
+                .map(|st| (st.allow_exit, st.controller.settings().minimize_to_tray))
+                .unwrap_or((true, false));
+            if allow_exit || !minimize_to_tray {
+                // SAFETY: Destroys our own window on explicit exit or when minimize-to-tray is disabled.
                 let _ = unsafe { DestroyWindow(hwnd) };
             } else {
-                // SAFETY: Closing hides to tray without terminating the process.
+                // SAFETY: Closing hides to tray without terminating the process when enabled in Settings.
                 let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
             }
             LRESULT(0)
@@ -4997,6 +5285,8 @@ unsafe extern "system" fn wnd_proc(
                                 st.theme == ThemeMode::Dark,
                                 is_button_hovered(dis.hwnd_item),
                             );
+                        } else if id == ID_BTN_SETTINGS {
+                            draw_gear_icon_button(dis, &pal, is_button_hovered(dis.hwnd_item));
                         } else if id == ID_BTN_CAPTION_MIN {
                             draw_caption_icon_button(
                                 dis,
@@ -5320,6 +5610,12 @@ pub fn run_app() -> Result<(), String> {
         Ok(loc) => controller.attach_storage(loc),
         Err(err) => controller.log_error(format!("Using in-memory settings: {err}")),
     }
+    let initial_theme = if controller.settings().dark_mode {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    apply_dwm_dark_mode(hwnd, initial_theme == ThemeMode::Dark);
     let initial_snap = controller.snapshot();
 
     // Use Windows 11's crisp optical-size UI and monospace fonts (GDI automatically
@@ -5355,7 +5651,7 @@ pub fn run_app() -> Result<(), String> {
     let f_semi = font_semibold.0 as isize;
     let f_small = font_small.0 as isize;
 
-    let pal = ThemeMode::Dark.palette();
+    let pal = initial_theme.palette();
     let mut sidebar_statics: Vec<isize> = Vec::new();
     let mut panel_statics: Vec<isize> = Vec::new();
     let mut muted_statics: Vec<isize> = Vec::new();
@@ -5554,6 +5850,7 @@ pub fn run_app() -> Result<(), String> {
     sidebar_statics.push(guard_hotkey_label.0 as isize);
 
     let theme_btn_hwnd = make_owner_btn("", ID_BTN_THEME);
+    let btn_settings = make_owner_btn("", ID_BTN_SETTINGS);
 
     // 3. Workspace Toolbar Controls
     let status_hwnd = create_child(
@@ -5923,6 +6220,7 @@ pub fn run_app() -> Result<(), String> {
     let ctrl_bg_brush = unsafe { CreateSolidBrush(COLORREF(pal.control_bg_rgb)) };
     let tooltip = TooltipPopup::create(hwnd, pal, font_small);
     let theme_fade = ThemeFadeOverlay::create(hwnd);
+    dropdowns.set_searchable(ID_KEY_COMBO, true);
 
     let mut state = Box::new(AppWindowState {
         controller,
@@ -6049,6 +6347,7 @@ pub fn run_app() -> Result<(), String> {
         max_dur_label_hwnd,
         stats_hwnd,
         theme_btn_hwnd,
+        btn_settings,
         guard_target_label,
         guard_pixel_label,
         guard_hotkey_label,
@@ -6084,7 +6383,7 @@ pub fn run_app() -> Result<(), String> {
         last_phase: None,
         last_picked_target: None,
         last_synced_mode: None,
-        theme: ThemeMode::Dark,
+        theme: initial_theme,
         sidebar_brush,
         card_brush,
         border_brush,

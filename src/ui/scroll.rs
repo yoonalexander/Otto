@@ -19,8 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, GWLP_USERDATA, GetClientRect,
     GetWindowLongPtrW, HMENU, IDC_ARROW, LoadCursorW, PostMessageW, RegisterClassExW,
     SetWindowLongPtrW, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SIZE,
-    WNDCLASSEXW, WS_CHILD, WS_TABSTOP, WS_VISIBLE,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SIZE, WNDCLASSEXW, WS_CHILD, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::PCWSTR;
 
@@ -37,6 +37,10 @@ pub const WM_LIST_SELCHANGE: u32 = WM_APP + 5;
 /// `wparam` = `from_index`, `lparam` = `to_index`.
 /// Uses `WM_APP + 8` because `WM_APP + 6` and `WM_APP + 7` are used by tooltip messages in `draw.rs`.
 pub const WM_LIST_REORDER: u32 = WM_APP + 8;
+
+/// Posted to parent when the user right-clicks inside a [`CustomListView`].
+/// `wparam` = control ID, `lparam` = clicked 0-based row index or `-1` if empty area.
+pub const WM_LIST_RCLICK: u32 = WM_APP + 9;
 
 const DRAG_THRESHOLD_PX: i32 = 5;
 
@@ -741,6 +745,50 @@ unsafe extern "system" fn list_wnd_proc(
                         }
                     }
                 }
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONDOWN => {
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            // SAFETY: Focuses list and selects the right-clicked row immediately before menu opens.
+            let _ = unsafe { SetFocus(Some(hwnd)) };
+            // SAFETY: Reads mutable state for this list window.
+            if let Some(st) = unsafe { list_state_mut(hwnd) } {
+                let idx = ((y + st.scroll_y) / st.kind.row_height()) as usize;
+                if y >= 0 && idx < st.items.len() && st.selected != Some(idx) {
+                    st.selected = Some(idx);
+                    let owner = st.owner;
+                    let cid = st.control_id;
+                    // SAFETY: Repaints and notifies parent of selection change before `WM_LIST_RCLICK`.
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                        let _ = PostMessageW(
+                            Some(owner),
+                            WM_LIST_SELCHANGE,
+                            WPARAM(cid),
+                            LPARAM(idx as isize),
+                        );
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            // SAFETY: Notifies parent to open custom context menu at current cursor position.
+            if let Some(st) = unsafe { list_state_mut(hwnd) } {
+                let idx = ((y + st.scroll_y) / st.kind.row_height()) as usize;
+                let row_lparam = if y >= 0 && idx < st.items.len() {
+                    idx as isize
+                } else {
+                    -1
+                };
+                let owner = st.owner;
+                let cid = st.control_id;
+                // SAFETY: Posts `WM_LIST_RCLICK` to parent window.
+                let _ = unsafe {
+                    PostMessageW(Some(owner), WM_LIST_RCLICK, WPARAM(cid), LPARAM(row_lparam))
+                };
             }
             LRESULT(0)
         }

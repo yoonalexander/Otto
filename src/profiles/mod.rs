@@ -136,12 +136,32 @@ impl fmt::Display for ProfileError {
 
 impl std::error::Error for ProfileError {}
 
+/// Persisted application preferences (stored alongside profiles in `config.json`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppSettings {
+    /// `true` for Dark mode (default), `false` for Light mode.
+    pub dark_mode: bool,
+    /// `true` (default) hides Otto to the system tray on close/minimize; `false` exits on close
+    /// and minimizes normally to the taskbar.
+    pub minimize_to_tray: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            dark_mode: true,
+            minimize_to_tray: true,
+        }
+    }
+}
+
 /// In-memory collection of profiles with schema versioning and deterministic IDs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileStore {
     pub schema_version: u32,
     pub active_profile_id: ProfileId,
     pub profiles: Vec<Profile>,
+    pub settings: AppSettings,
     next_id_seq: u64,
 }
 
@@ -157,6 +177,7 @@ impl ProfileStore {
                 name: "Default".to_string(),
                 actions: default_actions(),
             }],
+            settings: AppSettings::default(),
             next_id_seq: 2,
         }
     }
@@ -177,6 +198,7 @@ impl ProfileStore {
             schema_version,
             active_profile_id,
             profiles,
+            settings: AppSettings::default(),
             next_id_seq: max_seq.saturating_add(1),
         };
         store.validate()?;
