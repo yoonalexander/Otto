@@ -243,13 +243,15 @@ v0.1.0 — Complete & harden existing product (Phase 7 + FIX-1..FIX-11)
   • Add single-instance mutex & crash-recovery .bak check
   • Complete Phase 7 security review, >= 8 h soak, benchmarks, cargo audit, release
 
-v0.2.0 — Expanded automation
+v0.2.0 — Expanded automation (COMPLETE — local, awaiting push/publish approval)
   • Execution count & duration limits, start countdown, immediate-first option
   • Mouse scrolling (V/H), double/multi-click, move-without-click, drag-and-drop
   • Unicode text typing (no clipboard, never logged) & multimedia keys
   • Explicit key-down/key-up (with strict ownership/cleanup)
   • Additional triggers (On start, On completion, After elapsed time)
   • Individual action testing
+  • Contextual Mode Settings UI (Interval / Sequence / Schedule + delay labels)
+  • Segoe UI Variable Text & Cascadia Mono typography + dual-DIB theme cross-fade
 
 v0.3.0 — Usability & configuration
   • Named actions & stable action IDs

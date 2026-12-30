@@ -13,7 +13,7 @@ use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POI
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap,
     CreateCompatibleDC, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DeleteDC,
-    DeleteObject, EndPaint, FF_DONTCARE, GetMonitorInfoW, HBRUSH, HDC, HFONT, HGDIOBJ,
+    DeleteObject, EndPaint, FF_DONTCARE, GdiFlush, GetMonitorInfoW, HBRUSH, HDC, HFONT, HGDIOBJ,
     InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, OUT_DEFAULT_PRECIS,
     PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
     RedrawWindow, SRCCOPY, ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor,
@@ -58,7 +58,8 @@ use crate::app::{
     LocalDateTime, MousePosMode, RunMode, STANDALONE_MODIFIER_KEY_LABEL, SystemPowerEvent,
     WallClock, duration_to_hmsms, parse_action_fields_with_modifiers, parse_clicks_str,
     parse_execution_options, parse_interval_hmsms, parse_mouse_action_fields_with_mode,
-    parse_scroll_action_fields, parse_trigger_fields, parse_type_text_action_fields,
+    parse_mouse_drag_action_fields, parse_schedule_plan_fields, parse_scroll_action_fields,
+    parse_sequence_repeat_fields, parse_trigger_fields, parse_type_text_action_fields,
 };
 use crate::automation::control::Phase;
 use crate::display::win::WinDisplayProvider;
@@ -75,6 +76,8 @@ use crate::input::mouse::{MouseButton, MousePosition};
 use crate::input::win::WinKeyboardSink;
 use crate::input::win::mouse::{WinMouseSink, query_cursor_pos, query_virtual_desktop_bounds};
 use crate::scheduler::clock::MonotonicClock;
+use crate::scheduler::schedule::ScheduleRecurrence;
+use crate::scheduler::sequence::SequenceRepeat;
 use crate::tray::{
     MENU_EXIT_OTTO, MENU_OPEN_OTTO, MENU_PAUSE, MENU_START, MENU_STOP, TrayIcon, WM_TRAY_ICON,
     format_tray_tooltip, show_tray_menu,
@@ -89,7 +92,7 @@ use super::draw::{
     draw_chip_toggle, draw_dropdown_field, draw_owner_button, draw_rounded_box,
     draw_status_indicator, draw_theme_icon_button, draw_toggle_switch, fill_solid_rect,
     install_button_hover, install_dialog_edit_keys, install_no_erase, is_button_hovered,
-    paint_edit_well, paint_workspace_chrome,
+    paint_edit_well, paint_workspace_chrome, set_dwm_dark_mode,
 };
 use super::dropdown::{DropdownRegistry, WM_DROPDOWN_CLOSED, WM_DROPDOWN_PICK};
 use super::instance::{InstanceError, SingleInstanceGuard};
@@ -210,6 +213,17 @@ const ID_BTN_TOGGLE_SIDEBAR: usize = 1096;
 const ID_BTN_CAPTION_MIN: usize = 1097;
 const ID_BTN_CAPTION_MAX: usize = 1098;
 const ID_BTN_CAPTION_CLOSE: usize = 1099;
+const ID_SEQ_REPEAT_COMBO: usize = 1100;
+const ID_SEQ_COUNT_EDIT: usize = 1101;
+const ID_SEQ_APPLY: usize = 1102;
+const ID_SCHED_REC_COMBO: usize = 1103;
+const ID_SCHED_TIME_EDIT: usize = 1104;
+const ID_SCHED_DATE_EDIT: usize = 1105;
+const ID_SCHED_APPLY: usize = 1106;
+const ID_EDIT_DRAG_END_X: usize = 1107;
+const ID_EDIT_DRAG_END_Y: usize = 1108;
+const ID_EDIT_DRAG_DUR: usize = 1109;
+const ID_KEY_MODE_COMBO: usize = 1110;
 
 const BN_CLICKED: u32 = 0;
 const EN_SETFOCUS: u32 = 0x0100;
@@ -231,6 +245,8 @@ struct AppWindowState {
     action_name_edit: HWND,
     kb_key_label: HWND,
     key_combo: HWND,
+    key_mode_label: HWND,
+    key_mode_btn: HWND,
     ctrl_label: HWND,
     cb_ctrl: HWND,
     shift_label: HWND,
@@ -244,6 +260,12 @@ struct AppWindowState {
     mouse_btn_combo: HWND,
     mouse_clicks_label: HWND,
     mouse_clicks_edit: HWND,
+    drag_end_x_label: HWND,
+    drag_end_x_edit: HWND,
+    drag_end_y_label: HWND,
+    drag_end_y_edit: HWND,
+    drag_dur_label: HWND,
+    drag_dur_edit: HWND,
     mouse_pos_combo: HWND,
     mouse_x_label: HWND,
     mouse_x_edit: HWND,
@@ -301,6 +323,19 @@ struct AppWindowState {
     btn_start: HWND,
     btn_stop: HWND,
     mode_btn: HWND,
+    mode_hint_hwnd: HWND,
+    seq_repeat_label: HWND,
+    seq_repeat_btn: HWND,
+    seq_count_label: HWND,
+    seq_count_edit: HWND,
+    seq_apply_btn: HWND,
+    sched_rec_label: HWND,
+    sched_rec_btn: HWND,
+    sched_time_label: HWND,
+    sched_time_edit: HWND,
+    sched_date_label: HWND,
+    sched_date_edit: HWND,
+    sched_apply_btn: HWND,
     type_btn: HWND,
     when_btn: HWND,
     btn_new_prof: HWND,
@@ -337,7 +372,7 @@ struct AppWindowState {
     focused_edit: Option<HWND>,
     dropdowns: DropdownRegistry,
     tooltip: TooltipPopup,
-    theme_fade: Option<ThemeFadeOverlay>,
+    theme_fade: ThemeFadeOverlay,
     restore_cursor_checked: bool,
     immediate_first_checked: bool,
     restore_knob_t: f32,
@@ -361,6 +396,7 @@ struct AppWindowState {
     last_profiles: Vec<String>,
     last_phase: Option<Phase>,
     last_picked_target: Option<MonitorTarget>,
+    last_synced_mode: Option<RunMode>,
     theme: ThemeMode,
     sidebar_brush: HBRUSH,
     card_brush: HBRUSH,
@@ -448,16 +484,25 @@ fn sync_editor_visibility(st: &AppWindowState) {
     let is_scroll = type_sel == 2;
     let is_move = type_sel == 3;
     let is_text = type_sel == 4;
+    let is_drag = type_sel == 5;
     let is_pos_mode = is_mouse || is_move;
     let kb_show = if is_kb { SW_SHOW } else { SW_HIDE };
-    let mouse_show = if is_mouse { SW_SHOW } else { SW_HIDE };
+    let mouse_btn_show = if is_mouse || is_drag {
+        SW_SHOW
+    } else {
+        SW_HIDE
+    };
+    let mouse_only_show = if is_mouse { SW_SHOW } else { SW_HIDE };
     let pos_show = if is_pos_mode { SW_SHOW } else { SW_HIDE };
     let scroll_show = if is_scroll { SW_SHOW } else { SW_HIDE };
     let text_show = if is_text { SW_SHOW } else { SW_HIDE };
+    let drag_show = if is_drag { SW_SHOW } else { SW_HIDE };
 
     for hwnd in [
         st.kb_key_label,
         st.key_combo,
+        st.key_mode_label,
+        st.key_mode_btn,
         st.ctrl_label,
         st.cb_ctrl,
         st.shift_label,
@@ -471,15 +516,27 @@ fn sync_editor_visibility(st: &AppWindowState) {
         // SAFETY: Valid child control handle belonging to the main window.
         let _ = unsafe { ShowWindow(hwnd, kb_show) };
     }
+    let hold_enabled = !(is_kb && st.dropdowns.selected(ID_KEY_MODE_COMBO) != 0);
+    // SAFETY: Disables `hold_edit` when `Key mode` is `Down` or `Up`.
+    let _ = unsafe { EnableWindow(st.hold_edit, hold_enabled) };
+    for hwnd in [st.mouse_btn_label, st.mouse_btn_combo, st.btn_mouse_capture] {
+        // SAFETY: Valid child control handle belonging to the main window.
+        let _ = unsafe { ShowWindow(hwnd, mouse_btn_show) };
+    }
+    for hwnd in [st.mouse_clicks_label, st.mouse_clicks_edit] {
+        // SAFETY: Valid child control handle belonging to the main window.
+        let _ = unsafe { ShowWindow(hwnd, mouse_only_show) };
+    }
     for hwnd in [
-        st.mouse_btn_label,
-        st.mouse_btn_combo,
-        st.mouse_clicks_label,
-        st.mouse_clicks_edit,
-        st.btn_mouse_capture,
+        st.drag_end_x_label,
+        st.drag_end_x_edit,
+        st.drag_end_y_label,
+        st.drag_end_y_edit,
+        st.drag_dur_label,
+        st.drag_dur_edit,
     ] {
         // SAFETY: Valid child control handle belonging to the main window.
-        let _ = unsafe { ShowWindow(hwnd, mouse_show) };
+        let _ = unsafe { ShowWindow(hwnd, drag_show) };
     }
     for hwnd in [st.mouse_pos_combo, st.btn_pick_pos] {
         // SAFETY: Valid child control handle belonging to the main window.
@@ -501,7 +558,7 @@ fn sync_editor_visibility(st: &AppWindowState) {
     }
 
     let pos_sel = st.dropdowns.selected(ID_MOUSE_POS_COMBO);
-    let fixed_show = if is_pos_mode && pos_sel == 1 {
+    let fixed_show = if (is_pos_mode && pos_sel == 1) || is_drag {
         SW_SHOW
     } else {
         SW_HIDE
@@ -511,7 +568,7 @@ fn sync_editor_visibility(st: &AppWindowState) {
     } else {
         SW_HIDE
     };
-    let restore_show = if is_mouse && pos_sel == 1 {
+    let restore_show = if (is_mouse && pos_sel == 1) || is_drag {
         SW_SHOW
     } else {
         SW_HIDE
@@ -543,8 +600,25 @@ fn sync_editor_visibility(st: &AppWindowState) {
 
     let when_sel = st.dropdowns.selected(ID_WHEN_COMBO);
     let is_interval = when_sel == 0;
-    let interval_show = if is_interval { SW_SHOW } else { SW_HIDE };
-    let trigger_show = if is_interval { SW_HIDE } else { SW_SHOW };
+    let is_chain = when_sel == 1 || when_sel == 2;
+    let is_after_elapsed = when_sel == 5;
+    let interval_show = if is_interval || is_after_elapsed {
+        SW_SHOW
+    } else {
+        SW_HIDE
+    };
+    let trigger_show = if is_chain { SW_SHOW } else { SW_HIDE };
+
+    let int_lbl_text = if is_after_elapsed {
+        "After"
+    } else if st.controller.mode() == RunMode::Sequence {
+        "Delay before"
+    } else {
+        "Interval"
+    };
+    let int_lbl_w = wide(int_lbl_text);
+    // SAFETY: `st.interval_label` is a valid STATIC control.
+    let _ = unsafe { SetWindowTextW(st.interval_label, PCWSTR(int_lbl_w.as_ptr())) };
 
     for hwnd in [
         st.trigger_target_label,
@@ -577,11 +651,31 @@ fn sync_editor_visibility(st: &AppWindowState) {
 
 fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
     let mode_idx = st.dropdowns.selected(ID_WHEN_COMBO);
-    let trigger = parse_trigger_fields(
-        mode_idx,
-        &get_edit_text(st.trigger_target_edit),
-        &get_edit_text(st.trigger_delay_edit),
-    )?;
+    let trigger = match mode_idx {
+        3 => ActionTrigger::OnStart,
+        4 => ActionTrigger::OnCompletion,
+        5 => {
+            let elapsed = parse_interval_hmsms(
+                &get_edit_text(st.interval_h_edit),
+                &get_edit_text(st.interval_m_edit),
+                &get_edit_text(st.interval_s_edit),
+                &get_edit_text(st.interval_ms_edit),
+            )?;
+            let elapsed_ms = elapsed.as_millis() as u64;
+            if elapsed_ms == 0 || elapsed_ms > crate::automation::engine::MAX_AFTER_ELAPSED_MS {
+                return Err(format!(
+                    "Elapsed delay must be between 1 ms and 24 hours ({} ms).",
+                    crate::automation::engine::MAX_AFTER_ELAPSED_MS
+                ));
+            }
+            ActionTrigger::AfterElapsed { elapsed_ms }
+        }
+        _ => parse_trigger_fields(
+            mode_idx,
+            &get_edit_text(st.trigger_target_edit),
+            &get_edit_text(st.trigger_delay_edit),
+        )?,
+    };
     let interval = if matches!(trigger, ActionTrigger::Interval) {
         parse_interval_hmsms(
             &get_edit_text(st.interval_h_edit),
@@ -695,6 +789,28 @@ fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
         return Ok(action);
     }
 
+    if type_sel == 5 {
+        let btn_sel = st.dropdowns.selected(ID_MOUSE_BTN_COMBO);
+        let btn_label = MouseButton::ALL
+            .get(btn_sel)
+            .copied()
+            .unwrap_or(MouseButton::Left)
+            .label();
+        let mut action = parse_mouse_drag_action_fields(
+            btn_label,
+            &get_edit_text(st.mouse_x_edit),
+            &get_edit_text(st.mouse_y_edit),
+            &get_edit_text(st.drag_end_x_edit),
+            &get_edit_text(st.drag_end_y_edit),
+            &get_edit_text(st.drag_dur_edit),
+            st.restore_cursor_checked,
+            parsed_interval,
+            trigger,
+        )?;
+        action.interval = interval;
+        return Ok(action);
+    }
+
     if type_sel == 2 {
         let dir_idx = st.dropdowns.selected(ID_SCROLL_DIR_COMBO);
         let mut action = parse_scroll_action_fields(
@@ -728,12 +844,21 @@ fn parse_editor(st: &AppWindowState) -> Result<EditableAction, String> {
             _ => {}
         }
     }
-    let mut action = parse_action_fields_with_modifiers(
-        key_label,
-        &modifiers,
-        parsed_interval,
-        &get_edit_text(st.hold_edit),
-    )?;
+    let key_mode = st.dropdowns.selected(ID_KEY_MODE_COMBO);
+    let hold_str = if key_mode == 0 {
+        get_edit_text(st.hold_edit)
+    } else {
+        "0".to_string()
+    };
+    let mut action =
+        parse_action_fields_with_modifiers(key_label, &modifiers, parsed_interval, &hold_str)?;
+    if let EditableActionKind::Keyboard { chord } = action.kind {
+        action.kind = match key_mode {
+            1 => EditableActionKind::KeyDown { chord },
+            2 => EditableActionKind::KeyUp { chord },
+            _ => EditableActionKind::Keyboard { chord },
+        };
+    }
     action.interval = interval;
     Ok(action.with_trigger(trigger))
 }
@@ -757,7 +882,15 @@ fn load_action_into_editor(st: &mut AppWindowState, index: usize) {
     // SAFETY: `st.action_name_edit` is a valid EDIT control and `name_w` is NUL-terminated UTF-16.
     let _ = unsafe { SetWindowTextW(st.action_name_edit, PCWSTR(name_w.as_ptr())) };
     match item.kind {
-        EditableActionKind::Keyboard { chord } => {
+        EditableActionKind::Keyboard { chord }
+        | EditableActionKind::KeyDown { chord }
+        | EditableActionKind::KeyUp { chord } => {
+            let mode_idx = match item.kind {
+                EditableActionKind::KeyDown { .. } => 1,
+                EditableActionKind::KeyUp { .. } => 2,
+                _ => 0,
+            };
+            st.dropdowns.set_selected(ID_KEY_MODE_COMBO, mode_idx);
             st.dropdowns.set_selected(ID_TYPE_COMBO, 0);
             if let Some(standalone) = chord.standalone_modifier() {
                 st.dropdowns.set_selected(ID_KEY_COMBO, 0);
@@ -894,6 +1027,48 @@ fn load_action_into_editor(st: &mut AppWindowState, index: usize) {
             // SAFETY: `st.text_edit` is a valid EDIT control.
             let _ = unsafe { SetWindowTextW(st.text_edit, PCWSTR(ws.as_ptr())) };
         }
+        EditableActionKind::MouseDrag {
+            button,
+            start,
+            end,
+            duration_ms,
+            restore_cursor,
+            ..
+        } => {
+            st.dropdowns.set_selected(ID_TYPE_COMBO, 5);
+            let btn_idx = MouseButton::ALL
+                .iter()
+                .position(|&b| b == button)
+                .unwrap_or(0);
+            st.dropdowns.set_selected(ID_MOUSE_BTN_COMBO, btn_idx);
+            let (sx, sy) = match start {
+                MousePosition::Fixed { x, y } => (x, y),
+                MousePosition::Relative { dx, dy } => (dx, dy),
+                MousePosition::Current => (0, 0),
+            };
+            let (ex, ey) = match end {
+                MousePosition::Fixed { x, y } => (x, y),
+                MousePosition::Relative { dx, dy } => (dx, dy),
+                MousePosition::Current => (sx, sy),
+            };
+            for (ed, val) in [
+                (st.mouse_x_edit, sx.to_string()),
+                (st.mouse_y_edit, sy.to_string()),
+                (st.drag_end_x_edit, ex.to_string()),
+                (st.drag_end_y_edit, ey.to_string()),
+                (st.drag_dur_edit, duration_ms.to_string()),
+            ] {
+                let w = wide(&val);
+                // SAFETY: Valid EDIT control.
+                let _ = unsafe { SetWindowTextW(ed, PCWSTR(w.as_ptr())) };
+            }
+            st.restore_cursor_checked = restore_cursor;
+            st.restore_knob_t = if restore_cursor { 1.0 } else { 0.0 };
+            st.restore_knob_from = st.restore_knob_t;
+            st.restore_anim_start = None;
+            // SAFETY: Repaints toggle switch cleanly.
+            let _ = unsafe { InvalidateRect(Some(st.chk_restore_cursor), None, false) };
+        }
         EditableActionKind::Scroll { vertical, delta } => {
             st.dropdowns.set_selected(ID_TYPE_COMBO, 2);
             let dir_idx = match (vertical, delta >= 0) {
@@ -911,6 +1086,26 @@ fn load_action_into_editor(st: &mut AppWindowState, index: usize) {
     match item.trigger {
         ActionTrigger::Interval | ActionTrigger::Broken { .. } => {
             st.dropdowns.set_selected(ID_WHEN_COMBO, 0);
+        }
+        ActionTrigger::OnStart => {
+            st.dropdowns.set_selected(ID_WHEN_COMBO, 3);
+        }
+        ActionTrigger::OnCompletion => {
+            st.dropdowns.set_selected(ID_WHEN_COMBO, 4);
+        }
+        ActionTrigger::AfterElapsed { elapsed_ms } => {
+            st.dropdowns.set_selected(ID_WHEN_COMBO, 5);
+            let (h, m, s, ms) = duration_to_hmsms(Duration::from_millis(elapsed_ms));
+            for (ed, val) in [
+                (st.interval_h_edit, h),
+                (st.interval_m_edit, m),
+                (st.interval_s_edit, s),
+                (st.interval_ms_edit, ms),
+            ] {
+                let w = wide(&val.to_string());
+                // SAFETY: Valid EDIT control.
+                let _ = unsafe { SetWindowTextW(ed, PCWSTR(w.as_ptr())) };
+            }
         }
         ActionTrigger::Before {
             target_index,
@@ -966,6 +1161,120 @@ fn show_error(st: &mut AppWindowState, msg: String) {
     set_log_text(st.log_hwnd, &st.controller.log_text());
 }
 
+fn sync_mode_strip(st: &AppWindowState) {
+    let mode = st.controller.mode();
+    let (hint, interval_lbl) = match mode {
+        RunMode::Interval => (
+            "Each enabled action repeats independently on its own timer.",
+            "Interval",
+        ),
+        RunMode::Sequence => (
+            "Runs enabled actions in order, one after another.",
+            "Delay before",
+        ),
+        RunMode::Scheduled => ("Runs actions at the scheduled local time.", "Interval"),
+    };
+    let hint_w = wide(hint);
+    // SAFETY: `st.mode_hint_hwnd` is a valid STATIC control.
+    let _ = unsafe { SetWindowTextW(st.mode_hint_hwnd, PCWSTR(hint_w.as_ptr())) };
+    let int_w = wide(interval_lbl);
+    // SAFETY: `st.interval_label` is a valid STATIC control.
+    let _ = unsafe { SetWindowTextW(st.interval_label, PCWSTR(int_w.as_ptr())) };
+
+    let is_seq = mode == RunMode::Sequence;
+    let is_seq_count = is_seq && st.dropdowns.selected(ID_SEQ_REPEAT_COMBO) == 2;
+    let seq_show = if is_seq { SW_SHOWNOACTIVATE } else { SW_HIDE };
+    let seq_cnt_show = if is_seq_count {
+        SW_SHOWNOACTIVATE
+    } else {
+        SW_HIDE
+    };
+    for h in [st.seq_repeat_label, st.seq_repeat_btn, st.seq_apply_btn] {
+        // SAFETY: Valid child control handle belonging to the main window.
+        let _ = unsafe { ShowWindow(h, seq_show) };
+    }
+    for h in [st.seq_count_label, st.seq_count_edit] {
+        // SAFETY: Valid child control handle belonging to the main window.
+        let _ = unsafe { ShowWindow(h, seq_cnt_show) };
+    }
+
+    let is_sched = mode == RunMode::Scheduled;
+    let is_sched_once = is_sched && st.dropdowns.selected(ID_SCHED_REC_COMBO) == 2;
+    let sched_show = if is_sched { SW_SHOWNOACTIVATE } else { SW_HIDE };
+    let sched_date_show = if is_sched_once {
+        SW_SHOWNOACTIVATE
+    } else {
+        SW_HIDE
+    };
+    for h in [
+        st.sched_rec_label,
+        st.sched_rec_btn,
+        st.sched_time_label,
+        st.sched_time_edit,
+        st.sched_apply_btn,
+    ] {
+        // SAFETY: Valid child control handle belonging to the main window.
+        let _ = unsafe { ShowWindow(h, sched_show) };
+    }
+    for h in [st.sched_date_label, st.sched_date_edit] {
+        // SAFETY: Valid child control handle belonging to the main window.
+        let _ = unsafe { ShowWindow(h, sched_date_show) };
+    }
+}
+
+fn sync_mode_controls_from_controller(st: &mut AppWindowState) {
+    let mode = st.controller.mode();
+    let mode_idx = match mode {
+        RunMode::Interval => 0,
+        RunMode::Sequence => 1,
+        RunMode::Scheduled => 2,
+    };
+    st.dropdowns.set_selected(ID_MODE_COMBO, mode_idx);
+
+    match st.controller.sequence_repeat() {
+        SequenceRepeat::Infinite => st.dropdowns.set_selected(ID_SEQ_REPEAT_COMBO, 0),
+        SequenceRepeat::Once => st.dropdowns.set_selected(ID_SEQ_REPEAT_COMBO, 1),
+        SequenceRepeat::Count(n) => {
+            st.dropdowns.set_selected(ID_SEQ_REPEAT_COMBO, 2);
+            let txt = wide(&n.to_string());
+            // SAFETY: Valid EDIT child control.
+            let _ = unsafe { SetWindowTextW(st.seq_count_edit, PCWSTR(txt.as_ptr())) };
+        }
+    }
+
+    let plan = *st.controller.schedule_plan();
+    let (rec_idx, h, m, s, date_opt) = match plan.recurrence {
+        ScheduleRecurrence::Daily {
+            hour,
+            minute,
+            second,
+        } => (0, hour, minute, second, None),
+        ScheduleRecurrence::Weekdays {
+            hour,
+            minute,
+            second,
+        } => (1, hour, minute, second, None),
+        ScheduleRecurrence::Once { at } => (
+            2,
+            at.hour,
+            at.minute,
+            at.second,
+            Some((at.year, at.month, at.day)),
+        ),
+    };
+    st.dropdowns.set_selected(ID_SCHED_REC_COMBO, rec_idx);
+    let time_w = wide(&format!("{h:02}:{m:02}:{s:02}"));
+    // SAFETY: Valid EDIT child control.
+    let _ = unsafe { SetWindowTextW(st.sched_time_edit, PCWSTR(time_w.as_ptr())) };
+    if let Some((y, mo, d)) = date_opt {
+        let date_w = wide(&format!("{y:04}-{mo:02}-{d:02}"));
+        // SAFETY: Valid EDIT child control.
+        let _ = unsafe { SetWindowTextW(st.sched_date_edit, PCWSTR(date_w.as_ptr())) };
+    }
+    st.last_synced_mode = Some(mode);
+    sync_mode_strip(st);
+}
+
 fn sync_ui(state: &mut AppWindowState) {
     let profile_names: Vec<String> = state
         .controller
@@ -989,14 +1298,26 @@ fn sync_ui(state: &mut AppWindowState) {
     }
 
     let snap = state.controller.snapshot();
-    if state.last_actions != snap.actions {
+    let mode_now = state.controller.mode();
+    let display_actions: Vec<String> = match mode_now {
+        RunMode::Sequence => snap
+            .actions
+            .iter()
+            .map(|row| {
+                row.replace("(every ", "(delay ")
+                    .replace(", every ", ", delay ")
+            })
+            .collect(),
+        _ => snap.actions.clone(),
+    };
+    if state.last_actions != display_actions {
         let prev_sel = selected_list_index(state.list_hwnd);
-        set_list_items(state.list_hwnd, snap.actions.clone());
+        set_list_items(state.list_hwnd, display_actions.clone());
         let next_sel = prev_sel
-            .filter(|&s| s < snap.actions.len())
-            .or_else(|| (!snap.actions.is_empty()).then_some(0));
+            .filter(|&s| s < display_actions.len())
+            .or_else(|| (!display_actions.is_empty()).then_some(0));
         set_list_selected(state.list_hwnd, next_sel);
-        state.last_actions = snap.actions.clone();
+        state.last_actions = display_actions;
     }
 
     let actions_hdr = wide(&format!("Actions  ({})", state.last_actions.len()));
@@ -1075,6 +1396,11 @@ fn sync_ui(state: &mut AppWindowState) {
     ));
     // SAFETY: `state.guard_hotkey_label` is a valid STATIC control.
     let _ = unsafe { SetWindowTextW(state.guard_hotkey_label, PCWSTR(hk_badge.as_ptr())) };
+    if state.last_synced_mode != Some(state.controller.mode()) {
+        sync_mode_controls_from_controller(state);
+    } else {
+        sync_mode_strip(state);
+    }
     // SAFETY: Repaints the compact live Pixel Color swatch in the sidebar.
     let _ = unsafe { InvalidateRect(Some(state.main_hwnd), None, true) };
 }
@@ -3109,14 +3435,7 @@ fn open_picker_overlay(owner: HWND) {
     let _ = unsafe { SetFocus(Some(overlay)) };
 }
 
-fn apply_theme(st: &mut AppWindowState, hwnd: HWND) {
-    // SAFETY: Queries visibility — NEVER send `WM_SETREDRAW` while hidden (it clears `WS_VISIBLE`).
-    let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
-    if visible {
-        // SAFETY: Freezes intermediate window painting while brushes & themes swap.
-        let _ = unsafe { SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(0)), Some(LPARAM(0))) };
-    }
-
+fn apply_theme_visual(st: &mut AppWindowState, hwnd: HWND) {
     let palette = st.theme.palette();
     for brush in [
         &mut st.sidebar_brush,
@@ -3140,7 +3459,6 @@ fn apply_theme(st: &mut AppWindowState, hwnd: HWND) {
     st.bg_brush = unsafe { CreateSolidBrush(COLORREF(palette.bg_rgb)) };
     // SAFETY: Creates new solid control background brush.
     st.ctrl_bg_brush = unsafe { CreateSolidBrush(COLORREF(palette.control_bg_rgb)) };
-    apply_dwm_dark_mode(hwnd, st.theme == ThemeMode::Dark);
     set_list_theme(
         st.profile_cb,
         palette,
@@ -3157,18 +3475,26 @@ fn apply_theme(st: &mut AppWindowState, hwnd: HWND) {
     );
     set_log_theme(st.log_hwnd, palette, st.font_mono);
 
-    if visible {
-        // SAFETY: Re-enables painting and issues one atomic full repaint across all children.
+    // SAFETY: Repaints `hwnd` and all child controls synchronously without toggling `WS_VISIBLE`
+    // via `WM_SETREDRAW(0)`, then flushes GDI so offscreen snapshot capture sees the full frame.
+    if unsafe { IsWindowVisible(hwnd) }.as_bool() {
         unsafe {
-            let _ = SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(1)), Some(LPARAM(0)));
             let _ = RedrawWindow(
                 Some(hwnd),
                 None,
                 None,
-                RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
+                RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
             );
+            let _ = GdiFlush();
         }
     }
+}
+
+fn finish_theme_fade(st: &mut AppWindowState, hwnd: HWND) {
+    st.theme_fade.finish();
+    // SAFETY: Kills transient theme fade timer immediately (zero idle CPU).
+    let _ = unsafe { KillTimer(Some(hwnd), TIMER_THEME_FADE) };
+    set_dwm_dark_mode(hwnd, st.theme == ThemeMode::Dark);
 }
 
 fn button_style_for_id(id: usize, pal: &super::model::ThemePalette) -> (ButtonVariant, u32) {
@@ -3299,7 +3625,7 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
     }
 
     // SAFETY: Begins atomic multi-child reposition batch (committed by `EndDeferWindowPos`).
-    let Ok(mut hdwp) = (unsafe { BeginDeferWindowPos(96) }) else {
+    let Ok(mut hdwp) = (unsafe { BeginDeferWindowPos(128) }) else {
         if visible {
             // SAFETY: Always re-enables redraw before early return.
             let _ = unsafe { SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(1)), Some(LPARAM(0))) };
@@ -3479,6 +3805,77 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
         26,
     );
 
+    // 3b. Contextual Mode Strip (`m.mode_strip_y..m.panes_top`)
+    let ms_y = m.mode_strip_y + 5;
+    let ms_right = m.ws_right - 14;
+    let mode = st.controller.mode();
+
+    // Sequence controls (right-aligned in strip)
+    defer_move(&mut hdwp, st.seq_apply_btn, ms_right - 56, ms_y - 1, 56, 24);
+    let seq_cnt_x = ms_right - 56 - 52 - 8;
+    defer_move(&mut hdwp, st.seq_count_edit, seq_cnt_x, ms_y + 2, 52, 18);
+    defer_move(
+        &mut hdwp,
+        st.seq_count_label,
+        seq_cnt_x - 44,
+        ms_y + 3,
+        40,
+        18,
+    );
+    let seq_rep_x = if st.dropdowns.selected(ID_SEQ_REPEAT_COMBO) == 2 {
+        seq_cnt_x - 44 - 96 - 10
+    } else {
+        ms_right - 56 - 96 - 8
+    };
+    defer_move(&mut hdwp, st.seq_repeat_btn, seq_rep_x, ms_y - 1, 96, 24);
+    let seq_left_x = seq_rep_x - 58;
+    defer_move(&mut hdwp, st.seq_repeat_label, seq_left_x, ms_y + 3, 54, 18);
+
+    // Schedule controls (right-aligned in strip)
+    defer_move(
+        &mut hdwp,
+        st.sched_apply_btn,
+        ms_right - 56,
+        ms_y - 1,
+        56,
+        24,
+    );
+    let mut sx = ms_right - 56 - 8;
+    if st.dropdowns.selected(ID_SCHED_REC_COMBO) == 2 {
+        sx -= 86;
+        defer_move(&mut hdwp, st.sched_date_edit, sx, ms_y + 2, 86, 18);
+        sx -= 38;
+        defer_move(&mut hdwp, st.sched_date_label, sx, ms_y + 3, 34, 18);
+        sx -= 8;
+    }
+    sx -= 68;
+    defer_move(&mut hdwp, st.sched_time_edit, sx, ms_y + 2, 68, 18);
+    sx -= 38;
+    defer_move(&mut hdwp, st.sched_time_label, sx, ms_y + 3, 34, 18);
+    sx -= 100;
+    defer_move(&mut hdwp, st.sched_rec_btn, sx, ms_y - 1, 92, 24);
+    sx -= 58;
+    defer_move(&mut hdwp, st.sched_rec_label, sx, ms_y + 3, 54, 18);
+    let sched_left_x = sx;
+
+    // Compute helper text width strictly from remaining space left of active mode controls
+    // so `Repeat:` never overlaps regardless of window width or `Count`/`Once` selection.
+    let hint_left = m.ws_x + 14;
+    let hint_right_limit = match mode {
+        RunMode::Interval => ms_right,
+        RunMode::Sequence => seq_left_x - 12,
+        RunMode::Scheduled => sched_left_x - 12,
+    };
+    let hint_w = (hint_right_limit - hint_left).max(0);
+    defer_move(
+        &mut hdwp,
+        st.mode_hint_hwnd,
+        hint_left,
+        ms_y + 3,
+        hint_w,
+        18,
+    );
+
     // 4. Center Pane: Actions List (`m.ws_x..m.split_x`)
     let act_w = (m.split_x - m.ws_x).max(200);
     let hdr_y = m.panes_top + 6;
@@ -3557,7 +3954,16 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
     // Row 2: Contextual primary input (Keyboard / Mouse / Scroll / Type Text)
     let y2 = y1 + 54;
     defer_move(&mut hdwp, st.kb_key_label, ix, y2, 60, 16);
-    defer_move(&mut hdwp, st.key_combo, ix, y2 + 18, (iw - 96).max(140), 26);
+    defer_move(
+        &mut hdwp,
+        st.key_combo,
+        ix,
+        y2 + 18,
+        (iw - 178).max(110),
+        26,
+    );
+    defer_move(&mut hdwp, st.key_mode_label, ir - 170, y2, 60, 16);
+    defer_move(&mut hdwp, st.key_mode_btn, ir - 170, y2 + 18, 74, 26);
     defer_move(&mut hdwp, st.btn_capture, ir - 88, y2 + 18, 88, 26);
     let y2b = y2 + 52;
     defer_move(&mut hdwp, st.ctrl_label, ix, y2b + 4, 30, 18);
@@ -3584,6 +3990,14 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
     defer_move(&mut hdwp, st.btn_restore_help, ix + 244, y2b + 1, 22, 22);
     defer_move(&mut hdwp, st.mouse_clicks_label, ir - 82, y2b + 4, 40, 18);
     defer_edit_well(&mut hdwp, st.mouse_clicks_edit, ir - 40, y2b, 40, 24);
+
+    // Mouse Drag end coords & duration (reuses button dropdown + mouse_x/y as start + restore)
+    defer_move(&mut hdwp, st.drag_end_x_label, ix + 92, y2, 42, 16);
+    defer_edit_well(&mut hdwp, st.drag_end_x_edit, ix + 92, y2 + 18, 52, 26);
+    defer_move(&mut hdwp, st.drag_end_y_label, ix + 150, y2, 42, 16);
+    defer_edit_well(&mut hdwp, st.drag_end_y_edit, ix + 150, y2 + 18, 52, 26);
+    defer_move(&mut hdwp, st.drag_dur_label, ix + 208, y2, 58, 16);
+    defer_edit_well(&mut hdwp, st.drag_dur_edit, ix + 208, y2 + 18, 56, 26);
 
     defer_move(&mut hdwp, st.mouse_dx_label, ix, y2b + 4, 62, 18);
     defer_edit_well(&mut hdwp, st.mouse_dx_edit, ix + 64, y2b, 48, 24);
@@ -3711,6 +4125,12 @@ unsafe extern "system" fn wnd_proc(
             let cmd = wparam.0 & 0xFFFF;
             let notify = ((wparam.0 >> 16) & 0xFFFF) as u32;
             if let Some(st) = window_state_mut(hwnd) {
+                if cmd != ID_BTN_THEME
+                    && matches!(notify, BN_CLICKED | EN_SETFOCUS | EN_CHANGE)
+                    && st.theme_fade.is_active()
+                {
+                    finish_theme_fade(st, hwnd);
+                }
                 if notify == EN_SETFOCUS || notify == EN_KILLFOCUS {
                     let edit_hwnd = HWND(lparam.0 as *mut _);
                     if st.edit_hwnds.contains(&edit_hwnd) {
@@ -3891,6 +4311,40 @@ unsafe extern "system" fn wnd_proc(
                             sync_ui(st);
                         }
                     }
+                    ID_SEQ_APPLY => {
+                        let mode_idx = st.dropdowns.selected(ID_SEQ_REPEAT_COMBO);
+                        let count_raw = get_edit_text(st.seq_count_edit);
+                        match parse_sequence_repeat_fields(mode_idx, &count_raw) {
+                            Ok(repeat) => match st.controller.set_sequence_repeat(repeat) {
+                                Ok(()) => {
+                                    st.controller.log_info(format!(
+                                        "Sequence repeat updated to {repeat:?}."
+                                    ));
+                                    sync_ui(st);
+                                }
+                                Err(err) => show_error(st, err.to_string()),
+                            },
+                            Err(msg) => show_error(st, msg),
+                        }
+                    }
+                    ID_SCHED_APPLY => {
+                        let rec_idx = st.dropdowns.selected(ID_SCHED_REC_COMBO);
+                        let time_raw = get_edit_text(st.sched_time_edit);
+                        let date_raw = get_edit_text(st.sched_date_edit);
+                        match parse_schedule_plan_fields(rec_idx, &time_raw, &date_raw) {
+                            Ok(plan) => match st.controller.set_schedule_plan(plan) {
+                                Ok(()) => {
+                                    st.controller.log_info(format!(
+                                        "Schedule updated ({}).",
+                                        time_raw.trim()
+                                    ));
+                                    sync_ui(st);
+                                }
+                                Err(err) => show_error(st, err.to_string()),
+                            },
+                            Err(msg) => show_error(st, msg),
+                        }
+                    }
                     ID_BTN_RENAME_PROF => {
                         let current = st.controller.profiles().active_profile().name.clone();
                         open_rename_profile_window(hwnd, &current);
@@ -3920,18 +4374,14 @@ unsafe extern "system" fn wnd_proc(
                     }
                     ID_BTN_THEME => {
                         st.tooltip.hide();
-                        if let Some(mut prev) = st.theme_fade.take() {
-                            prev.cancel();
-                            // SAFETY: Kills any in-progress fade timer before restarting.
-                            let _ = unsafe { KillTimer(Some(hwnd), TIMER_THEME_FADE) };
-                        }
-                        let fade = ThemeFadeOverlay::start_capture(hwnd);
+                        let animating = st.theme_fade.prepare_transition(hwnd);
                         st.theme = st.theme.toggle();
-                        apply_theme(st, hwnd);
-                        if let Some(overlay) = fade {
-                            st.theme_fade = Some(overlay);
-                            // SAFETY: Starts short 180ms cross-fade timer (10ms tick, killed on completion).
-                            let _ = unsafe { SetTimer(Some(hwnd), TIMER_THEME_FADE, 10, None) };
+                        apply_theme_visual(st, hwnd);
+                        if animating && st.theme_fade.commit_transition(hwnd) {
+                            // SAFETY: Starts smooth 150ms cross-fade timer (8ms interval, killed on completion).
+                            let _ = unsafe { SetTimer(Some(hwnd), TIMER_THEME_FADE, 8, None) };
+                        } else {
+                            finish_theme_fade(st, hwnd);
                         }
                     }
                     ID_BTN_ADD => match parse_editor(st) {
@@ -4156,6 +4606,9 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_DROPDOWN_PICK => {
             if let Some(st) = window_state_mut(hwnd) {
+                if st.theme_fade.is_active() {
+                    finish_theme_fade(st, hwnd);
+                }
                 let id = wparam.0;
                 let idx = lparam.0.max(0) as usize;
                 st.dropdowns.clear_open(id);
@@ -4176,10 +4629,34 @@ unsafe extern "system" fn wnd_proc(
                             };
                             st.dropdowns.set_selected(ID_MODE_COMBO, prev);
                         } else {
+                            sync_mode_controls_from_controller(st);
+                            layout_workspace(hwnd, st);
                             sync_ui(st);
                         }
                     }
-                    ID_TYPE_COMBO | ID_MOUSE_POS_COMBO | ID_WHEN_COMBO => {
+                    ID_SEQ_REPEAT_COMBO => {
+                        sync_mode_strip(st);
+                        layout_workspace(hwnd, st);
+                        // For Infinite / Once, apply immediately when Idle so switching feels instant.
+                        if idx == 0 || idx == 1 {
+                            let repeat = if idx == 0 {
+                                SequenceRepeat::Infinite
+                            } else {
+                                SequenceRepeat::Once
+                            };
+                            if let Err(err) = st.controller.set_sequence_repeat(repeat) {
+                                show_error(st, err.to_string());
+                                sync_mode_controls_from_controller(st);
+                            } else {
+                                sync_ui(st);
+                            }
+                        }
+                    }
+                    ID_SCHED_REC_COMBO => {
+                        sync_mode_strip(st);
+                        layout_workspace(hwnd, st);
+                    }
+                    ID_TYPE_COMBO | ID_MOUSE_POS_COMBO | ID_WHEN_COMBO | ID_KEY_MODE_COMBO => {
                         sync_editor_visibility(st);
                     }
                     _ => {}
@@ -4247,6 +4724,9 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_LIST_SELCHANGE => {
             if let Some(st) = window_state_mut(hwnd) {
+                if st.theme_fade.is_active() {
+                    finish_theme_fade(st, hwnd);
+                }
                 let cid = wparam.0;
                 let idx = lparam.0.max(0) as usize;
                 if cid == ID_PROFILE_COMBO {
@@ -4428,13 +4908,8 @@ unsafe extern "system" fn wnd_proc(
                             let _ = unsafe { KillTimer(Some(hwnd), TIMER_TOGGLE_ANIM) };
                         }
                     }
-                    TIMER_THEME_FADE => {
-                        let still_running = st.theme_fade.as_mut().is_some_and(|f| f.tick());
-                        if !still_running {
-                            st.theme_fade = None;
-                            // SAFETY: Kills transient theme fade timer immediately (zero idle CPU).
-                            let _ = unsafe { KillTimer(Some(hwnd), TIMER_THEME_FADE) };
-                        }
+                    TIMER_THEME_FADE if !st.theme_fade.tick() => {
+                        finish_theme_fade(st, hwnd);
                     }
                     _ => {}
                 }
@@ -4452,21 +4927,17 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_MOVE => {
             if let Some(st) = window_state_mut(hwnd)
-                && let Some(mut fade) = st.theme_fade.take()
+                && st.theme_fade.is_active()
             {
-                fade.cancel();
-                // SAFETY: Kills fade timer if window is dragged mid-transition.
-                let _ = unsafe { KillTimer(Some(hwnd), TIMER_THEME_FADE) };
+                finish_theme_fade(st, hwnd);
             }
             LRESULT(0)
         }
         WM_SIZE => {
             if let Some(st) = window_state_mut(hwnd)
-                && let Some(mut fade) = st.theme_fade.take()
+                && st.theme_fade.is_active()
             {
-                fade.cancel();
-                // SAFETY: Kills fade timer if window is resized/minimized mid-transition.
-                let _ = unsafe { KillTimer(Some(hwnd), TIMER_THEME_FADE) };
+                finish_theme_fade(st, hwnd);
             }
             if wparam.0 == SIZE_MINIMIZED {
                 // SAFETY: Minimizing hides the window to the system tray.
@@ -4494,6 +4965,11 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_CLOSE => {
+            if let Some(st) = window_state_mut(hwnd)
+                && st.theme_fade.is_active()
+            {
+                finish_theme_fade(st, hwnd);
+            }
             let allow_exit = window_state_mut(hwnd).is_some_and(|st| st.allow_exit);
             if allow_exit {
                 // SAFETY: Destroys our own window on explicit exit.
@@ -4691,9 +5167,7 @@ unsafe extern "system" fn wnd_proc(
                 let _ = KillTimer(Some(hwnd), TIMER_THEME_FADE);
             }
             if let Some(st) = window_state_mut(hwnd) {
-                if let Some(mut fade) = st.theme_fade.take() {
-                    fade.cancel();
-                }
+                st.theme_fade.destroy();
                 st.tooltip.destroy();
                 if let Some(hotkeys) = st.hotkey_thread.take() {
                     hotkeys.shutdown();
@@ -4848,8 +5322,10 @@ pub fn run_app() -> Result<(), String> {
     }
     let initial_snap = controller.snapshot();
 
-    let segoe = wide("Segoe UI");
-    let consolas = wide("Consolas");
+    // Use Windows 11's crisp optical-size UI and monospace fonts (GDI automatically
+    // substitutes Segoe UI / Consolas on older Windows 10 builds without them).
+    let ui_font = wide("Segoe UI Variable Text");
+    let mono_font = wide("Cascadia Mono");
     let make_font = |face: &[u16], height: i32, weight: i32| -> HFONT {
         // SAFETY: Creates a ClearType GDI font freed in `WM_DESTROY`.
         unsafe {
@@ -4871,10 +5347,10 @@ pub fn run_app() -> Result<(), String> {
             )
         }
     };
-    let font_regular = make_font(&segoe, -13, 400);
-    let font_semibold = make_font(&segoe, -13, 500);
-    let font_small = make_font(&segoe, -11, 400);
-    let font_mono = make_font(&consolas, -12, 400);
+    let font_regular = make_font(&ui_font, -14, 500);
+    let font_semibold = make_font(&ui_font, -14, 600);
+    let font_small = make_font(&ui_font, -12, 500);
+    let font_mono = make_font(&mono_font, -13, 400);
     let f_reg = font_regular.0 as isize;
     let f_semi = font_semibold.0 as isize;
     let f_small = font_small.0 as isize;
@@ -5100,6 +5576,38 @@ pub fn run_app() -> Result<(), String> {
         SAMPLE_MODES.iter().map(|s| (*s).to_string()).collect(),
         0,
     );
+    // 3b. Contextual Mode Strip controls (Interval / Sequence / Schedule)
+    let mode_hint_hwnd =
+        make_muted_label("Each enabled action repeats independently on its own timer.");
+    let seq_repeat_label = make_muted_label("Repeat:");
+    let seq_repeat_btn = make_dropdown(
+        ID_SEQ_REPEAT_COMBO,
+        vec![
+            "Infinite".to_string(),
+            "Once".to_string(),
+            "Count".to_string(),
+        ],
+        1,
+    );
+    let seq_count_label = make_muted_label("Times:");
+    let seq_count_edit = make_edit("3", ID_SEQ_COUNT_EDIT);
+    let seq_apply_btn = make_owner_btn("Apply", ID_SEQ_APPLY);
+
+    let sched_rec_label = make_muted_label("Repeat:");
+    let sched_rec_btn = make_dropdown(
+        ID_SCHED_REC_COMBO,
+        vec![
+            "Daily".to_string(),
+            "Weekdays".to_string(),
+            "Once".to_string(),
+        ],
+        0,
+    );
+    let sched_time_label = make_muted_label("Time:");
+    let sched_time_edit = make_edit("09:00:00", ID_SCHED_TIME_EDIT);
+    let sched_date_label = make_muted_label("Date:");
+    let sched_date_edit = make_edit("2026-12-31", ID_SCHED_DATE_EDIT);
+    let sched_apply_btn = make_owner_btn("Apply", ID_SCHED_APPLY);
     let btn_start = make_owner_btn("\u{25B6} Start  F8", ID_BTN_START);
     let btn_stop = make_owner_btn("\u{25A1} Stop", ID_BTN_STOP);
     let btn_recover = make_owner_btn("Recover", ID_BTN_RECOVER);
@@ -5173,10 +5681,17 @@ pub fn run_app() -> Result<(), String> {
     let type_label_hwnd = make_muted_label("Type");
     let type_btn = make_dropdown(
         ID_TYPE_COMBO,
-        ["Keyboard", "Mouse", "Scroll", "Mouse Move", "Type Text"]
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect(),
+        [
+            "Keyboard",
+            "Mouse",
+            "Scroll",
+            "Mouse Move",
+            "Type Text",
+            "Mouse Drag",
+        ]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect(),
         0,
     );
     let name_label_hwnd = make_muted_label("Name (optional)");
@@ -5191,6 +5706,12 @@ pub fn run_app() -> Result<(), String> {
     }
     let default_key_idx = Key::ALL.iter().position(|&k| k == Key::Space).unwrap_or(0) + 1;
     let key_combo = make_dropdown(ID_KEY_COMBO, key_items, default_key_idx);
+    let key_mode_label = make_muted_label("Mode");
+    let key_mode_btn = make_dropdown(
+        ID_KEY_MODE_COMBO,
+        vec!["Tap".to_string(), "Down".to_string(), "Up".to_string()],
+        0,
+    );
     let btn_capture = make_owner_btn("Capture", ID_BTN_CAPTURE);
 
     let mod_items = || {
@@ -5237,6 +5758,12 @@ pub fn run_app() -> Result<(), String> {
     let btn_restore_help = make_owner_btn("\u{24D8}", ID_BTN_RESTORE_HELP);
     let mouse_clicks_label = make_muted_label("Clicks");
     let mouse_clicks_edit = make_edit("1", ID_EDIT_CLICKS);
+    let drag_end_x_label = make_muted_label("End X");
+    let drag_end_x_edit = make_edit("400", ID_EDIT_DRAG_END_X);
+    let drag_end_y_label = make_muted_label("End Y");
+    let drag_end_y_edit = make_edit("200", ID_EDIT_DRAG_END_Y);
+    let drag_dur_label = make_muted_label("Dur (ms)");
+    let drag_dur_edit = make_edit("300", ID_EDIT_DRAG_DUR);
 
     let mouse_dx_label = make_muted_label("dX (right+)");
     let mouse_dx_edit = make_edit("0", ID_EDIT_MOUSE_DX);
@@ -5267,10 +5794,17 @@ pub fn run_app() -> Result<(), String> {
     let when_label_hwnd = make_muted_label("When");
     let when_btn = make_dropdown(
         ID_WHEN_COMBO,
-        ["On interval", "Before #", "After #"]
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect(),
+        [
+            "On interval",
+            "Before #",
+            "After #",
+            "On start",
+            "On completion",
+            "After elapsed",
+        ]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect(),
         0,
     );
     let hold_label_hwnd = make_muted_label("Hold duration (s)");
@@ -5341,6 +5875,12 @@ pub fn run_app() -> Result<(), String> {
         guard_target_label.0 as isize,
         guard_pixel_label.0 as isize,
         guard_hotkey_label.0 as isize,
+        mode_hint_hwnd.0 as isize,
+        seq_repeat_label.0 as isize,
+        seq_count_label.0 as isize,
+        sched_rec_label.0 as isize,
+        sched_time_label.0 as isize,
+        sched_date_label.0 as isize,
         stats_hwnd.0 as isize,
     ]);
 
@@ -5382,6 +5922,7 @@ pub fn run_app() -> Result<(), String> {
     // SAFETY: Creates initial flat control background brush.
     let ctrl_bg_brush = unsafe { CreateSolidBrush(COLORREF(pal.control_bg_rgb)) };
     let tooltip = TooltipPopup::create(hwnd, pal, font_small);
+    let theme_fade = ThemeFadeOverlay::create(hwnd);
 
     let mut state = Box::new(AppWindowState {
         controller,
@@ -5391,6 +5932,8 @@ pub fn run_app() -> Result<(), String> {
         action_name_edit,
         kb_key_label,
         key_combo,
+        key_mode_label,
+        key_mode_btn,
         ctrl_label,
         cb_ctrl,
         shift_label,
@@ -5404,6 +5947,12 @@ pub fn run_app() -> Result<(), String> {
         mouse_btn_combo,
         mouse_clicks_label,
         mouse_clicks_edit,
+        drag_end_x_label,
+        drag_end_x_edit,
+        drag_end_y_label,
+        drag_end_y_edit,
+        drag_dur_label,
+        drag_dur_edit,
         mouse_pos_combo,
         mouse_x_label,
         mouse_x_edit,
@@ -5461,6 +6010,19 @@ pub fn run_app() -> Result<(), String> {
         btn_start,
         btn_stop,
         mode_btn,
+        mode_hint_hwnd,
+        seq_repeat_label,
+        seq_repeat_btn,
+        seq_count_label,
+        seq_count_edit,
+        seq_apply_btn,
+        sched_rec_label,
+        sched_rec_btn,
+        sched_time_label,
+        sched_time_edit,
+        sched_date_label,
+        sched_date_edit,
+        sched_apply_btn,
         type_btn,
         when_btn,
         btn_new_prof,
@@ -5497,7 +6059,7 @@ pub fn run_app() -> Result<(), String> {
         focused_edit: None,
         dropdowns,
         tooltip,
-        theme_fade: None,
+        theme_fade,
         restore_cursor_checked: false,
         immediate_first_checked: false,
         restore_knob_t: 0.0,
@@ -5521,6 +6083,7 @@ pub fn run_app() -> Result<(), String> {
         last_profiles: Vec::new(),
         last_phase: None,
         last_picked_target: None,
+        last_synced_mode: None,
         theme: ThemeMode::Dark,
         sidebar_brush,
         card_brush,

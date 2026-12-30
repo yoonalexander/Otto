@@ -30,7 +30,10 @@ use crate::hotkeys::conflict::{
 };
 use crate::input::key::{Key, KeyChord, Modifier};
 use crate::input::keyboard::KeyboardAction;
-use crate::input::mouse::{MouseAction, MouseButton, MouseEvent, MousePosition, MouseSink};
+use crate::input::mouse::{
+    DEFAULT_DRAG_DURATION_MS, DEFAULT_DRAG_STEPS, MAX_DRAG_DURATION_MS, MAX_DRAG_STEPS,
+    MouseAction, MouseButton, MouseEvent, MousePosition, MouseSink,
+};
 use crate::input::sink::{DispatchError, InputSink, TextSink};
 use crate::logging::{ActivityLog, LogEntry};
 use crate::profiles::{
@@ -134,10 +137,28 @@ pub struct AppSnapshot {
 /// Maximum allowed length (in Unicode scalar values) for a single `TypeText` action.
 pub const MAX_TYPE_TEXT_CHARS: usize = 1000;
 
+/// Execution mode for a keyboard action.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum KeyActionMode {
+    /// Press, optional hold duration, then release.
+    #[default]
+    Tap,
+    /// Press and keep held until a matching `Up` action, Stop, Pause, Fault, or Exit.
+    Down,
+    /// Release matching held keys (clean no-op if not currently held).
+    Up,
+}
+
 /// Kind of user-editable automation action.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EditableActionKind {
     Keyboard {
+        chord: KeyChord,
+    },
+    KeyDown {
+        chord: KeyChord,
+    },
+    KeyUp {
         chord: KeyChord,
     },
     Mouse {
@@ -149,6 +170,14 @@ pub enum EditableActionKind {
     },
     MouseMove {
         position: MousePosition,
+    },
+    MouseDrag {
+        button: MouseButton,
+        start: MousePosition,
+        end: MousePosition,
+        duration_ms: u64,
+        steps: u32,
+        restore_cursor: bool,
     },
     Scroll {
         vertical: bool,
@@ -166,6 +195,8 @@ impl EditableActionKind {
     pub fn summary(&self) -> String {
         match self {
             EditableActionKind::Keyboard { chord } => chord.to_string(),
+            EditableActionKind::KeyDown { chord } => format!("{chord} down"),
+            EditableActionKind::KeyUp { chord } => format!("{chord} up"),
             EditableActionKind::Mouse {
                 button,
                 position,
@@ -179,6 +210,25 @@ impl EditableActionKind {
                 }
             }
             EditableActionKind::MouseMove { position } => format!("Move mouse to {position}"),
+            EditableActionKind::MouseDrag {
+                button,
+                start,
+                end,
+                duration_ms,
+                ..
+            } => {
+                let fmt_pos = |p: &MousePosition| match p {
+                    MousePosition::Current => "current".to_string(),
+                    MousePosition::Fixed { x, y } => format!("({x},{y})"),
+                    MousePosition::Relative { dx, dy } => format!("({dx:+},{dy:+})"),
+                };
+                format!(
+                    "{} drag {} -> {} {duration_ms}ms",
+                    button.label(),
+                    fmt_pos(start),
+                    fmt_pos(end)
+                )
+            }
             EditableActionKind::Scroll { vertical, delta } => {
                 let dir = match (*vertical, *delta >= 0) {
                     (true, true) => "Up",
@@ -220,6 +270,30 @@ impl EditableAction {
             kind: EditableActionKind::Keyboard { chord },
             interval,
             hold,
+            trigger: ActionTrigger::Interval,
+        }
+    }
+
+    /// Convenience constructor for an explicit key-down (hold-until-released) action entry.
+    pub const fn key_down(enabled: bool, chord: KeyChord, interval: Duration) -> Self {
+        Self {
+            enabled,
+            name: None,
+            kind: EditableActionKind::KeyDown { chord },
+            interval,
+            hold: Duration::ZERO,
+            trigger: ActionTrigger::Interval,
+        }
+    }
+
+    /// Convenience constructor for an explicit key-up (release held key) action entry.
+    pub const fn key_up(enabled: bool, chord: KeyChord, interval: Duration) -> Self {
+        Self {
+            enabled,
+            name: None,
+            kind: EditableActionKind::KeyUp { chord },
+            interval,
+            hold: Duration::ZERO,
             trigger: ActionTrigger::Interval,
         }
     }
@@ -269,6 +343,35 @@ impl EditableAction {
             },
             interval,
             hold,
+            trigger: ActionTrigger::Interval,
+        }
+    }
+
+    /// Convenience constructor for a mouse drag-and-drop action entry.
+    #[allow(clippy::too_many_arguments)]
+    pub const fn mouse_drag(
+        enabled: bool,
+        button: MouseButton,
+        start: MousePosition,
+        end: MousePosition,
+        duration_ms: u64,
+        steps: u32,
+        restore_cursor: bool,
+        interval: Duration,
+    ) -> Self {
+        Self {
+            enabled,
+            name: None,
+            kind: EditableActionKind::MouseDrag {
+                button,
+                start,
+                end,
+                duration_ms,
+                steps,
+                restore_cursor,
+            },
+            interval,
+            hold: Duration::ZERO,
             trigger: ActionTrigger::Interval,
         }
     }
@@ -336,6 +439,18 @@ impl EditableAction {
                 let kb = KeyboardAction::with_hold(*chord, self.hold).map_err(|e| e.to_string())?;
                 ActionTarget::Keyboard(kb)
             }
+            EditableActionKind::KeyDown { chord } => {
+                if !self.hold.is_zero() {
+                    return Err("Hold duration must be 0 for Key Down actions.".to_string());
+                }
+                ActionTarget::KeyDown(*chord)
+            }
+            EditableActionKind::KeyUp { chord } => {
+                if !self.hold.is_zero() {
+                    return Err("Hold duration must be 0 for Key Up actions.".to_string());
+                }
+                ActionTarget::KeyUp(*chord)
+            }
             EditableActionKind::Mouse {
                 button,
                 position,
@@ -361,6 +476,33 @@ impl EditableAction {
             EditableActionKind::MouseMove { position } => ActionTarget::MouseMove {
                 position: *position,
             },
+            EditableActionKind::MouseDrag {
+                button,
+                start,
+                end,
+                duration_ms,
+                steps,
+                restore_cursor,
+            } => {
+                if *duration_ms > MAX_DRAG_DURATION_MS {
+                    return Err(format!(
+                        "Drag duration must be between 0 and {MAX_DRAG_DURATION_MS} ms."
+                    ));
+                }
+                if !(1..=MAX_DRAG_STEPS).contains(steps) {
+                    return Err(format!(
+                        "Drag steps must be between 1 and {MAX_DRAG_STEPS}."
+                    ));
+                }
+                ActionTarget::MouseDrag {
+                    button: *button,
+                    start: *start,
+                    end: *end,
+                    duration_ms: *duration_ms,
+                    steps: *steps,
+                    restore_cursor: *restore_cursor,
+                }
+            }
             EditableActionKind::Scroll { vertical, delta } => {
                 if *delta == 0 {
                     return Err("Scroll amount must be greater than 0.".to_string());
@@ -396,6 +538,25 @@ impl EditableAction {
         let target = self.kind.summary();
         let timing = match self.trigger {
             ActionTrigger::Interval => format!("every {:?}", self.interval),
+            ActionTrigger::OnStart => "on start".to_string(),
+            ActionTrigger::OnCompletion => "on completion".to_string(),
+            ActionTrigger::AfterElapsed { elapsed_ms } => {
+                let (h, m, s, ms) = duration_to_hmsms(Duration::from_millis(elapsed_ms));
+                let mut parts = Vec::new();
+                if h > 0 {
+                    parts.push(format!("{h}h"));
+                }
+                if m > 0 {
+                    parts.push(format!("{m}m"));
+                }
+                if s > 0 {
+                    parts.push(format!("{s}s"));
+                }
+                if ms > 0 || parts.is_empty() {
+                    parts.push(format!("{ms}ms"));
+                }
+                format!("after {}", parts.join(" "))
+            }
             ActionTrigger::Before {
                 target_index,
                 delay,
@@ -442,6 +603,126 @@ impl EditableAction {
                 self.hold
             )
         }
+    }
+}
+
+/// Parses a strict `HH:MM:SS` 24-hour local time string.
+pub fn parse_schedule_time_hms(raw: &str) -> Result<(u8, u8, u8), String> {
+    let trimmed = raw.trim();
+    let mut parts = trimmed.split(':');
+    let (Some(h_s), Some(m_s), Some(s_s), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err("Time must use HH:MM:SS format (for example 09:30:00).".to_string());
+    };
+    if h_s.len() != 2 || m_s.len() != 2 || s_s.len() != 2 {
+        return Err("Time must use 2-digit HH:MM:SS format (for example 09:30:00).".to_string());
+    }
+    let hour: u8 = h_s
+        .parse()
+        .map_err(|_| "Hour must be a number between 00 and 23.".to_string())?;
+    let minute: u8 = m_s
+        .parse()
+        .map_err(|_| "Minute must be a number between 00 and 59.".to_string())?;
+    let second: u8 = s_s
+        .parse()
+        .map_err(|_| "Second must be a number between 00 and 59.".to_string())?;
+    if hour > 23 {
+        return Err("Hour must be between 00 and 23.".to_string());
+    }
+    if minute > 59 {
+        return Err("Minute must be between 00 and 59.".to_string());
+    }
+    if second > 59 {
+        return Err("Second must be between 00 and 59.".to_string());
+    }
+    Ok((hour, minute, second))
+}
+
+/// Parses a strict `YYYY-MM-DD` Gregorian calendar date string (validating leap years).
+pub fn parse_schedule_date_ymd(raw: &str) -> Result<(i32, u8, u8), String> {
+    let trimmed = raw.trim();
+    let mut parts = trimmed.split('-');
+    let (Some(y_s), Some(m_s), Some(d_s), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err("Date must use YYYY-MM-DD format (for example 2026-12-31).".to_string());
+    };
+    if y_s.len() != 4 || m_s.len() != 2 || d_s.len() != 2 {
+        return Err("Date must use YYYY-MM-DD format (for example 2026-12-31).".to_string());
+    }
+    let year: i32 = y_s
+        .parse()
+        .map_err(|_| "Year must be a 4-digit number.".to_string())?;
+    let month: u8 = m_s
+        .parse()
+        .map_err(|_| "Month must be between 01 and 12.".to_string())?;
+    let day: u8 = d_s
+        .parse()
+        .map_err(|_| "Day must be a valid day of the month.".to_string())?;
+    let max_day = LocalDateTime::days_in_month(year, month);
+    if max_day == 0 {
+        return Err("Month must be between 01 and 12.".to_string());
+    }
+    if day == 0 || day > max_day {
+        return Err(format!(
+            "Day must be between 01 and {max_day:02} for {year:04}-{month:02}."
+        ));
+    }
+    Ok((year, month, day))
+}
+
+/// Parses the Schedule mode UI fields (`0 = Daily`, `1 = Weekdays`, `2 = Once`).
+pub fn parse_schedule_plan_fields(
+    recurrence_idx: usize,
+    time_str: &str,
+    date_str: &str,
+) -> Result<SchedulePlan, String> {
+    let (hour, minute, second) = parse_schedule_time_hms(time_str)?;
+    let recurrence = match recurrence_idx {
+        0 => ScheduleRecurrence::Daily {
+            hour,
+            minute,
+            second,
+        },
+        1 => ScheduleRecurrence::Weekdays {
+            hour,
+            minute,
+            second,
+        },
+        2 => {
+            let (year, month, day) = parse_schedule_date_ymd(date_str)?;
+            let at = LocalDateTime::new(year, month, day, hour, minute, second)
+                .map_err(|e| e.to_string())?;
+            ScheduleRecurrence::Once { at }
+        }
+        _ => return Err("Select a valid schedule recurrence.".to_string()),
+    };
+    Ok(SchedulePlan {
+        recurrence,
+        enabled: true,
+    })
+}
+
+/// Parses the Sequence mode repeat UI fields (`0 = Infinite`, `1 = Once`, `2 = Count`).
+pub fn parse_sequence_repeat_fields(
+    mode_idx: usize,
+    count_str: &str,
+) -> Result<SequenceRepeat, String> {
+    match mode_idx {
+        0 => Ok(SequenceRepeat::Infinite),
+        1 => Ok(SequenceRepeat::Once),
+        2 => {
+            let count: u64 = count_str
+                .trim()
+                .parse()
+                .map_err(|_| "Repeat count must be a whole number >= 1.".to_string())?;
+            if count == 0 {
+                return Err("Repeat count must be at least 1.".to_string());
+            }
+            Ok(SequenceRepeat::Count(count))
+        }
+        _ => Err("Select a valid repeat mode.".to_string()),
     }
 }
 
@@ -588,6 +869,66 @@ pub fn parse_clicks_str(raw: &str) -> Result<u32, String> {
         return Err(format!("Clicks must be between 1 and {MAX_CLICKS}."));
     }
     Ok(count)
+}
+
+/// Parses and validates a mouse drag action from UI fields.
+#[allow(clippy::too_many_arguments)]
+pub fn parse_mouse_drag_action_fields(
+    button_label: &str,
+    start_x_str: &str,
+    start_y_str: &str,
+    end_x_str: &str,
+    end_y_str: &str,
+    duration_ms_str: &str,
+    restore_cursor: bool,
+    interval: Duration,
+    trigger: ActionTrigger,
+) -> Result<EditableAction, String> {
+    if matches!(trigger, ActionTrigger::Interval) && interval.is_zero() {
+        return Err("Interval must be greater than 0 ms.".to_string());
+    }
+    let button = MouseButton::parse_label(button_label.trim())
+        .ok_or_else(|| format!("Unknown mouse button '{}'.", button_label.trim()))?;
+    let sx: i32 = start_x_str
+        .trim()
+        .parse()
+        .map_err(|_| "Drag start X must be a valid integer.".to_string())?;
+    let sy: i32 = start_y_str
+        .trim()
+        .parse()
+        .map_err(|_| "Drag start Y must be a valid integer.".to_string())?;
+    let ex: i32 = end_x_str
+        .trim()
+        .parse()
+        .map_err(|_| "Drag end X must be a valid integer.".to_string())?;
+    let ey: i32 = end_y_str
+        .trim()
+        .parse()
+        .map_err(|_| "Drag end Y must be a valid integer.".to_string())?;
+    let dur_trimmed = duration_ms_str.trim();
+    let duration_ms: u64 = if dur_trimmed.is_empty() {
+        DEFAULT_DRAG_DURATION_MS
+    } else {
+        dur_trimmed
+            .parse()
+            .map_err(|_| format!("Drag duration must be 0-{MAX_DRAG_DURATION_MS} ms."))?
+    };
+    if duration_ms > MAX_DRAG_DURATION_MS {
+        return Err(format!(
+            "Drag duration must be between 0 and {MAX_DRAG_DURATION_MS} ms."
+        ));
+    }
+    Ok(EditableAction::mouse_drag(
+        true,
+        button,
+        MousePosition::Fixed { x: sx, y: sy },
+        MousePosition::Fixed { x: ex, y: ey },
+        duration_ms,
+        DEFAULT_DRAG_STEPS,
+        restore_cursor,
+        interval,
+    )
+    .with_trigger(trigger))
 }
 
 /// Parses a scroll action from UI fields (`direction_idx`: `0`=Up, `1`=Down, `2`=Right,
@@ -1446,6 +1787,12 @@ impl AppController {
                     EditableAction::keyboard(true, kb.chord(), item.interval, kb.hold())
                         .with_trigger(item.trigger)
                 }
+                ActionTarget::KeyDown(chord) => {
+                    EditableAction::key_down(true, *chord, item.interval).with_trigger(item.trigger)
+                }
+                ActionTarget::KeyUp(chord) => {
+                    EditableAction::key_up(true, *chord, item.interval).with_trigger(item.trigger)
+                }
                 ActionTarget::Mouse(m) => EditableAction::mouse(
                     true,
                     m.button(),
@@ -1474,6 +1821,24 @@ impl AppController {
                     EditableAction::mouse_move(true, *position, item.interval)
                         .with_trigger(item.trigger)
                 }
+                ActionTarget::MouseDrag {
+                    button,
+                    start,
+                    end,
+                    duration_ms,
+                    steps,
+                    restore_cursor,
+                } => EditableAction::mouse_drag(
+                    true,
+                    *button,
+                    *start,
+                    *end,
+                    *duration_ms,
+                    *steps,
+                    *restore_cursor,
+                    item.interval,
+                )
+                .with_trigger(item.trigger),
                 ActionTarget::MouseScroll { vertical, delta } => {
                     EditableAction::scroll(true, *vertical, *delta, item.interval)
                         .with_trigger(item.trigger)
@@ -1566,7 +1931,11 @@ impl AppController {
         // converts it into an unintended repeating `Interval` action.
         for (i, item) in self.actions.iter_mut().enumerate() {
             match item.trigger {
-                ActionTrigger::Interval | ActionTrigger::Broken { .. } => {}
+                ActionTrigger::Interval
+                | ActionTrigger::OnStart
+                | ActionTrigger::OnCompletion
+                | ActionTrigger::AfterElapsed { .. }
+                | ActionTrigger::Broken { .. } => {}
                 ActionTrigger::Before {
                     target_index,
                     delay,
@@ -1832,6 +2201,18 @@ impl AppController {
                     has_enabled_root = true;
                     ActionTrigger::Interval
                 }
+                ActionTrigger::OnStart => {
+                    has_enabled_root = true;
+                    ActionTrigger::OnStart
+                }
+                ActionTrigger::OnCompletion => {
+                    has_enabled_root = true;
+                    ActionTrigger::OnCompletion
+                }
+                ActionTrigger::AfterElapsed { elapsed_ms } => {
+                    has_enabled_root = true;
+                    ActionTrigger::AfterElapsed { elapsed_ms }
+                }
                 ActionTrigger::Broken {
                     deleted_target_1based,
                 } => {
@@ -2040,9 +2421,13 @@ impl AppController {
                     .iter()
                     .filter_map(|a| match a.target {
                         ActionTarget::Keyboard(kb) => Some(kb),
+                        ActionTarget::KeyDown(chord) | ActionTarget::KeyUp(chord) => {
+                            Some(KeyboardAction::press(chord))
+                        }
                         ActionTarget::Mouse(_)
                         | ActionTarget::MouseMulti { .. }
                         | ActionTarget::MouseMove { .. }
+                        | ActionTarget::MouseDrag { .. }
                         | ActionTarget::MouseScroll { .. }
                         | ActionTarget::TypeText { .. } => None,
                     })
@@ -2067,9 +2452,17 @@ impl AppController {
                     };
                     if let ActionTarget::Keyboard(kb) = ia.target {
                         kbs.push(kb);
+                    } else if let ActionTarget::KeyDown(chord) | ActionTarget::KeyUp(chord) =
+                        ia.target
+                    {
+                        kbs.push(KeyboardAction::press(chord));
                     }
                     let delay_before = match item.trigger {
                         ActionTrigger::Interval => item.interval,
+                        ActionTrigger::OnStart | ActionTrigger::OnCompletion => Duration::ZERO,
+                        ActionTrigger::AfterElapsed { elapsed_ms } => {
+                            Duration::from_millis(elapsed_ms)
+                        }
                         ActionTrigger::Before { delay, .. }
                         | ActionTrigger::After { delay, .. } => delay,
                         ActionTrigger::Broken {
@@ -2137,6 +2530,10 @@ impl AppController {
                     };
                     if let ActionTarget::Keyboard(kb) = ia.target {
                         kbs.push(kb);
+                    } else if let ActionTarget::KeyDown(chord) | ActionTarget::KeyUp(chord) =
+                        ia.target
+                    {
+                        kbs.push(KeyboardAction::press(chord));
                     }
                     actions.push(ia.target);
                 }
@@ -3853,5 +4250,118 @@ mod tests {
         assert_eq!(snap2.stats.dispatched_count, 1);
         assert_eq!(snap2.stats.error_count, 0);
         assert_eq!(ctrl.shutdown(Duration::from_secs(1)), ShutdownResult::Clean);
+    }
+
+    #[test]
+    fn parse_schedule_time_hms_validates_ranges_and_format() {
+        assert_eq!(parse_schedule_time_hms("09:30:05").unwrap(), (9, 30, 5));
+        assert_eq!(parse_schedule_time_hms("00:00:00").unwrap(), (0, 0, 0));
+        assert_eq!(parse_schedule_time_hms(" 23:59:59 ").unwrap(), (23, 59, 59));
+
+        assert!(parse_schedule_time_hms("24:00:00").is_err());
+        assert!(parse_schedule_time_hms("12:60:00").is_err());
+        assert!(parse_schedule_time_hms("12:00:60").is_err());
+        assert!(parse_schedule_time_hms("9:30:00").is_err());
+        assert!(parse_schedule_time_hms("09:30").is_err());
+        assert!(parse_schedule_time_hms("ab:cd:ef").is_err());
+    }
+
+    #[test]
+    fn parse_schedule_date_ymd_validates_leap_years_and_ranges() {
+        assert_eq!(
+            parse_schedule_date_ymd("2024-02-29").unwrap(),
+            (2024, 2, 29)
+        );
+        assert_eq!(
+            parse_schedule_date_ymd("2000-02-29").unwrap(),
+            (2000, 2, 29)
+        );
+        assert_eq!(
+            parse_schedule_date_ymd("2026-12-31").unwrap(),
+            (2026, 12, 31)
+        );
+
+        assert!(parse_schedule_date_ymd("2025-02-29").is_err());
+        assert!(parse_schedule_date_ymd("1900-02-29").is_err());
+        assert!(parse_schedule_date_ymd("2026-04-31").is_err());
+        assert!(parse_schedule_date_ymd("2026-13-01").is_err());
+        assert!(parse_schedule_date_ymd("2026-00-10").is_err());
+        assert!(parse_schedule_date_ymd("2026-1-01").is_err());
+        assert!(parse_schedule_date_ymd("not-a-date").is_err());
+
+        let once = parse_schedule_plan_fields(2, "08:15:30", "2026-06-15").unwrap();
+        assert!(once.enabled);
+        assert_eq!(
+            once.recurrence,
+            ScheduleRecurrence::Once {
+                at: LocalDateTime::new(2026, 6, 15, 8, 15, 30).unwrap()
+            }
+        );
+    }
+
+    #[test]
+    fn parse_sequence_repeat_fields_validates_modes_and_counts() {
+        assert_eq!(
+            parse_sequence_repeat_fields(0, "").unwrap(),
+            SequenceRepeat::Infinite
+        );
+        assert_eq!(
+            parse_sequence_repeat_fields(1, "").unwrap(),
+            SequenceRepeat::Once
+        );
+        assert_eq!(
+            parse_sequence_repeat_fields(2, " 5 ").unwrap(),
+            SequenceRepeat::Count(5)
+        );
+        assert!(parse_sequence_repeat_fields(2, "0").is_err());
+        assert!(parse_sequence_repeat_fields(2, "-1").is_err());
+        assert!(parse_sequence_repeat_fields(2, "abc").is_err());
+        assert!(parse_sequence_repeat_fields(2, "").is_err());
+        assert!(parse_sequence_repeat_fields(9, "1").is_err());
+    }
+
+    #[test]
+    fn parse_mouse_drag_validates_coords_and_duration_cap() {
+        let a = parse_mouse_drag_action_fields(
+            "Left",
+            "100",
+            "200",
+            "400",
+            "250",
+            "300",
+            true,
+            Duration::from_secs(2),
+            ActionTrigger::Interval,
+        )
+        .unwrap();
+        assert_eq!(a.summary(), "Left drag (100,200) -> (400,250) 300ms");
+        assert!(
+            parse_mouse_drag_action_fields(
+                "Left",
+                "100",
+                "200",
+                "400",
+                "250",
+                "999999",
+                false,
+                Duration::from_secs(2),
+                ActionTrigger::Interval,
+            )
+            .is_err()
+        );
+        assert!(
+            parse_mouse_drag_action_fields(
+                "Left",
+                "bad",
+                "200",
+                "400",
+                "250",
+                "300",
+                false,
+                Duration::from_secs(2),
+                ActionTrigger::Interval,
+            )
+            .is_err()
+        );
     }
 }

@@ -225,6 +225,33 @@ impl fmt::Display for MouseEvent {
 /// the pointer during a fixed-position click/hold.
 pub const RESTORE_CURSOR_TOLERANCE_PX: u32 = 2;
 
+/// Default smooth interpolation duration for a mouse drag action.
+pub const DEFAULT_DRAG_DURATION_MS: u64 = 300;
+/// Maximum allowed duration for a single mouse drag action (60 s).
+pub const MAX_DRAG_DURATION_MS: u64 = 60_000;
+/// Default number of interpolation steps during a mouse drag action.
+pub const DEFAULT_DRAG_STEPS: u32 = 15;
+/// Maximum allowed interpolation steps during a mouse drag action.
+pub const MAX_DRAG_STEPS: u32 = 200;
+
+/// Linearly interpolates between `start` and `end` at `step` of `total_steps`
+/// using `i64` arithmetic so extreme pixel coordinates cannot overflow.
+pub fn interpolate_point(
+    start: (i32, i32),
+    end: (i32, i32),
+    step: u32,
+    total_steps: u32,
+) -> (i32, i32) {
+    if total_steps == 0 || step >= total_steps {
+        return end;
+    }
+    let s = i64::from(step);
+    let t = i64::from(total_steps);
+    let x = i64::from(start.0) + ((i64::from(end.0) - i64::from(start.0)) * s) / t;
+    let y = i64::from(start.1) + ((i64::from(end.1) - i64::from(start.1)) * s) / t;
+    (x as i32, y as i32)
+}
+
 /// Decides whether Otto should restore the cursor after a click.
 ///
 /// Returns `true` only when `current_pos` is still within `tolerance_px` (per axis) of

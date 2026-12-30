@@ -19,11 +19,13 @@ use std::time::Duration;
 use crate::display::{
     FocusLossPolicy, ForegroundProvider, PixelCondition, ScreenColorProvider, TargetWindowRule,
 };
+use crate::input::event::{InputEvent, press_events, release_events};
 use crate::input::held::HeldInputs;
+use crate::input::key::KeyChord;
 use crate::input::keyboard::KeyboardAction;
 use crate::input::mouse::{
-    HeldMouseButtons, MouseAction, MouseEvent, MousePosition, MouseSink,
-    RESTORE_CURSOR_TOLERANCE_PX, should_restore_cursor,
+    HeldMouseButtons, MAX_DRAG_STEPS, MouseAction, MouseButton, MouseEvent, MousePosition,
+    MouseSink, RESTORE_CURSOR_TOLERANCE_PX, interpolate_point, should_restore_cursor,
 };
 use crate::input::sink::{DispatchError, InputSink, TextSink};
 use crate::scheduler::clock::Clock;
@@ -42,6 +44,8 @@ pub const MAX_CLICKS: u32 = 10;
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum ActionTarget {
     Keyboard(KeyboardAction),
+    KeyDown(KeyChord),
+    KeyUp(KeyChord),
     Mouse(MouseAction),
     MouseMulti {
         action: MouseAction,
@@ -50,6 +54,14 @@ pub enum ActionTarget {
     },
     MouseMove {
         position: MousePosition,
+    },
+    MouseDrag {
+        button: MouseButton,
+        start: MousePosition,
+        end: MousePosition,
+        duration_ms: u64,
+        steps: u32,
+        restore_cursor: bool,
     },
     MouseScroll {
         vertical: bool,
@@ -64,6 +76,8 @@ impl fmt::Debug for ActionTarget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ActionTarget::Keyboard(a) => f.debug_tuple("Keyboard").field(a).finish(),
+            ActionTarget::KeyDown(c) => f.debug_tuple("KeyDown").field(c).finish(),
+            ActionTarget::KeyUp(c) => f.debug_tuple("KeyUp").field(c).finish(),
             ActionTarget::Mouse(a) => f.debug_tuple("Mouse").field(a).finish(),
             ActionTarget::MouseMulti {
                 action,
@@ -78,6 +92,22 @@ impl fmt::Debug for ActionTarget {
             ActionTarget::MouseMove { position } => f
                 .debug_struct("MouseMove")
                 .field("position", position)
+                .finish(),
+            ActionTarget::MouseDrag {
+                button,
+                start,
+                end,
+                duration_ms,
+                steps,
+                restore_cursor,
+            } => f
+                .debug_struct("MouseDrag")
+                .field("button", button)
+                .field("start", start)
+                .field("end", end)
+                .field("duration_ms", duration_ms)
+                .field("steps", steps)
+                .field("restore_cursor", restore_cursor)
                 .finish(),
             ActionTarget::MouseScroll { vertical, delta } => f
                 .debug_struct("MouseScroll")
@@ -101,11 +131,17 @@ impl ActionTarget {
             ActionTarget::Keyboard(a) => a.hold(),
             ActionTarget::Mouse(a) | ActionTarget::MouseMulti { action: a, .. } => a.hold(),
             ActionTarget::MouseMove { .. }
+            | ActionTarget::MouseDrag { .. }
             | ActionTarget::MouseScroll { .. }
+            | ActionTarget::KeyDown(_)
+            | ActionTarget::KeyUp(_)
             | ActionTarget::TypeText { .. } => Duration::ZERO,
         }
     }
 }
+
+/// Maximum allowed delay for an `AfterElapsed` trigger (24 hours in milliseconds).
+pub const MAX_AFTER_ELAPSED_MS: u64 = 86_400_000;
 
 /// Execution trigger for an action inside an [`IntervalPlan`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -123,17 +159,35 @@ pub enum ActionTrigger {
         target_index: usize,
         delay: Duration,
     },
+    /// Fires once when a run starts (after any start countdown).
+    OnStart,
+    /// Fires once when a run completes normally (never on manual stop/cancel/fault).
+    OnCompletion,
+    /// Fires once after `elapsed_ms` (`1..=86_400_000`) of active run time.
+    AfterElapsed { elapsed_ms: u64 },
     /// Previous target action was deleted; refuses to run until fixed or removed.
     Broken { deleted_target_1based: usize },
 }
 
 /// Validates that all `Before`/`After` triggers reference in-bounds targets, have no
-/// broken links, no self-reference, and form no cycles.
+/// broken links, no self-reference, and form no cycles, and that `AfterElapsed` delays
+/// are strictly within `1..=MAX_AFTER_ELAPSED_MS`.
 pub fn validate_triggers(triggers: &[ActionTrigger]) -> Result<(), String> {
     let len = triggers.len();
     for (idx, trigger) in triggers.iter().enumerate() {
         let target = match *trigger {
-            ActionTrigger::Interval => continue,
+            ActionTrigger::Interval | ActionTrigger::OnStart | ActionTrigger::OnCompletion => {
+                continue;
+            }
+            ActionTrigger::AfterElapsed { elapsed_ms } => {
+                if elapsed_ms == 0 || elapsed_ms > MAX_AFTER_ELAPSED_MS {
+                    return Err(format!(
+                        "Action {} elapsed delay must be between 1 ms and 24 hours ({MAX_AFTER_ELAPSED_MS} ms).",
+                        idx + 1
+                    ));
+                }
+                continue;
+            }
             ActionTrigger::Broken {
                 deleted_target_1based,
             } => {
@@ -181,7 +235,11 @@ pub fn validate_triggers(triggers: &[ActionTrigger]) -> Result<(), String> {
                     state[cur] = 1;
                     path.push(cur);
                     match triggers[cur] {
-                        ActionTrigger::Interval | ActionTrigger::Broken { .. } => break,
+                        ActionTrigger::Interval
+                        | ActionTrigger::OnStart
+                        | ActionTrigger::OnCompletion
+                        | ActionTrigger::AfterElapsed { .. }
+                        | ActionTrigger::Broken { .. } => break,
                         ActionTrigger::Before { target_index, .. }
                         | ActionTrigger::After { target_index, .. } => {
                             cur = target_index;
@@ -934,12 +992,48 @@ fn run_generation(
         }
     };
 
+    let on_start_indices: Vec<usize> = plan
+        .actions
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, a)| matches!(a.trigger, ActionTrigger::OnStart).then_some(idx))
+        .collect();
+    let mut pending_elapsed: Vec<(usize, std::time::Instant)> = plan
+        .actions
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, a)| match a.trigger {
+            ActionTrigger::AfterElapsed { elapsed_ms } => {
+                Some((idx, run_start + Duration::from_millis(elapsed_ms)))
+            }
+            _ => None,
+        })
+        .collect();
+
+    // Run `OnStart` triggers once before repeating ticks begin.
+    for idx in on_start_indices {
+        match execute_chain(
+            control, res, clock, cmd_rx, event_tx, &plan, run_gen, idx, 0,
+        ) {
+            ChainOutcome::Continue => {}
+            ChainOutcome::BreakBatch => break,
+            ChainOutcome::Ended => return None,
+            ChainOutcome::Shutdown(exit) => return Some(exit),
+        }
+    }
+
+    if specs.is_empty() && pending_elapsed.is_empty() {
+        return finish_run_with_completion(control, res, clock, cmd_rx, event_tx, &plan, run_gen);
+    }
+
     if options.immediate_first {
         for spec in &specs {
             if let Some(end) = end_deadline
                 && clock.now() >= end
             {
-                return finish_run_cleanly(control, res, event_tx, run_gen);
+                return finish_run_with_completion(
+                    control, res, clock, cmd_rx, event_tx, &plan, run_gen,
+                );
             }
             match check_focus_guard(control, &options, res, cmd_rx, event_tx, run_gen) {
                 FocusCheckOutcome::Allow => {}
@@ -967,7 +1061,9 @@ fn run_generation(
                     if let Some(limit) = options.max_executions
                         && executed >= limit
                     {
-                        return finish_run_cleanly(control, res, event_tx, run_gen);
+                        return finish_run_with_completion(
+                            control, res, clock, cmd_rx, event_tx, &plan, run_gen,
+                        );
                     }
                 }
                 ChainOutcome::BreakBatch => break,
@@ -981,14 +1077,25 @@ fn run_generation(
         if let Some(end) = end_deadline
             && clock.now() >= end
         {
-            return finish_run_cleanly(control, res, event_tx, run_gen);
+            return finish_run_with_completion(
+                control, res, clock, cmd_rx, event_tx, &plan, run_gen,
+            );
         }
-        let Some(next_tick) = scheduler.next_deadline() else {
-            return handle_cancel(control, res, event_tx, run_gen);
+        let next_tick = scheduler.next_deadline();
+        let next_elapsed = pending_elapsed.iter().map(|(_, d)| *d).min();
+        let Some(base_deadline) = (match (next_tick, next_elapsed) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }) else {
+            return finish_run_with_completion(
+                control, res, clock, cmd_rx, event_tx, &plan, run_gen,
+            );
         };
         let deadline = match end_deadline {
-            Some(end) if end < next_tick => end,
-            _ => next_tick,
+            Some(end) if end < base_deadline => end,
+            _ => base_deadline,
         };
 
         match control.wait_until(clock, deadline, run_gen) {
@@ -1008,7 +1115,31 @@ fn run_generation(
         if let Some(end) = end_deadline
             && now >= end
         {
-            return finish_run_cleanly(control, res, event_tx, run_gen);
+            return finish_run_with_completion(
+                control, res, clock, cmd_rx, event_tx, &plan, run_gen,
+            );
+        }
+
+        // Fire any `AfterElapsed` one-shot triggers whose deadline has arrived.
+        let mut due_elapsed = Vec::new();
+        let mut remaining_elapsed = Vec::with_capacity(pending_elapsed.len());
+        for (idx, due_at) in pending_elapsed.drain(..) {
+            if due_at <= now {
+                due_elapsed.push(idx);
+            } else {
+                remaining_elapsed.push((idx, due_at));
+            }
+        }
+        pending_elapsed = remaining_elapsed;
+        for idx in due_elapsed {
+            match execute_chain(
+                control, res, clock, cmd_rx, event_tx, &plan, run_gen, idx, 0,
+            ) {
+                ChainOutcome::Continue => {}
+                ChainOutcome::BreakBatch => break,
+                ChainOutcome::Ended => return None,
+                ChainOutcome::Shutdown(exit) => return Some(exit),
+            }
         }
 
         let due = scheduler.pop_due(now);
@@ -1039,7 +1170,9 @@ fn run_generation(
                     if let Some(limit) = options.max_executions
                         && executed >= limit
                     {
-                        return finish_run_cleanly(control, res, event_tx, run_gen);
+                        return finish_run_with_completion(
+                            control, res, clock, cmd_rx, event_tx, &plan, run_gen,
+                        );
                     }
                 }
                 ChainOutcome::BreakBatch => break,
@@ -1048,6 +1181,33 @@ fn run_generation(
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_run_with_completion(
+    control: &Control,
+    res: &mut EngineResources<'_>,
+    clock: &dyn Clock,
+    cmd_rx: &Receiver<EngineCommand>,
+    event_tx: &Sender<EngineEvent>,
+    plan: &IntervalPlan,
+    run_gen: u64,
+) -> Option<ShutdownNotice> {
+    let on_complete_indices: Vec<usize> = plan
+        .actions
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, a)| matches!(a.trigger, ActionTrigger::OnCompletion).then_some(idx))
+        .collect();
+    for idx in on_complete_indices {
+        match execute_chain(control, res, clock, cmd_rx, event_tx, plan, run_gen, idx, 0) {
+            ChainOutcome::Continue => {}
+            ChainOutcome::BreakBatch => break,
+            ChainOutcome::Ended => return None,
+            ChainOutcome::Shutdown(exit) => return Some(exit),
+        }
+    }
+    finish_run_cleanly(control, res, event_tx, run_gen)
 }
 
 fn finish_run_cleanly(
@@ -1246,6 +1406,188 @@ fn dispatch_single_target(
     target: ActionTarget,
     hold: Duration,
 ) -> ChainOutcome {
+    // Handle mouse drag: move to start -> press -> interruptible linear interpolation -> release.
+    if let ActionTarget::MouseDrag {
+        button,
+        start,
+        end,
+        duration_ms,
+        steps,
+        restore_cursor,
+    } = target
+    {
+        let total_steps = steps.clamp(1, MAX_DRAG_STEPS);
+        let initial_cursor = res.mouse_sink.cursor_pos();
+        let saved_pos = if restore_cursor { initial_cursor } else { None };
+        let start_xy = match start {
+            MousePosition::Fixed { x, y } => Some((x, y)),
+            MousePosition::Relative { dx, dy } => {
+                initial_cursor.map(|(cx, cy)| (cx.saturating_add(dx), cy.saturating_add(dy)))
+            }
+            MousePosition::Current => initial_cursor,
+        };
+        let end_xy = match end {
+            MousePosition::Fixed { x, y } => Some((x, y)),
+            MousePosition::Relative { dx, dy } => {
+                start_xy.map(|(sx, sy)| (sx.saturating_add(dx), sy.saturating_add(dy)))
+            }
+            MousePosition::Current => start_xy,
+        };
+
+        let press_res = control.try_dispatch_with_gate(run_gen, || {
+            let mut events = Vec::with_capacity(2);
+            match start {
+                MousePosition::Current => {}
+                MousePosition::Fixed { x, y } => events.push(MouseEvent::MoveTo { x, y }),
+                MousePosition::Relative { dx, dy } => {
+                    events.push(MouseEvent::MoveRelative { dx, dy });
+                }
+            }
+            events.push(MouseEvent::ButtonDown(button));
+            res.held_mouse
+                .dispatch(res.mouse_sink, &events)
+                .map_err(|e| e.to_string())
+        });
+        match press_res {
+            Ok(Ok(())) => {
+                let _ = event_tx.send(EngineEvent::ActionDispatched {
+                    run_gen,
+                    action_index,
+                });
+            }
+            Ok(Err(detail)) => {
+                let _ = event_tx.send(EngineEvent::DispatchFailed {
+                    run_gen,
+                    action_index,
+                    detail,
+                });
+                if let Err(cleanup_err) = res.release_all() {
+                    transition_phase(control, Phase::Faulted);
+                    let _ = event_tx.send(EngineEvent::Faulted {
+                        detail: format!(
+                            "Held-input cleanup failed after drag press error: {cleanup_err}"
+                        ),
+                    });
+                    return ChainOutcome::Ended;
+                }
+                return ChainOutcome::Continue;
+            }
+            Err(DispatchRefused::Shutdown) => {
+                return ChainOutcome::Shutdown(finish_shutdown(control, res, event_tx));
+            }
+            Err(DispatchRefused::Cancelled | DispatchRefused::Superseded) => {
+                let _ = handle_cancel(control, res, event_tx, run_gen);
+                return ChainOutcome::Ended;
+            }
+            Err(DispatchRefused::Paused) => {
+                return match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
+                    PauseOutcome::Shutdown(exit) => ChainOutcome::Shutdown(exit),
+                    PauseOutcome::Ended => ChainOutcome::Ended,
+                    PauseOutcome::Resumed => ChainOutcome::BreakBatch,
+                };
+            }
+            Err(DispatchRefused::NotRunning { .. }) => {
+                let _ = handle_cancel(control, res, event_tx, run_gen);
+                return ChainOutcome::Ended;
+            }
+        }
+
+        let slice = if duration_ms > 0 {
+            Duration::from_millis(duration_ms) / total_steps
+        } else {
+            Duration::ZERO
+        };
+
+        let mut last_rel = (0i32, 0i32);
+        let mut last_move_target = start_xy;
+        for step in 1..=total_steps {
+            if !slice.is_zero() {
+                match control.wait_until(clock, clock.now() + slice, run_gen) {
+                    WaitOutcome::Shutdown => {
+                        return ChainOutcome::Shutdown(finish_shutdown(control, res, event_tx));
+                    }
+                    WaitOutcome::Cancelled | WaitOutcome::Superseded => {
+                        let _ = handle_cancel(control, res, event_tx, run_gen);
+                        restore_cursor_if_unmoved(res, saved_pos, last_move_target);
+                        return ChainOutcome::Ended;
+                    }
+                    WaitOutcome::Paused => {
+                        return match handle_pause(control, res, cmd_rx, event_tx, run_gen) {
+                            PauseOutcome::Shutdown(exit) => ChainOutcome::Shutdown(exit),
+                            PauseOutcome::Ended => ChainOutcome::Ended,
+                            PauseOutcome::Resumed => ChainOutcome::BreakBatch,
+                        };
+                    }
+                    WaitOutcome::Deadline => {}
+                }
+            }
+
+            let move_ev = match (start_xy, end_xy, end) {
+                (Some(s), Some(e), _) => {
+                    let (nx, ny) = interpolate_point(s, e, step, total_steps);
+                    last_move_target = Some((nx, ny));
+                    Some(MouseEvent::MoveTo { x: nx, y: ny })
+                }
+                (_, _, MousePosition::Relative { dx, dy }) => {
+                    let (nx, ny) = interpolate_point((0, 0), (dx, dy), step, total_steps);
+                    let step_dx = nx - last_rel.0;
+                    let step_dy = ny - last_rel.1;
+                    last_rel = (nx, ny);
+                    if step_dx == 0 && step_dy == 0 {
+                        None
+                    } else {
+                        Some(MouseEvent::MoveRelative {
+                            dx: step_dx,
+                            dy: step_dy,
+                        })
+                    }
+                }
+                _ => None,
+            };
+
+            if let Some(ev) = move_ev
+                && let Err(err) = res.held_mouse.dispatch(res.mouse_sink, &[ev])
+            {
+                let _ = event_tx.send(EngineEvent::DispatchFailed {
+                    run_gen,
+                    action_index,
+                    detail: err.to_string(),
+                });
+                if let Err(cleanup_err) = res.release_all() {
+                    transition_phase(control, Phase::Faulted);
+                    let _ = event_tx.send(EngineEvent::Faulted {
+                        detail: format!(
+                            "Held-input cleanup failed after drag move error: {cleanup_err}"
+                        ),
+                    });
+                    return ChainOutcome::Ended;
+                }
+                return ChainOutcome::Continue;
+            }
+        }
+
+        if let Err(err) = res
+            .held_mouse
+            .dispatch(res.mouse_sink, &[MouseEvent::ButtonUp(button)])
+        {
+            let _ = event_tx.send(EngineEvent::DispatchFailed {
+                run_gen,
+                action_index,
+                detail: err.to_string(),
+            });
+            if let Err(cleanup_err) = res.release_all() {
+                transition_phase(control, Phase::Faulted);
+                let _ = event_tx.send(EngineEvent::Faulted {
+                    detail: format!("Held-input cleanup failed during drag release: {cleanup_err}"),
+                });
+                return ChainOutcome::Ended;
+            }
+        } else {
+            restore_cursor_if_unmoved(res, saved_pos, end_xy.or(last_move_target));
+        }
+        return ChainOutcome::Continue;
+    }
+
     // Handle multi-click by moving once, then repeating down -> hold -> up -> spacing.
     if let ActionTarget::MouseMulti {
         action,
@@ -1398,6 +1740,38 @@ fn dispatch_single_target(
             .held_kb
             .press_chord(res.kb_sink, kb.chord())
             .map_err(|e| e.to_string()),
+        ActionTarget::KeyDown(chord) => {
+            let to_press: Vec<InputEvent> = press_events(chord)
+                .into_iter()
+                .filter(|ev| match *ev {
+                    InputEvent::KeyDown(inp) => !res.held_kb.is_held(inp),
+                    InputEvent::KeyUp(_) => false,
+                })
+                .collect();
+            if to_press.is_empty() {
+                Ok(())
+            } else {
+                res.held_kb
+                    .dispatch(res.kb_sink, &to_press)
+                    .map_err(|e| e.to_string())
+            }
+        }
+        ActionTarget::KeyUp(chord) => {
+            let to_release: Vec<InputEvent> = release_events(chord)
+                .into_iter()
+                .filter(|ev| match *ev {
+                    InputEvent::KeyUp(inp) => res.held_kb.is_held(inp),
+                    InputEvent::KeyDown(_) => false,
+                })
+                .collect();
+            if to_release.is_empty() {
+                Ok(())
+            } else {
+                res.held_kb
+                    .dispatch(res.kb_sink, &to_release)
+                    .map_err(|e| e.to_string())
+            }
+        }
         ActionTarget::Mouse(mouse) => {
             let button = mouse.button();
             let events: Vec<MouseEvent> = match mouse.position() {
@@ -1426,6 +1800,7 @@ fn dispatch_single_target(
                 .dispatch(res.mouse_sink, &events)
                 .map_err(|e| e.to_string())
         }
+        ActionTarget::MouseDrag { .. } => Ok(()),
         ActionTarget::MouseScroll { vertical, delta } => {
             let ev = if vertical {
                 MouseEvent::ScrollVertical { delta }
@@ -1519,7 +1894,10 @@ fn dispatch_single_target(
             .map_err(|e| e.to_string()),
         ActionTarget::MouseScroll { .. }
         | ActionTarget::MouseMove { .. }
+        | ActionTarget::MouseDrag { .. }
         | ActionTarget::MouseMulti { .. }
+        | ActionTarget::KeyDown(_)
+        | ActionTarget::KeyUp(_)
         | ActionTarget::TypeText { .. } => Ok(()),
     };
     if let Err(detail) = release_res {
@@ -3209,6 +3587,346 @@ mod tests {
                 MouseEvent::ButtonDown(MouseButton::Left),
                 MouseEvent::ButtonUp(MouseButton::Left),
             ]
+        );
+    }
+
+    #[test]
+    fn mouse_drag_interpolates_smoothly_and_releases_on_mid_drag_cancel() {
+        use crate::input::mouse::MouseButton;
+
+        struct DragRecordingSink {
+            events: Arc<Mutex<Vec<MouseEvent>>>,
+            cursor: Arc<Mutex<Option<(i32, i32)>>>,
+        }
+
+        impl MouseSink for DragRecordingSink {
+            fn dispatch(&mut self, events: &[MouseEvent]) -> Result<(), DispatchError> {
+                self.events.lock().unwrap().extend_from_slice(events);
+                for ev in events {
+                    if let MouseEvent::MoveTo { x, y } = *ev {
+                        *self.cursor.lock().unwrap() = Some((x, y));
+                    }
+                }
+                Ok(())
+            }
+
+            fn cursor_pos(&self) -> Option<(i32, i32)> {
+                *self.cursor.lock().unwrap()
+            }
+        }
+
+        // 1. Normal drag (100, 200) -> (400, 200) in 4 steps.
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let cursor = Arc::new(Mutex::new(Some((50, 50))));
+        let engine = EngineHandle::spawn_with_mouse(
+            Box::new(MockInput::new()),
+            Box::new(DragRecordingSink {
+                events: Arc::clone(&events),
+                cursor,
+            }),
+            Box::new(MonotonicClock::new()),
+        );
+        let plan = SequencePlan::new(
+            vec![crate::scheduler::sequence::SequenceStep {
+                action_index: 0,
+                delay_before: Duration::ZERO,
+                hold: Duration::ZERO,
+            }],
+            crate::scheduler::sequence::SequenceRepeat::Once,
+        )
+        .unwrap();
+        let _ = engine
+            .start_run(RunPlan::Sequence {
+                actions: vec![ActionTarget::MouseDrag {
+                    button: MouseButton::Left,
+                    start: MousePosition::Fixed { x: 100, y: 200 },
+                    end: MousePosition::Fixed { x: 400, y: 200 },
+                    duration_ms: 0,
+                    steps: 4,
+                    restore_cursor: false,
+                }],
+                plan,
+            })
+            .unwrap();
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+        assert_eq!(
+            engine.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+        assert_eq!(
+            events.lock().unwrap().as_slice(),
+            &[
+                MouseEvent::MoveTo { x: 100, y: 200 },
+                MouseEvent::ButtonDown(MouseButton::Left),
+                MouseEvent::MoveTo { x: 175, y: 200 },
+                MouseEvent::MoveTo { x: 250, y: 200 },
+                MouseEvent::MoveTo { x: 325, y: 200 },
+                MouseEvent::MoveTo { x: 400, y: 200 },
+                MouseEvent::ButtonUp(MouseButton::Left),
+            ]
+        );
+
+        // 2. Mid-drag cancel interrupts wait, releases button, and emits no further moves.
+        let events2 = Arc::new(Mutex::new(Vec::new()));
+        let cursor2 = Arc::new(Mutex::new(Some((100, 200))));
+        let engine2 = EngineHandle::spawn_with_mouse(
+            Box::new(MockInput::new()),
+            Box::new(DragRecordingSink {
+                events: Arc::clone(&events2),
+                cursor: cursor2,
+            }),
+            Box::new(MonotonicClock::new()),
+        );
+        let plan2 = SequencePlan::new(
+            vec![crate::scheduler::sequence::SequenceStep {
+                action_index: 0,
+                delay_before: Duration::ZERO,
+                hold: Duration::ZERO,
+            }],
+            crate::scheduler::sequence::SequenceRepeat::Once,
+        )
+        .unwrap();
+        let run_gen = engine2
+            .start_run(RunPlan::Sequence {
+                actions: vec![ActionTarget::MouseDrag {
+                    button: MouseButton::Left,
+                    start: MousePosition::Fixed { x: 100, y: 200 },
+                    end: MousePosition::Fixed { x: 500, y: 200 },
+                    duration_ms: 2_000,
+                    steps: 4,
+                    restore_cursor: false,
+                }],
+                plan: plan2,
+            })
+            .unwrap();
+        thread::sleep(Duration::from_millis(25));
+        engine2.stop(run_gen);
+        assert!(wait_for_phase(
+            &engine2,
+            Phase::Idle,
+            Duration::from_secs(1)
+        ));
+        assert_eq!(
+            engine2.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+        let captured = events2.lock().unwrap();
+        assert_eq!(
+            captured.last(),
+            Some(&MouseEvent::ButtonUp(MouseButton::Left))
+        );
+        assert!(
+            captured.len() < 7,
+            "expected cancel to abort before all steps completed: {captured:?}"
+        );
+    }
+
+    #[test]
+    fn explicit_key_down_and_key_up_manage_ownership_and_cleanup() {
+        use crate::input::event::KeyboardInput;
+        use crate::input::key::Key;
+
+        #[derive(Clone)]
+        struct RecordingKb(Arc<Mutex<Vec<InputEvent>>>);
+        impl InputSink for RecordingKb {
+            fn dispatch(&mut self, events: &[InputEvent]) -> Result<(), DispatchError> {
+                self.0.lock().unwrap().extend_from_slice(events);
+                Ok(())
+            }
+        }
+
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let engine = EngineHandle::spawn(
+            Box::new(RecordingKb(Arc::clone(&log))),
+            Box::new(MonotonicClock::new()),
+        );
+
+        // 1. KeyDown -> duplicate KeyDown (no-op) -> KeyUp.
+        let space = KeyChord::key(Key::Space);
+        let plan = SequencePlan::new(
+            vec![
+                crate::scheduler::sequence::SequenceStep {
+                    action_index: 0,
+                    delay_before: Duration::ZERO,
+                    hold: Duration::ZERO,
+                },
+                crate::scheduler::sequence::SequenceStep {
+                    action_index: 1,
+                    delay_before: Duration::ZERO,
+                    hold: Duration::ZERO,
+                },
+                crate::scheduler::sequence::SequenceStep {
+                    action_index: 2,
+                    delay_before: Duration::ZERO,
+                    hold: Duration::ZERO,
+                },
+            ],
+            crate::scheduler::sequence::SequenceRepeat::Once,
+        )
+        .unwrap();
+        let _ = engine
+            .start_run(RunPlan::Sequence {
+                actions: vec![
+                    ActionTarget::KeyDown(space),
+                    ActionTarget::KeyDown(space), // duplicate: conservatively skipped
+                    ActionTarget::KeyUp(space),
+                ],
+                plan,
+            })
+            .unwrap();
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            &[
+                InputEvent::KeyDown(KeyboardInput::Key(Key::Space)),
+                InputEvent::KeyUp(KeyboardInput::Key(Key::Space)),
+            ]
+        );
+
+        // 2. Unmatched KeyUp when not held is a clean no-op (never faults).
+        log.lock().unwrap().clear();
+        let plan_up = SequencePlan::new(
+            vec![crate::scheduler::sequence::SequenceStep {
+                action_index: 0,
+                delay_before: Duration::ZERO,
+                hold: Duration::ZERO,
+            }],
+            crate::scheduler::sequence::SequenceRepeat::Once,
+        )
+        .unwrap();
+        let _ = engine
+            .start_run(RunPlan::Sequence {
+                actions: vec![ActionTarget::KeyUp(space)],
+                plan: plan_up,
+            })
+            .unwrap();
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+        assert!(log.lock().unwrap().is_empty());
+
+        // 3. KeyDown left held and stopped -> cleanup releases held key automatically.
+        log.lock().unwrap().clear();
+        let plan_hold = SequencePlan::new(
+            vec![
+                crate::scheduler::sequence::SequenceStep {
+                    action_index: 0,
+                    delay_before: Duration::ZERO,
+                    hold: Duration::ZERO,
+                },
+                crate::scheduler::sequence::SequenceStep {
+                    action_index: 1,
+                    delay_before: Duration::from_secs(5),
+                    hold: Duration::ZERO,
+                },
+            ],
+            crate::scheduler::sequence::SequenceRepeat::Once,
+        )
+        .unwrap();
+        let run_gen = engine
+            .start_run(RunPlan::Sequence {
+                actions: vec![ActionTarget::KeyDown(space), ActionTarget::KeyUp(space)],
+                plan: plan_hold,
+            })
+            .unwrap();
+        thread::sleep(Duration::from_millis(25));
+        engine.stop(run_gen);
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            &[
+                InputEvent::KeyDown(KeyboardInput::Key(Key::Space)),
+                InputEvent::KeyUp(KeyboardInput::Key(Key::Space)),
+            ]
+        );
+
+        assert_eq!(
+            engine.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
+        );
+    }
+
+    #[test]
+    fn on_start_after_elapsed_and_on_completion_triggers_respect_lifecycle() {
+        use crate::input::event::KeyboardInput;
+        use crate::input::key::Key;
+
+        #[derive(Clone)]
+        struct RecordingKb(Arc<Mutex<Vec<InputEvent>>>);
+        impl InputSink for RecordingKb {
+            fn dispatch(&mut self, events: &[InputEvent]) -> Result<(), DispatchError> {
+                self.0.lock().unwrap().extend_from_slice(events);
+                Ok(())
+            }
+        }
+
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let engine = EngineHandle::spawn(
+            Box::new(RecordingKb(Arc::clone(&log))),
+            Box::new(MonotonicClock::new()),
+        );
+
+        let mk = |key: Key, trigger: ActionTrigger, interval: Duration| IntervalAction {
+            target: ActionTarget::Keyboard(KeyboardAction::press(KeyChord::key(key))),
+            interval,
+            trigger,
+        };
+
+        // 1. Natural completion via max_executions=1 fires OnStart (A), AfterElapsed (B),
+        //    Interval (C), and OnCompletion (D) each strictly ONCE.
+        let plan = IntervalPlan::new(vec![
+            mk(Key::A, ActionTrigger::OnStart, Duration::from_secs(1)),
+            mk(
+                Key::B,
+                ActionTrigger::AfterElapsed { elapsed_ms: 20 },
+                Duration::from_secs(1),
+            ),
+            mk(Key::C, ActionTrigger::Interval, Duration::from_millis(45)),
+            mk(Key::D, ActionTrigger::OnCompletion, Duration::from_secs(1)),
+        ])
+        .unwrap()
+        .with_options(ExecutionOptions {
+            max_executions: Some(1),
+            ..ExecutionOptions::default()
+        });
+        let _ = engine.start(plan).unwrap();
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+
+        let downs: Vec<Key> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match *e {
+                InputEvent::KeyDown(KeyboardInput::Key(k)) => Some(k),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(downs, vec![Key::A, Key::B, Key::C, Key::D]);
+
+        // 2. Manual Stop does NOT fire OnCompletion.
+        log.lock().unwrap().clear();
+        let plan_cancel = IntervalPlan::new(vec![
+            mk(Key::A, ActionTrigger::OnStart, Duration::from_secs(1)),
+            mk(Key::C, ActionTrigger::Interval, Duration::from_secs(5)),
+            mk(Key::D, ActionTrigger::OnCompletion, Duration::from_secs(1)),
+        ])
+        .unwrap();
+        let run_gen = engine.start(plan_cancel).unwrap();
+        thread::sleep(Duration::from_millis(25));
+        engine.stop(run_gen);
+        assert!(wait_for_phase(&engine, Phase::Idle, Duration::from_secs(1)));
+        let downs2: Vec<Key> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match *e {
+                InputEvent::KeyDown(KeyboardInput::Key(k)) => Some(k),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(downs2, vec![Key::A]);
+
+        assert_eq!(
+            engine.shutdown(Duration::from_secs(1)),
+            ShutdownResult::Clean
         );
     }
 }

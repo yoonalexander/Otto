@@ -388,8 +388,19 @@ pub fn serialize_store(store: &ProfileStore) -> String {
             }
 
             match &action.kind {
-                EditableActionKind::Keyboard { chord } => {
+                EditableActionKind::Keyboard { chord }
+                | EditableActionKind::KeyDown { chord }
+                | EditableActionKind::KeyUp { chord } => {
                     out.push_str("          \"type\": \"keyboard\",\n");
+                    match &action.kind {
+                        EditableActionKind::KeyDown { .. } => {
+                            out.push_str("          \"key_mode\": \"down\",\n");
+                        }
+                        EditableActionKind::KeyUp { .. } => {
+                            out.push_str("          \"key_mode\": \"up\",\n");
+                        }
+                        _ => {}
+                    }
                     if let Some(standalone) = chord.standalone_modifier() {
                         out.push_str("          \"key\": null,\n          \"modifiers\": [");
                         write_json_string(&mut out, modifier_token(standalone));
@@ -460,6 +471,38 @@ pub fn serialize_store(store: &ProfileStore) -> String {
                         }
                     }
                 }
+                EditableActionKind::MouseDrag {
+                    button,
+                    start,
+                    end,
+                    duration_ms,
+                    steps,
+                    restore_cursor,
+                } => {
+                    out.push_str("          \"type\": \"mouse_drag\",\n");
+                    out.push_str("          \"button\": ");
+                    write_json_string(&mut out, button.label());
+                    for (field, pos) in [("start", start), ("end", end)] {
+                        match pos {
+                            MousePosition::Current => {
+                                out.push_str(&format!(",\n          \"{field}\": \"current\""));
+                            }
+                            MousePosition::Fixed { x, y } => {
+                                out.push_str(&format!(
+                                    ",\n          \"{field}\": {{\"x\": {x}, \"y\": {y}}}"
+                                ));
+                            }
+                            MousePosition::Relative { dx, dy } => {
+                                out.push_str(&format!(
+                                    ",\n          \"{field}\": {{\"dx\": {dx}, \"dy\": {dy}}}"
+                                ));
+                            }
+                        }
+                    }
+                    out.push_str(&format!(
+                        ",\n          \"duration_ms\": {duration_ms},\n          \"steps\": {steps},\n          \"restore_cursor\": {restore_cursor},\n"
+                    ));
+                }
                 EditableActionKind::Scroll { vertical, delta } => {
                     let axis = if *vertical { "vertical" } else { "horizontal" };
                     out.push_str("          \"type\": \"scroll\",\n");
@@ -476,6 +519,17 @@ pub fn serialize_store(store: &ProfileStore) -> String {
 
             match action.trigger {
                 ActionTrigger::Interval => {}
+                ActionTrigger::OnStart => {
+                    out.push_str("          \"trigger\": {\"kind\": \"on_start\"},\n");
+                }
+                ActionTrigger::OnCompletion => {
+                    out.push_str("          \"trigger\": {\"kind\": \"on_completion\"},\n");
+                }
+                ActionTrigger::AfterElapsed { elapsed_ms } => {
+                    out.push_str(&format!(
+                        "          \"trigger\": {{\"kind\": \"after_elapsed\", \"elapsed_ms\": {elapsed_ms}}},\n"
+                    ));
+                }
                 ActionTrigger::Before {
                     target_index,
                     delay,
@@ -611,7 +665,26 @@ pub fn parse_store(input: &str) -> Result<ProfileStore, StorageError> {
                             });
                         }
                     };
-                    EditableAction::keyboard(enabled, chord, interval, hold)
+                    let key_mode = match a_obj.iter().find(|(k, _)| k == "key_mode") {
+                        None => "tap",
+                        Some((_, JsonValue::String(s))) => s.as_str(),
+                        Some(_) => {
+                            return Err(StorageError::Corrupt {
+                                detail: "field 'key_mode' must be \"tap\", \"down\", or \"up\""
+                                    .to_string(),
+                            });
+                        }
+                    };
+                    match key_mode {
+                        "tap" => EditableAction::keyboard(enabled, chord, interval, hold),
+                        "down" => EditableAction::key_down(enabled, chord, interval),
+                        "up" => EditableAction::key_up(enabled, chord, interval),
+                        other => {
+                            return Err(StorageError::Corrupt {
+                                detail: format!("unknown key_mode '{other}'"),
+                            });
+                        }
+                    }
                 }
                 "mouse" => {
                     let button_label = get_string(a_obj, "button")?;
@@ -700,6 +773,81 @@ pub fn parse_store(input: &str) -> Result<ProfileStore, StorageError> {
                     };
                     EditableAction::mouse_move(enabled, position, interval)
                 }
+                "mouse_drag" => {
+                    let button_raw = get_string(a_obj, "button")?;
+                    let button = MouseButton::parse_label(&button_raw).ok_or_else(|| {
+                        StorageError::Corrupt {
+                            detail: format!("unknown mouse button '{button_raw}'"),
+                        }
+                    })?;
+                    let parse_pos_field = |key: &str| -> Result<MousePosition, StorageError> {
+                        match get_field(a_obj, key)? {
+                            JsonValue::String(s) if s == "current" => Ok(MousePosition::Current),
+                            JsonValue::Object(pos_obj) => {
+                                if pos_obj.iter().any(|(k, _)| k == "dx") {
+                                    Ok(MousePosition::Relative {
+                                        dx: get_i32(pos_obj, "dx")?,
+                                        dy: get_i32(pos_obj, "dy")?,
+                                    })
+                                } else {
+                                    Ok(MousePosition::Fixed {
+                                        x: get_i32(pos_obj, "x")?,
+                                        y: get_i32(pos_obj, "y")?,
+                                    })
+                                }
+                            }
+                            _ => Err(StorageError::Corrupt {
+                                detail: format!(
+                                    "'{key}' must be \"current\", {{\"x\": i32, \"y\": i32}}, or {{\"dx\": i32, \"dy\": i32}}"
+                                ),
+                            }),
+                        }
+                    };
+                    let start = parse_pos_field("start")?;
+                    let end = parse_pos_field("end")?;
+                    let duration_ms = match a_obj.iter().find(|(k, _)| k == "duration_ms") {
+                        Some((_, JsonValue::Number(n))) if *n >= 0 => *n as u64,
+                        Some(_) => {
+                            return Err(StorageError::Corrupt {
+                                detail: "field 'duration_ms' must be a non-negative integer"
+                                    .to_string(),
+                            });
+                        }
+                        None => crate::input::mouse::DEFAULT_DRAG_DURATION_MS,
+                    };
+                    let steps = match a_obj.iter().find(|(k, _)| k == "steps") {
+                        Some((_, JsonValue::Number(n))) if *n >= 1 => {
+                            u32::try_from(*n).map_err(|_| StorageError::Corrupt {
+                                detail: "field 'steps' out of range".to_string(),
+                            })?
+                        }
+                        Some(_) => {
+                            return Err(StorageError::Corrupt {
+                                detail: "field 'steps' must be a positive integer".to_string(),
+                            });
+                        }
+                        None => crate::input::mouse::DEFAULT_DRAG_STEPS,
+                    };
+                    let restore_cursor = match a_obj.iter().find(|(k, _)| k == "restore_cursor") {
+                        Some((_, JsonValue::Bool(b))) => *b,
+                        Some(_) => {
+                            return Err(StorageError::Corrupt {
+                                detail: "field 'restore_cursor' must be a boolean".to_string(),
+                            });
+                        }
+                        None => false,
+                    };
+                    EditableAction::mouse_drag(
+                        enabled,
+                        button,
+                        start,
+                        end,
+                        duration_ms,
+                        steps,
+                        restore_cursor,
+                        interval,
+                    )
+                }
                 "scroll" => {
                     let axis = get_string(a_obj, "axis")?;
                     let vertical = match axis.as_str() {
@@ -730,40 +878,60 @@ pub fn parse_store(input: &str) -> Result<ProfileStore, StorageError> {
                 Some((_, JsonValue::String(s))) if s == "interval" => ActionTrigger::Interval,
                 Some((_, JsonValue::Object(t_obj))) => {
                     let kind = get_string(t_obj, "kind")?;
-                    let target_num = get_u64(t_obj, "target")?;
-                    if target_num == 0 {
-                        return Err(StorageError::Corrupt {
-                            detail: "trigger 'target' must be >= 1".to_string(),
-                        });
-                    }
-                    if kind == "broken" {
-                        let deleted_target_1based =
-                            usize::try_from(target_num).map_err(|_| StorageError::Corrupt {
-                                detail: "trigger 'target' out of range".to_string(),
-                            })?;
-                        ActionTrigger::Broken {
-                            deleted_target_1based,
+                    if kind == "on_start" {
+                        ActionTrigger::OnStart
+                    } else if kind == "on_completion" {
+                        ActionTrigger::OnCompletion
+                    } else if kind == "after_elapsed" {
+                        let elapsed_ms = get_u64(t_obj, "elapsed_ms")?;
+                        if elapsed_ms == 0
+                            || elapsed_ms > crate::automation::engine::MAX_AFTER_ELAPSED_MS
+                        {
+                            return Err(StorageError::Corrupt {
+                                detail: format!(
+                                    "trigger 'elapsed_ms' must be between 1 and {}",
+                                    crate::automation::engine::MAX_AFTER_ELAPSED_MS
+                                ),
+                            });
                         }
+                        ActionTrigger::AfterElapsed { elapsed_ms }
                     } else {
-                        let delay_ms = get_u64(t_obj, "delay_ms")?;
-                        let target_index =
-                            usize::try_from(target_num - 1).map_err(|_| StorageError::Corrupt {
-                                detail: "trigger 'target' out of range".to_string(),
+                        let target_num = get_u64(t_obj, "target")?;
+                        if target_num == 0 {
+                            return Err(StorageError::Corrupt {
+                                detail: "trigger 'target' must be >= 1".to_string(),
+                            });
+                        }
+                        if kind == "broken" {
+                            let deleted_target_1based =
+                                usize::try_from(target_num).map_err(|_| StorageError::Corrupt {
+                                    detail: "trigger 'target' out of range".to_string(),
+                                })?;
+                            ActionTrigger::Broken {
+                                deleted_target_1based,
+                            }
+                        } else {
+                            let delay_ms = get_u64(t_obj, "delay_ms")?;
+                            let target_index = usize::try_from(target_num - 1).map_err(|_| {
+                                StorageError::Corrupt {
+                                    detail: "trigger 'target' out of range".to_string(),
+                                }
                             })?;
-                        let delay = Duration::from_millis(delay_ms);
-                        match kind.as_str() {
-                            "before" => ActionTrigger::Before {
-                                target_index,
-                                delay,
-                            },
-                            "after" => ActionTrigger::After {
-                                target_index,
-                                delay,
-                            },
-                            other => {
-                                return Err(StorageError::Corrupt {
-                                    detail: format!("unknown trigger kind '{other}'"),
-                                });
+                            let delay = Duration::from_millis(delay_ms);
+                            match kind.as_str() {
+                                "before" => ActionTrigger::Before {
+                                    target_index,
+                                    delay,
+                                },
+                                "after" => ActionTrigger::After {
+                                    target_index,
+                                    delay,
+                                },
+                                other => {
+                                    return Err(StorageError::Corrupt {
+                                        detail: format!("unknown trigger kind '{other}'"),
+                                    });
+                                }
                             }
                         }
                     }
@@ -1551,5 +1719,106 @@ mod tests {
             Some("Jump")
         );
         assert_eq!(parsed.active_profile().actions[1].name, None);
+    }
+
+    #[test]
+    fn mouse_drag_round_trips_fixed_and_relative_in_storage_json() {
+        let mut store = ProfileStore::default_store();
+        store.active_profile_mut().actions = vec![
+            EditableAction::mouse_drag(
+                true,
+                MouseButton::Left,
+                MousePosition::Fixed { x: 100, y: 200 },
+                MousePosition::Fixed { x: 400, y: 250 },
+                350,
+                15,
+                true,
+                Duration::from_secs(2),
+            ),
+            EditableAction::mouse_drag(
+                false,
+                MouseButton::Right,
+                MousePosition::Current,
+                MousePosition::Relative { dx: 120, dy: -40 },
+                200,
+                10,
+                false,
+                Duration::from_secs(5),
+            ),
+        ];
+
+        let json = serialize_store(&store);
+        assert!(json.contains("\"type\": \"mouse_drag\""));
+        let parsed = parse_store(&json).unwrap();
+        assert_eq!(parsed, store);
+    }
+
+    #[test]
+    fn keyboard_key_mode_round_trips_tap_down_up_and_defaults_missing() {
+        let mut store = ProfileStore::default_store();
+        store.active_profile_mut().actions = vec![
+            EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::Space),
+                Duration::from_secs(1),
+                Duration::from_millis(50),
+            ),
+            EditableAction::key_down(true, KeyChord::key(Key::A), Duration::from_secs(2)),
+            EditableAction::key_up(true, KeyChord::key(Key::A), Duration::from_secs(2)),
+        ];
+        let json = serialize_store(&store);
+        assert!(json.contains("\"key_mode\": \"down\""));
+        assert!(json.contains("\"key_mode\": \"up\""));
+        let parsed = parse_store(&json).unwrap();
+        assert_eq!(parsed, store);
+
+        // Missing key_mode in legacy v1 config defaults to Tap.
+        let legacy = r#"{"schema_version":1,"active_profile_id":"default","profiles":[{"id":"default","name":"Default","actions":[{"enabled":true,"type":"keyboard","key":"Space","modifiers":[],"interval_ms":1000,"hold_ms":0}]}]}"#;
+        let legacy_parsed = parse_store(legacy).unwrap();
+        assert!(matches!(
+            legacy_parsed.active_profile().actions[0].kind,
+            EditableActionKind::Keyboard { .. }
+        ));
+    }
+
+    #[test]
+    fn additional_triggers_round_trip_and_reject_out_of_range() {
+        let mut store = ProfileStore::default_store();
+        store.active_profile_mut().actions = vec![
+            EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::A),
+                Duration::from_secs(1),
+                Duration::ZERO,
+            )
+            .with_trigger(ActionTrigger::OnStart),
+            EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::B),
+                Duration::from_secs(1),
+                Duration::ZERO,
+            )
+            .with_trigger(ActionTrigger::AfterElapsed { elapsed_ms: 5_000 }),
+            EditableAction::keyboard(
+                true,
+                KeyChord::key(Key::C),
+                Duration::from_secs(1),
+                Duration::ZERO,
+            )
+            .with_trigger(ActionTrigger::OnCompletion),
+        ];
+
+        let json = serialize_store(&store);
+        assert!(json.contains("\"kind\": \"on_start\""));
+        assert!(json.contains("\"kind\": \"after_elapsed\""));
+        assert!(json.contains("\"kind\": \"on_completion\""));
+        let parsed = parse_store(&json).unwrap();
+        assert_eq!(parsed, store);
+
+        // Zero or > 24h elapsed_ms rejected.
+        let zero = r#"{"schema_version":1,"active_profile_id":"default","profiles":[{"id":"default","name":"Default","actions":[{"enabled":true,"type":"keyboard","key":"A","modifiers":[],"interval_ms":1000,"hold_ms":0,"trigger":{"kind":"after_elapsed","elapsed_ms":0}}]}]}"#;
+        assert!(parse_store(zero).is_err());
+        let too_big = r#"{"schema_version":1,"active_profile_id":"default","profiles":[{"id":"default","name":"Default","actions":[{"enabled":true,"type":"keyboard","key":"A","modifiers":[],"interval_ms":1000,"hold_ms":0,"trigger":{"kind":"after_elapsed","elapsed_ms":90000000}}]}]}"#;
+        assert!(parse_store(too_big).is_err());
     }
 }

@@ -1,6 +1,6 @@
 # Roadmap
 
-Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **none** (**v0.1.0 released** at tag `v0.1.0` / `7b39940`; future work shifts to **v0.2.0+**).
+Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **v0.2.0 release prep (local, awaiting user approval to push/tag/publish)** (**v0.1.0 released** at tag `v0.1.0` / `7b39940`).
 
 ## Phase 0 – Foundation: **Reviewed (approved and closed at `40cb37f`)**
 - P0-1 Environment inspection, stack evaluation, docs – reviewed.
@@ -52,8 +52,15 @@ Statuses: planned → implemented → verified → reviewed. Currently authorize
 - **Automated release audits & benchmarks (Verified — `docs/BENCHMARKS.md`).** `cargo audit 0.23.0` (`0` vulnerabilities across `16` crates, exit `0`); **4/4** `windows_integration` tests passed (incl. user-approved `real_send_input_f24_tap`) on live dual-monitor negative-origin desktop; headless 8-hour simulated soak (`tests/soak_sim.rs`) passed (`28,800` ticks, zero drift, bounded log, zero leaks); Light/Dark screenshots added to `README.md`; `docs/RELEASE_NOTES_v0.1.0.md` published; portable `dist\Otto-v0.1.0-windows-x64.zip` (`434,838 bytes`), `Otto.exe` (`862,208 bytes`), and `SHA256SUMS.txt` attached to GitHub Release `v0.1.0`.
 - **Deferred real-hardware checks (post-v0.1.0):** real ≥ 8 h wall-clock Windows soak test and manual hardware matrix (Win10 22H2, mixed DPI `150%`/`200%`, portrait orientation, non-US keyboard layout, physical sleep/resume/session-lock).
 
-## v0.2.0+ Future Work
-Future development now focuses on **v0.2.0+** candidates tracked in [ROADMAP_EXTRA_FEATURES.md](ROADMAP_EXTRA_FEATURES.md). Nothing in that file is authorized for implementation until promoted into a work package above.
+## v0.2.0 — Expanded Automation: **Verified locally (awaiting approval to push/tag/publish)**
+- **Typography & Theme Transition Polish (Reviewed).** Upgraded UI font to `Segoe UI Variable Text` (regular `-14`/500, semibold `-14`/600, small `-12`/500) and Activity log to `Cascadia Mono` (`-13`/400). Replaced one-shot popup overlay with persistent dual-DIB SWAR cross-fade engine (`ThemeFadeOverlay` + `DibSurface`, `DWMWA_TRANSITIONS_FORCEDISABLED`, `DwmFlush`, zero idle RAM, smooth mid-fade reversal on rapid clicks).
+- **Contextual Mode Settings UI (Reviewed).** Added `34px` strip under toolbar explaining `Interval`, `Sequence` (exposing `Repeat`: `Infinite`/`Once`/`Count` + `Times` input, relabeling inspector to `Delay before` and rows to `delay Xs`), and `Schedule` (exposing `Recurrence`: `Daily`/`Weekdays`/`Once`, `Time` `HH:MM:SS`, and `Date` `YYYY-MM-DD`).
+- **Mouse Drag-and-Drop Action (Reviewed).** Added `EditableActionKind::MouseDrag` / `ActionTarget::MouseDrag` (smooth interruptible `control.wait_until` interpolation from `start` → `end`, strict `HeldMouseButtons` ownership & cancel cleanup, optional `restore_cursor`, UI editor, JSON persistence, unit tests).
+- **Explicit Key Down / Key Up Modes (Reviewed).** Added `KeyActionMode::{Tap, Down, Up}` with conservative `HeldInputs` tracking (no double-press, unheld `KeyUp` no-op, guaranteed reverse-order release on Stop/Pause/Cancel/Exit, UI `Mode` dropdown, JSON persistence, unit tests).
+- **Additional Triggers (Reviewed).** Extended `ActionTrigger` with `OnStart`, `OnCompletion` (natural completion only — never on manual Stop/Cancel/Fault/Sleep/Lock), and `AfterElapsed { elapsed_ms }` (`1..=86_400_000 ms`, UI `When` dropdown, JSON persistence, unit tests).
+
+## v0.3.0+ Future Work
+Future development shifts to **v0.3.0+** candidates tracked in [ROADMAP_EXTRA_FEATURES.md](ROADMAP_EXTRA_FEATURES.md). Nothing in that file is authorized for implementation until promoted into a work package above.
 
 ## Open questions
 None blocking P1-1.

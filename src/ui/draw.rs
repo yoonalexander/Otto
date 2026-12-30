@@ -9,15 +9,17 @@ use windows::Win32::Foundation::{
     COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
-    DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
+    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL, DWMWINDOWATTRIBUTE, DwmFlush,
+    DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC,
-    CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, HBITMAP, HBRUSH, HDC, HFONT,
-    HGDIOBJ, InvalidateRect, PAINTSTRUCT, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, ReleaseDC,
-    SRCCOPY, ScreenToClient, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, ClientToScreen,
+    CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DIB_RGB_COLORS,
+    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC,
+    DeleteObject, DrawTextW, EndPaint, FillRect, GdiFlush, GetDC, HBITMAP, HBRUSH, HDC, HFONT,
+    HGDIOBJ, InvalidateRect, PAINTSTRUCT, ReleaseDC, SRCCOPY, ScreenToClient, SelectObject,
+    SetBkMode, SetTextColor, TRANSPARENT, ValidateRect,
 };
 use windows::Win32::Graphics::GdiPlus::{
     DashCapFlat, FillModeAlternate, GdipAddPathArc, GdipAddPathBezier, GdipAddPathEllipse,
@@ -36,12 +38,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, CallWindowProcW, CreateWindowExW, DefWindowProcW,
     DestroyWindow, GWLP_USERDATA, GWLP_WNDPROC, GetClientRect, GetParent, GetPropW,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsIconic, IsWindowVisible, LWA_ALPHA,
-    PostMessageW, RegisterClassExW, RemovePropW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOZORDER, SetLayeredWindowAttributes, SetPropW, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, WM_APP, WM_CHAR, WM_COMMAND, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WNDPROC, WS_DISABLED, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HTTRANSPARENT, IsIconic, IsWindowVisible,
+    IsZoomed, LWA_ALPHA, PostMessageW, RegisterClassExW, RemovePropW, SW_HIDE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetPropW,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_APP, WM_CHAR, WM_COMMAND, WM_ERASEBKGND,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WNDCLASSEXW,
+    WNDPROC, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -70,6 +73,7 @@ pub const TITLEBAR_H: i32 = 36;
 pub const SIDEBAR_W: i32 = 204;
 pub const WS_INSET: i32 = 8;
 pub const TOOLBAR_H: i32 = 38;
+pub const MODE_STRIP_H: i32 = 34;
 pub const PANE_HDR_H: i32 = 34;
 pub const ACTIVITY_HDR_H: i32 = 30;
 pub const STATUSBAR_H: i32 = 26;
@@ -91,6 +95,7 @@ pub struct WorkspaceMetrics {
     pub ws_bottom: i32,
     pub ws_w: i32,
     pub toolbar_y: i32,
+    pub mode_strip_y: i32,
     pub panes_top: i32,
     pub panes_bottom: i32,
     pub split_x: i32,
@@ -107,7 +112,8 @@ impl WorkspaceMetrics {
         let ws_bottom = (client_h - WS_INSET).max(TITLEBAR_H + 260);
         let ws_w = ws_right - ws_x;
         let toolbar_y = TITLEBAR_H;
-        let panes_top = toolbar_y + TOOLBAR_H;
+        let mode_strip_y = toolbar_y + TOOLBAR_H;
+        let panes_top = mode_strip_y + MODE_STRIP_H;
         let statusbar_y = (ws_bottom - STATUSBAR_H).max(panes_top + 120);
         let activity_h = if log_visible { 144 } else { ACTIVITY_HDR_H };
         let activity_top = (statusbar_y - activity_h).max(panes_top + 180);
@@ -130,6 +136,7 @@ impl WorkspaceMetrics {
             ws_bottom,
             ws_w,
             toolbar_y,
+            mode_strip_y,
             panes_top,
             panes_bottom,
             split_x,
@@ -322,8 +329,8 @@ pub fn utf16_vec(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
-/// Enables dark/light DWM attributes AND Win11 rounded window corners.
-pub fn apply_dwm_dark_mode(hwnd: HWND, dark: bool) {
+/// Updates only the DWM immersive dark-mode attribute without re-sending corner preference.
+pub fn set_dwm_dark_mode(hwnd: HWND, dark: bool) {
     let val: i32 = i32::from(dark);
     let ptr = (&raw const val).cast();
     let size = std::mem::size_of::<i32>() as u32;
@@ -333,6 +340,11 @@ pub fn apply_dwm_dark_mode(hwnd: HWND, dark: bool) {
         // SAFETY: Legacy Win10 attribute ID 19 with identical `i32` payload.
         let _ = unsafe { DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(19), ptr, size) };
     }
+}
+
+/// Enables dark/light DWM attributes AND Win11 rounded window corners.
+pub fn apply_dwm_dark_mode(hwnd: HWND, dark: bool) {
+    set_dwm_dark_mode(hwnd, dark);
     let corner = DWMWCP_ROUND;
     // SAFETY: Requests Win11 rounded outer window corners (ignored gracefully on Win10).
     let _ = unsafe {
@@ -791,11 +803,17 @@ unsafe fn create_rounded_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> *m
     path
 }
 
-/// Draws a silky anti-aliased rounded rectangle using GDI+ `SmoothingModeAntiAlias`.
-pub fn draw_rounded_box(hdc: HDC, rect: RECT, radius: f32, fill_rgb: u32, border_rgb: Option<u32>) {
+/// Draws a rounded rectangle onto an existing anti-aliased GDI+ `GpGraphics` context.
+unsafe fn draw_rounded_box_on(
+    g: *mut GpGraphics,
+    rect: RECT,
+    radius: f32,
+    fill_rgb: u32,
+    border_rgb: Option<u32>,
+) {
     let w = (rect.right - rect.left) as f32;
     let h = (rect.bottom - rect.top) as f32;
-    if w <= 1.0 || h <= 1.0 {
+    if w <= 1.0 || h <= 1.0 || g.is_null() {
         return;
     }
     let inset = if border_rgb.is_some() { 0.5 } else { 0.0 };
@@ -804,13 +822,8 @@ pub fn draw_rounded_box(hdc: HDC, rect: RECT, radius: f32, fill_rgb: u32, border
     let rw = (w - inset * 2.0 - 0.5).max(1.0);
     let rh = (h - inset * 2.0 - 0.5).max(1.0);
 
-    let mut g: *mut GpGraphics = std::ptr::null_mut();
-    // SAFETY: Creates GDI+ graphics over valid `hdc`, draws path, deletes all handles.
+    // SAFETY: Caller supplies a valid `GpGraphics`; path, brush, and pen are freed before returning.
     unsafe {
-        if GdipCreateFromHDC(hdc, &mut g) != Status(0) || g.is_null() {
-            return;
-        }
-        let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
         let path = create_rounded_path(x, y, rw, rh, radius);
         if !path.is_null() {
             let mut brush: *mut GpSolidFill = std::ptr::null_mut();
@@ -832,6 +845,25 @@ pub fn draw_rounded_box(hdc: HDC, rect: RECT, radius: f32, fill_rgb: u32, border
             }
             let _ = GdipDeletePath(path);
         }
+    }
+}
+
+/// Draws a silky anti-aliased rounded rectangle using GDI+ `SmoothingModeAntiAlias`.
+pub fn draw_rounded_box(hdc: HDC, rect: RECT, radius: f32, fill_rgb: u32, border_rgb: Option<u32>) {
+    let w = (rect.right - rect.left) as f32;
+    let h = (rect.bottom - rect.top) as f32;
+    if w <= 1.0 || h <= 1.0 {
+        return;
+    }
+
+    let mut g: *mut GpGraphics = std::ptr::null_mut();
+    // SAFETY: Creates GDI+ graphics over valid `hdc`, draws path, deletes graphics handle.
+    unsafe {
+        if GdipCreateFromHDC(hdc, &mut g) != Status(0) || g.is_null() {
+            return;
+        }
+        let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        draw_rounded_box_on(g, rect, radius, fill_rgb, border_rgb);
         let _ = GdipDeleteGraphics(g);
     }
 }
@@ -1219,6 +1251,17 @@ pub fn paint_workspace_chrome(
         hdc,
         RECT {
             left: inner_left,
+            top: m.mode_strip_y - 1,
+            right: inner_right,
+            bottom: m.mode_strip_y,
+        },
+        pal.border_rgb,
+    );
+    // 1px hairline under Contextual Mode Strip
+    fill_solid_rect(
+        hdc,
+        RECT {
+            left: inner_left,
             top: m.panes_top - 1,
             right: inner_right,
             bottom: m.panes_top,
@@ -1284,38 +1327,61 @@ pub fn paint_workspace_chrome(
     );
 
     // 5. Flat 5px-radius recessed input wells around all visible EDIT controls
-    for &edit in edit_hwnds {
-        // SAFETY: Queries visibility and bounds of a valid child EDIT HWND.
-        if !unsafe { IsWindowVisible(edit) }.as_bool() {
-            continue;
+    // Share a single GDI+ graphics context across all visible wells to minimize paint overhead.
+    let mut well_g: *mut GpGraphics = std::ptr::null_mut();
+    // SAFETY: Creates one GDI+ graphics context over `hdc`, draws all visible edit wells,
+    // and deletes it before returning.
+    unsafe {
+        let has_g = GdipCreateFromHDC(hdc, &mut well_g) == Status(0) && !well_g.is_null();
+        if has_g {
+            let _ = GdipSetSmoothingMode(well_g, SmoothingModeAntiAlias);
         }
-        let mut wr = RECT::default();
-        // SAFETY: Reads screen rect of valid child EDIT and converts to main client coords.
-        if unsafe { GetWindowRect(edit, &mut wr) }.is_ok() {
-            let mut tl = POINT {
-                x: wr.left,
-                y: wr.top,
-            };
-            let mut br = POINT {
-                x: wr.right,
-                y: wr.bottom,
-            };
-            // SAFETY: Converts screen points to `main_hwnd` client coordinates.
-            unsafe {
+        for &edit in edit_hwnds {
+            if !IsWindowVisible(edit).as_bool() {
+                continue;
+            }
+            let mut wr = RECT::default();
+            if GetWindowRect(edit, &mut wr).is_ok() {
+                let mut tl = POINT {
+                    x: wr.left,
+                    y: wr.top,
+                };
+                let mut br = POINT {
+                    x: wr.right,
+                    y: wr.bottom,
+                };
                 let _ = ScreenToClient(main_hwnd, &mut tl);
                 let _ = ScreenToClient(main_hwnd, &mut br);
+                let well = RECT {
+                    left: tl.x - 6,
+                    top: tl.y - 4,
+                    right: br.x + 6,
+                    bottom: br.y + 4,
+                };
+                let border = if focused_edit == Some(edit) {
+                    Some(pal.accent_rgb)
+                } else {
+                    Some(pal.control_border_rgb)
+                };
+                if has_g {
+                    draw_rounded_box_on(well_g, well, 5.0, pal.control_bg_rgb, border);
+                } else {
+                    paint_edit_well(
+                        hdc,
+                        RECT {
+                            left: tl.x,
+                            top: tl.y,
+                            right: br.x,
+                            bottom: br.y,
+                        },
+                        pal,
+                        focused_edit == Some(edit),
+                    );
+                }
             }
-            paint_edit_well(
-                hdc,
-                RECT {
-                    left: tl.x,
-                    top: tl.y,
-                    right: br.x,
-                    bottom: br.y,
-                },
-                pal,
-                focused_edit == Some(edit),
-            );
+        }
+        if has_g {
+            let _ = GdipDeleteGraphics(well_g);
         }
     }
 }
@@ -1977,83 +2043,204 @@ unsafe extern "system" fn tip_wnd_proc(
 }
 
 // =============================================================================
-// Smooth Cross-Fade Snapshot Overlay (for Light <-> Dark Theme Switch)
+// Smooth Dual-DIB Composited Cross-Fade Overlay (for Light <-> Dark Theme Switch)
 // =============================================================================
 
-const THEME_FADE_SECS: f32 = 0.18;
+const THEME_FADE_SECS: f32 = 0.15;
+const THEME_FADE_INITIAL_KICK: f32 = 0.08;
 
-struct FadeOverlayState {
-    bitmap: HBITMAP,
+/// RAII wrapper around a top-down 32-bit BGRA `DIBSection` and compatible memory DC.
+struct DibSurface {
+    dc: HDC,
+    bmp: HBITMAP,
+    old_bmp: HGDIOBJ,
+    bits: *mut u32,
     w: i32,
     h: i32,
 }
 
-/// Captures a snapshot of the old theme into a click-through layered popup overlay,
-/// letting the real window switch themes cleanly underneath while fading `alpha: 255 -> 0`.
-pub struct ThemeFadeOverlay {
-    hwnd: HWND,
-    start: std::time::Instant,
-}
-
-impl ThemeFadeOverlay {
-    /// Captures `owner`'s current client pixels and displays an opaque click-through overlay
-    /// directly over it. Returns `None` gracefully if `owner` is hidden, minimized, or capture fails.
-    pub fn start_capture(owner: HWND) -> Option<Self> {
-        // SAFETY: Queries visibility and minimized state of `owner`.
-        if !unsafe { IsWindowVisible(owner) }.as_bool() || unsafe { IsIconic(owner) }.as_bool() {
-            return None;
-        }
-        let mut rect = RECT::default();
-        // SAFETY: Reads client bounds of `owner`.
-        if unsafe { GetClientRect(owner, &mut rect) }.is_err() {
-            return None;
-        }
-        let w = rect.right - rect.left;
-        let h = rect.bottom - rect.top;
+impl DibSurface {
+    fn new(ref_dc: HDC, w: i32, h: i32) -> Option<Self> {
         if w <= 0 || h <= 0 {
             return None;
         }
-        let mut origin = POINT { x: 0, y: 0 };
-        // SAFETY: Converts `(0, 0)` client origin to screen coordinates.
-        if !unsafe { ClientToScreen(owner, &mut origin) }.as_bool() {
-            return None;
+        // SAFETY: Creates a compatible memory DC and top-down 32bpp DIBSection;
+        // cleans up both on any early failure, and `Drop` restores/deletes them cleanly.
+        unsafe {
+            let dc = CreateCompatibleDC(Some(ref_dc));
+            if dc.0.is_null() {
+                return None;
+            }
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let Ok(bmp) = CreateDIBSection(Some(ref_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+            else {
+                let _ = DeleteDC(dc);
+                return None;
+            };
+            if bmp.0.is_null() || bits.is_null() {
+                if !bmp.0.is_null() {
+                    let _ = DeleteObject(HGDIOBJ(bmp.0));
+                }
+                let _ = DeleteDC(dc);
+                return None;
+            }
+            let old_bmp = SelectObject(dc, HGDIOBJ(bmp.0));
+            Some(Self {
+                dc,
+                bmp,
+                old_bmp,
+                bits: bits.cast::<u32>(),
+                w,
+                h,
+            })
         }
+    }
 
-        // Capture old-theme pixels from `owner`'s client DC into an offscreen bitmap.
-        // SAFETY: Pairs `GetDC` with `ReleaseDC`, restores `old_bmp`, and deletes temporary `mem_dc`.
-        let bitmap = unsafe {
+    fn pixel_len(&self) -> usize {
+        (self.w as usize).saturating_mul(self.h as usize)
+    }
+
+    fn pixels(&self) -> &[u32] {
+        // SAFETY: `self.bits` points to `w * h` contiguous `u32` BGRA pixels owned by `self.bmp`.
+        unsafe { std::slice::from_raw_parts(self.bits, self.pixel_len()) }
+    }
+
+    fn pixels_mut(&mut self) -> &mut [u32] {
+        // SAFETY: `self.bits` points to `w * h` contiguous `u32` BGRA pixels uniquely borrowed here.
+        unsafe { std::slice::from_raw_parts_mut(self.bits, self.pixel_len()) }
+    }
+
+    fn copy_from(&mut self, src: &Self) {
+        if self.w == src.w && self.h == src.h {
+            self.pixels_mut().copy_from_slice(src.pixels());
+        }
+    }
+
+    fn capture_client(&mut self, owner: HWND) -> bool {
+        // SAFETY: Flushes pending GDI calls, acquires `owner`'s client DC, copies the fully
+        // rendered window surface into `self.dc`, flushes, and releases `src_dc`.
+        unsafe {
+            let _ = GdiFlush();
             let src_dc = GetDC(Some(owner));
             if src_dc.0.is_null() {
-                return None;
+                return false;
             }
-            let mem_dc = CreateCompatibleDC(Some(src_dc));
-            if mem_dc.0.is_null() {
-                let _ = ReleaseDC(Some(owner), src_dc);
-                return None;
-            }
-            let bmp = CreateCompatibleBitmap(src_dc, w, h);
-            if bmp.0.is_null() {
-                let _ = DeleteDC(mem_dc);
-                let _ = ReleaseDC(Some(owner), src_dc);
-                return None;
-            }
-            let old_bmp = SelectObject(mem_dc, HGDIOBJ(bmp.0));
-            let ok = BitBlt(mem_dc, 0, 0, w, h, Some(src_dc), 0, 0, SRCCOPY).is_ok();
-            let _ = SelectObject(mem_dc, old_bmp);
-            let _ = DeleteDC(mem_dc);
+            let ok = BitBlt(self.dc, 0, 0, self.w, self.h, Some(src_dc), 0, 0, SRCCOPY).is_ok();
+            let _ = GdiFlush();
             let _ = ReleaseDC(Some(owner), src_dc);
-            if !ok {
-                let _ = DeleteObject(HGDIOBJ(bmp.0));
-                return None;
-            }
-            bmp
-        };
+            ok
+        }
+    }
+}
 
+impl Drop for DibSurface {
+    fn drop(&mut self) {
+        // SAFETY: Restores previous bitmap, deletes DIBSection, and deletes memory DC.
+        unsafe {
+            if !self.dc.0.is_null() {
+                let _ = SelectObject(self.dc, self.old_bmp);
+                if !self.bmp.0.is_null() {
+                    let _ = DeleteObject(HGDIOBJ(self.bmp.0));
+                }
+                let _ = DeleteDC(self.dc);
+            }
+        }
+    }
+}
+
+/// Computes quadratic ease-out fixed-point blend weight (`0..=256`) for normalized progress `t`.
+fn fade_ease_weight(t: f32) -> u32 {
+    let clamped = t.clamp(0.0, 1.0);
+    let ease = 1.0 - (1.0 - clamped) * (1.0 - clamped);
+    (ease * 256.0).round().clamp(0.0, 256.0) as u32
+}
+
+/// Branchless SWAR linear interpolation (`weight_256` in `0..=256`) across 32bpp BGRA slices.
+/// Forces alpha to `0xFF` on every pixel and never overflows `u32`.
+fn blend_dib_surfaces(from: &[u32], to: &[u32], out: &mut [u32], weight_256: u32) {
+    let w = weight_256.min(256);
+    let inv = 256 - w;
+    for ((&a, &b), dst) in from.iter().zip(to.iter()).zip(out.iter_mut()) {
+        let rb = ((a & 0x00FF_00FF) * inv + (b & 0x00FF_00FF) * w + 0x0080_0080) >> 8;
+        let g = ((a & 0x0000_FF00) * inv + (b & 0x0000_FF00) * w + 0x0000_8000) >> 8;
+        *dst = 0xFF00_0000 | (rb & 0x00FF_00FF) | (g & 0x0000_FF00);
+    }
+}
+
+struct FadeOverlayState {
+    from: Option<DibSurface>,
+    to: Option<DibSurface>,
+    blend: Option<DibSurface>,
+}
+
+impl FadeOverlayState {
+    fn dims(&self) -> Option<(i32, i32)> {
+        self.blend.as_ref().map(|b| (b.w, b.h))
+    }
+
+    fn ensure_surfaces(&mut self, ref_dc: HDC, w: i32, h: i32) -> bool {
+        if self.dims() == Some((w, h)) && self.from.is_some() && self.to.is_some() {
+            return true;
+        }
+        self.clear();
+        let Some(from) = DibSurface::new(ref_dc, w, h) else {
+            return false;
+        };
+        let Some(to) = DibSurface::new(ref_dc, w, h) else {
+            return false;
+        };
+        let Some(blend) = DibSurface::new(ref_dc, w, h) else {
+            return false;
+        };
+        self.from = Some(from);
+        self.to = Some(to);
+        self.blend = Some(blend);
+        true
+    }
+
+    fn clear(&mut self) {
+        self.from = None;
+        self.to = None;
+        self.blend = None;
+    }
+}
+
+/// Persistent, click-through dual-DIB cross-fade overlay owned by the main window.
+///
+/// Reuses a single hidden `WS_EX_LAYERED` popup window (with DWM show/hide transitions disabled)
+/// so theme switches incur zero window creation/destruction overhead, never expose mid-repaint
+/// parent/child tearing, and seamlessly reverse from the exact blended frame on rapid clicks.
+pub struct ThemeFadeOverlay {
+    hwnd: HWND,
+    active: bool,
+    start: std::time::Instant,
+    last_zoomed: Option<bool>,
+}
+
+impl ThemeFadeOverlay {
+    /// Creates the reusable hidden overlay window owned by `owner`.
+    pub fn create(owner: HWND) -> Self {
+        let now = std::time::Instant::now();
         // SAFETY: Queries module handle for overlay window class registration.
         let Ok(hmodule) = (unsafe { GetModuleHandleW(None) }) else {
-            // SAFETY: Frees captured bitmap on early exit.
-            let _ = unsafe { DeleteObject(HGDIOBJ(bitmap.0)) };
-            return None;
+            return Self {
+                hwnd: HWND::default(),
+                active: false,
+                start: now,
+                last_zoomed: None,
+            };
         };
         let hinstance = HINSTANCE(hmodule.0);
         let cls: Vec<u16> = "OttoThemeFadeOverlay"
@@ -2073,76 +2260,302 @@ impl ThemeFadeOverlay {
         let _ = unsafe { RegisterClassExW(&wc) };
 
         let empty: [u16; 1] = [0];
-        // SAFETY: Creates click-through layered popup positioned directly over `owner`.
-        let Ok(hwnd) = (unsafe {
+        // SAFETY: Creates hidden click-through layered popup owned by `owner`.
+        let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 PCWSTR(cls.as_ptr()),
                 PCWSTR(empty.as_ptr()),
                 WS_POPUP | WS_DISABLED,
-                origin.x,
-                origin.y,
-                w,
-                h,
+                0,
+                0,
+                1,
+                1,
                 Some(owner),
                 None,
                 Some(hinstance),
                 None,
             )
-        }) else {
-            // SAFETY: Frees captured bitmap on creation failure.
-            let _ = unsafe { DeleteObject(HGDIOBJ(bitmap.0)) };
-            return None;
-        };
+        }
+        .unwrap_or_default();
 
-        let corner = DWMWCP_ROUND;
-        // SAFETY: Matches Win11 rounded outer corners on the fade overlay.
-        let _ = unsafe {
-            DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                (&raw const corner).cast(),
-                std::mem::size_of_val(&corner) as u32,
-            )
-        };
-
-        let state = Box::new(FadeOverlayState { bitmap, w, h });
-        // SAFETY: Transfers owned `Box<FadeOverlayState>` to `GWLP_USERDATA` (freed in `WM_NCDESTROY`),
-        // sets initial opaque alpha 255, and paints immediately before the real theme switches underneath.
-        unsafe {
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
-            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
+        if !hwnd.0.is_null() {
+            let disable_transitions: i32 = 1;
+            let corner = DWMWCP_ROUND;
+            let state = Box::new(FadeOverlayState {
+                from: None,
+                to: None,
+                blend: None,
+            });
+            // SAFETY: Disables Win11 DWM popup open/close fade animations, matches rounded corners,
+            // keeps constant opaque alpha=255 (cross-fade happens in our 32bpp DIB), and stores
+            // owned `Box<FadeOverlayState>` reclaimed in `WM_NCDESTROY`.
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_TRANSITIONS_FORCEDISABLED,
+                    (&raw const disable_transitions).cast(),
+                    std::mem::size_of_val(&disable_transitions) as u32,
+                );
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&raw const corner).cast(),
+                    std::mem::size_of_val(&corner) as u32,
+                );
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+            }
         }
 
-        Some(Self {
+        Self {
             hwnd,
-            start: std::time::Instant::now(),
-        })
+            active: false,
+            start: now,
+            last_zoomed: Some(false),
+        }
     }
 
-    /// Advances the ease-out cross-fade (`255 -> 0`). Returns `false` when complete and destroyed.
-    pub fn tick(&mut self) -> bool {
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    fn state_mut(&mut self) -> Option<&mut FadeOverlayState> {
         if self.hwnd.0.is_null() {
+            return None;
+        }
+        // SAFETY: `GWLP_USERDATA` holds our `Box<FadeOverlayState>` on the UI thread until `WM_NCDESTROY`.
+        let ptr = unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) } as *mut FadeOverlayState;
+        // SAFETY: Valid single-threaded UI-thread access while `self.hwnd` is alive.
+        unsafe { ptr.as_mut() }
+    }
+
+    fn present_blend(overlay_hwnd: HWND, blend: &DibSurface) {
+        // SAFETY: Pairs `GetDC` with `ReleaseDC`, blits pre-composited `blend` DIB into `overlay_hwnd`,
+        // validates client rect to avoid redundant `WM_PAINT`, and flushes GDI.
+        unsafe {
+            let dst_dc = GetDC(Some(overlay_hwnd));
+            if !dst_dc.0.is_null() {
+                let _ = BitBlt(
+                    dst_dc,
+                    0,
+                    0,
+                    blend.w,
+                    blend.h,
+                    Some(blend.dc),
+                    0,
+                    0,
+                    SRCCOPY,
+                );
+                let _ = ReleaseDC(Some(overlay_hwnd), dst_dc);
+                let _ = ValidateRect(Some(overlay_hwnd), None);
+                let _ = GdiFlush();
+            }
+        }
+    }
+
+    /// Captures the currently visible frame and covers `owner` with the opaque overlay before
+    /// `owner` repaints to the new theme.
+    ///
+    /// - When idle: captures `owner`'s settled pixels, shows the overlay, and calls `DwmFlush()`
+    ///   once so DWM locks the opaque cover onto screen before `owner` starts repainting.
+    /// - When already animating (rapid click): copies the exact current blended frame into `from`
+    ///   while keeping the overlay continuously opaque (zero `DwmFlush`, zero tearing, zero jump).
+    pub fn prepare_transition(&mut self, owner: HWND) -> bool {
+        if self.hwnd.0.is_null() {
+            return false;
+        }
+        // SAFETY: Queries visibility and minimized state of `owner`.
+        if !unsafe { IsWindowVisible(owner) }.as_bool() || unsafe { IsIconic(owner) }.as_bool() {
+            self.finish();
+            return false;
+        }
+        let mut rect = RECT::default();
+        // SAFETY: Reads client bounds of `owner`.
+        if unsafe { GetClientRect(owner, &mut rect) }.is_err() {
+            self.finish();
+            return false;
+        }
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        if w <= 0 || h <= 0 {
+            self.finish();
+            return false;
+        }
+        let mut origin = POINT { x: 0, y: 0 };
+        // SAFETY: Converts `(0, 0)` client origin to screen coordinates.
+        if !unsafe { ClientToScreen(owner, &mut origin) }.as_bool() {
+            self.finish();
+            return false;
+        }
+
+        // SAFETY: Queries maximized state so overlay corners match `owner` (square when maximized).
+        let zoomed = unsafe { IsZoomed(owner) }.as_bool();
+        if self.last_zoomed != Some(zoomed) {
+            let corner = if zoomed {
+                DWMWCP_DONOTROUND
+            } else {
+                DWMWCP_ROUND
+            };
+            // SAFETY: Updates Win11 corner preference on `self.hwnd` only when zoom state changed.
+            let _ = unsafe {
+                DwmSetWindowAttribute(
+                    self.hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&raw const corner).cast(),
+                    std::mem::size_of_val(&corner) as u32,
+                )
+            };
+            self.last_zoomed = Some(zoomed);
+        }
+
+        let overlay_hwnd = self.hwnd;
+        let was_active = self.active;
+        let Some(st) = self.state_mut() else {
+            return false;
+        };
+
+        if was_active && st.dims() == Some((w, h)) {
+            // Rapid click mid-fade: promote the exact currently displayed blended frame to `from`.
+            // Overlay is already opaque and composited on screen covering `owner`.
+            if let (Some(from), Some(blend)) = (st.from.as_mut(), st.blend.as_ref()) {
+                from.copy_from(blend);
+                return true;
+            }
+        }
+
+        // SAFETY: Acquires `owner` DC solely as a format reference for `CreateDIBSection`.
+        let allocated = unsafe {
+            let ref_dc = GetDC(Some(owner));
+            if ref_dc.0.is_null() {
+                false
+            } else {
+                let ok = st.ensure_surfaces(ref_dc, w, h);
+                let _ = ReleaseDC(Some(owner), ref_dc);
+                ok
+            }
+        };
+        if !allocated {
+            self.finish();
+            return false;
+        }
+
+        let Some(from) = st.from.as_mut() else {
+            self.finish();
+            return false;
+        };
+        if !from.capture_client(owner) {
+            self.finish();
+            return false;
+        }
+        if let Some(blend) = st.blend.as_mut() {
+            blend.copy_from(from);
+            // SAFETY: Positions and shows the click-through opaque overlay directly over `owner`
+            // (which stays directly above `owner` in Z-order because `owner` owns `overlay_hwnd`),
+            // blits the old-theme snapshot, and flushes one DWM frame so `owner` is guaranteed
+            // covered before its repaint begins.
+            unsafe {
+                let _ = SetWindowPos(
+                    overlay_hwnd,
+                    None,
+                    origin.x,
+                    origin.y,
+                    w,
+                    h,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+            Self::present_blend(overlay_hwnd, blend);
+            // SAFETY: Waits for DWM to present the opaque cover frame before `owner` repaints.
+            let _ = unsafe { DwmFlush() };
+            self.active = true;
+            return true;
+        }
+
+        self.finish();
+        false
+    }
+
+    /// Captures the newly painted target theme behind the opaque overlay and immediately renders
+    /// the first blended frame so there is zero dead pause after clicking.
+    pub fn commit_transition(&mut self, owner: HWND) -> bool {
+        if !self.active || self.hwnd.0.is_null() {
+            return false;
+        }
+        let overlay_hwnd = self.hwnd;
+        let Some(st) = self.state_mut() else {
+            self.finish();
+            return false;
+        };
+        let (Some(from), Some(to), Some(blend)) =
+            (st.from.as_ref(), st.to.as_mut(), st.blend.as_mut())
+        else {
+            self.finish();
+            return false;
+        };
+        if !to.capture_client(owner) {
+            self.finish();
+            return false;
+        }
+
+        let weight = fade_ease_weight(THEME_FADE_INITIAL_KICK);
+        blend_dib_surfaces(from.pixels(), to.pixels(), blend.pixels_mut(), weight);
+        Self::present_blend(overlay_hwnd, blend);
+
+        // Offset start slightly back so Frame 0 immediately shows ~15% smooth progress and
+        // subsequent timer ticks continue monotonically with zero jump.
+        let kick_dur =
+            std::time::Duration::from_secs_f32(THEME_FADE_SECS * THEME_FADE_INITIAL_KICK);
+        self.start = std::time::Instant::now()
+            .checked_sub(kick_dur)
+            .unwrap_or_else(std::time::Instant::now);
+        true
+    }
+
+    /// Advances the quadratic ease-out cross-fade. Returns `false` when finished and hidden.
+    pub fn tick(&mut self) -> bool {
+        if !self.active || self.hwnd.0.is_null() {
             return false;
         }
         let t = (self.start.elapsed().as_secs_f32() / THEME_FADE_SECS).min(1.0);
         if t >= 1.0 {
-            self.cancel();
+            self.finish();
             return false;
         }
-        let ease = 1.0 - (1.0 - t).powi(3);
-        let alpha = ((1.0 - ease) * 255.0).round().clamp(0.0, 255.0) as u8;
-        // SAFETY: Updates layered window alpha smoothly.
-        let _ = unsafe { SetLayeredWindowAttributes(self.hwnd, COLORREF(0), alpha, LWA_ALPHA) };
+        let overlay_hwnd = self.hwnd;
+        let Some(st) = self.state_mut() else {
+            self.finish();
+            return false;
+        };
+        let (Some(from), Some(to), Some(blend)) =
+            (st.from.as_ref(), st.to.as_ref(), st.blend.as_mut())
+        else {
+            self.finish();
+            return false;
+        };
+        let weight = fade_ease_weight(t);
+        blend_dib_surfaces(from.pixels(), to.pixels(), blend.pixels_mut(), weight);
+        Self::present_blend(overlay_hwnd, blend);
         true
     }
 
-    /// Immediately destroys the overlay and frees its captured snapshot bitmap.
-    pub fn cancel(&mut self) {
+    /// Hides the reusable overlay immediately and releases temporary DIB buffers (0 idle RAM).
+    pub fn finish(&mut self) {
+        self.active = false;
         if !self.hwnd.0.is_null() {
-            // SAFETY: Destroys overlay window; `WM_NCDESTROY` frees `FadeOverlayState` + `HBITMAP`.
+            // SAFETY: Hides reusable overlay instantaneously (`DWMWA_TRANSITIONS_FORCEDISABLED` set).
+            let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+            if let Some(st) = self.state_mut() {
+                st.clear();
+            }
+        }
+    }
+
+    /// Destroys the overlay window permanently during `WM_DESTROY` cleanup.
+    pub fn destroy(&mut self) {
+        self.active = false;
+        if !self.hwnd.0.is_null() {
+            // SAFETY: Destroys overlay window; `WM_NCDESTROY` frees `FadeOverlayState` + DIBs.
             let _ = unsafe { DestroyWindow(self.hwnd) };
             self.hwnd = HWND::default();
         }
@@ -2157,43 +2570,70 @@ unsafe extern "system" fn fade_overlay_proc(
 ) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
-            // SAFETY: Pairs `BeginPaint` with `EndPaint` and blits captured old-theme bitmap.
+            // SAFETY: Pairs `BeginPaint` with `EndPaint` and blits current blended DIB if active.
             let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const FadeOverlayState;
             if let Some(st) = unsafe { ptr.as_ref() }
-                && !st.bitmap.0.is_null()
+                && let Some(blend) = st.blend.as_ref()
             {
-                // SAFETY: Selects captured `HBITMAP` into temporary DC, blits, restores, and deletes DC.
-                unsafe {
-                    let mem_dc = CreateCompatibleDC(Some(hdc));
-                    if !mem_dc.0.is_null() {
-                        let old_bmp = SelectObject(mem_dc, HGDIOBJ(st.bitmap.0));
-                        let _ = BitBlt(hdc, 0, 0, st.w, st.h, Some(mem_dc), 0, 0, SRCCOPY);
-                        let _ = SelectObject(mem_dc, old_bmp);
-                        let _ = DeleteDC(mem_dc);
-                    }
-                }
+                // SAFETY: Blits pre-composited `blend.dc` into paint DC.
+                let _ =
+                    unsafe { BitBlt(hdc, 0, 0, blend.w, blend.h, Some(blend.dc), 0, 0, SRCCOPY) };
             }
             // SAFETY: Completes paint cycle.
             let _ = unsafe { EndPaint(hwnd, &ps) };
             LRESULT(0)
         }
         WM_NCDESTROY => {
-            // SAFETY: Reclaims owned `Box<FadeOverlayState>` and deletes its captured `HBITMAP`.
+            // SAFETY: Reclaims owned `Box<FadeOverlayState>` (dropping any active `DibSurface`s).
             let ptr = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *mut FadeOverlayState;
             if !ptr.is_null() {
-                // SAFETY: `ptr` came from `Box::into_raw` in `ThemeFadeOverlay::start_capture`.
-                let boxed = unsafe { Box::from_raw(ptr) };
-                if !boxed.bitmap.0.is_null() {
-                    // SAFETY: Frees captured offscreen bitmap cleanly (zero GDI leaks).
-                    let _ = unsafe { DeleteObject(HGDIOBJ(boxed.bitmap.0)) };
-                }
+                // SAFETY: `ptr` came from `Box::into_raw` in `ThemeFadeOverlay::create`.
+                let _ = unsafe { Box::from_raw(ptr) };
             }
             LRESULT(0)
         }
         // SAFETY: Delegates unhandled messages to default Win32 procedure.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blend_dib_surfaces_exact_endpoints_midpoint_and_opaque_alpha() {
+        let from = [0x0010_2030u32, 0x00FF_FFFF, 0x0000_0000];
+        let to = [0x0050_6070u32, 0x00FF_FFFF, 0x00FF_0080];
+        let mut out = [0u32; 3];
+
+        blend_dib_surfaces(&from, &to, &mut out, 0);
+        assert_eq!(out, [0xFF10_2030, 0xFFFF_FFFF, 0xFF00_0000]);
+
+        blend_dib_surfaces(&from, &to, &mut out, 256);
+        assert_eq!(out, [0xFF50_6070, 0xFFFF_FFFF, 0xFFFF_0080]);
+
+        blend_dib_surfaces(&from, &to, &mut out, 128);
+        assert_eq!(out, [0xFF30_4050, 0xFFFF_FFFF, 0xFF80_0040]);
+    }
+
+    #[test]
+    fn fade_ease_weight_is_monotonic_and_bounded() {
+        assert_eq!(fade_ease_weight(-0.5), 0);
+        assert_eq!(fade_ease_weight(0.0), 0);
+        assert_eq!(fade_ease_weight(1.0), 256);
+        assert_eq!(fade_ease_weight(1.5), 256);
+        let mid = fade_ease_weight(0.5);
+        assert_eq!(mid, 192);
+        let mut prev = 0;
+        for step in 0..=20 {
+            let w = fade_ease_weight(step as f32 / 20.0);
+            assert!(w >= prev);
+            prev = w;
+        }
     }
 }
