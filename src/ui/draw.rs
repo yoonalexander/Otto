@@ -6,7 +6,7 @@
 //! rounded window corners. Every GDI/GDI+ handle is freed before returning.
 
 use windows::Win32::Foundation::{
-    COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -17,9 +17,10 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, ClientToScreen,
     CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DIB_RGB_COLORS,
     DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC,
-    DeleteObject, DrawTextW, EndPaint, FillRect, GdiFlush, GetDC, HBITMAP, HBRUSH, HDC, HFONT,
-    HGDIOBJ, InvalidateRect, PAINTSTRUCT, ReleaseDC, SRCCOPY, ScreenToClient, SelectObject,
-    SetBkMode, SetTextColor, TRANSPARENT, ValidateRect,
+    DeleteObject, DrawTextW, EndPaint, FillRect, GdiFlush, GetDC, GetMonitorInfoW,
+    GetTextExtentPoint32W, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, PAINTSTRUCT, ReleaseDC, SRCCOPY,
+    ScreenToClient, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, ValidateRect,
 };
 use windows::Win32::Graphics::GdiPlus::{
     DashCapFlat, FillModeAlternate, GdipAddPathArc, GdipAddPathBezier, GdipAddPathEllipse,
@@ -38,13 +39,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, CallWindowProcW, CreateWindowExW, DefWindowProcW,
     DestroyWindow, GWLP_USERDATA, GWLP_WNDPROC, GetClientRect, GetParent, GetPropW,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HTTRANSPARENT, IsIconic, IsWindowVisible,
-    IsZoomed, LWA_ALPHA, PostMessageW, RegisterClassExW, RemovePropW, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetPropW,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_APP, WM_CHAR, WM_COMMAND, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WNDCLASSEXW,
-    WNDPROC, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HTTRANSPARENT, HWND_TOPMOST, IsIconic,
+    IsWindowVisible, IsZoomed, LWA_ALPHA, PostMessageW, RegisterClassExW, RemovePropW, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
+    SetPropW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_APP, WM_CHAR, WM_COMMAND,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT,
+    WNDCLASSEXW, WNDPROC, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -2668,6 +2669,292 @@ unsafe extern "system" fn fade_overlay_proc(
             let ptr = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *mut FadeOverlayState;
             if !ptr.is_null() {
                 // SAFETY: `ptr` came from `Box::into_raw` in `ThemeFadeOverlay::create`.
+                let _ = unsafe { Box::from_raw(ptr) };
+            }
+            LRESULT(0)
+        }
+        // SAFETY: Delegates unhandled messages to default Win32 procedure.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+struct RunningIndicatorState {
+    text: String,
+    dot_rgb: u32,
+    pal: ThemePalette,
+    font: HFONT,
+}
+
+/// Click-through, non-activating, always-on-top floating status pill shown in the
+/// top-right corner of the primary monitor while automation is `Running` or `Paused`.
+/// Zero timers, zero CPU when idle, lazily created and cleanly destroyed on exit.
+#[derive(Default)]
+pub struct RunningIndicatorOverlay {
+    hwnd: HWND,
+    visible: bool,
+    last_text: String,
+    last_dot_rgb: u32,
+    last_bg_rgb: u32,
+}
+
+impl RunningIndicatorOverlay {
+    pub fn show(&mut self, phase: Phase, stop_hotkey: &str, pal: ThemePalette, font: HFONT) {
+        let (label, dot_rgb) = match phase {
+            Phase::Running => (
+                format!("Running \u{00B7} {stop_hotkey} Stop"),
+                pal.success_dot_rgb,
+            ),
+            Phase::Paused => (
+                format!("Paused \u{00B7} {stop_hotkey} Stop"),
+                pal.accent_rgb,
+            ),
+            _ => {
+                self.hide();
+                return;
+            }
+        };
+
+        let needs_update = !self.visible
+            || self.last_text != label
+            || self.last_dot_rgb != dot_rgb
+            || self.last_bg_rgb != pal.card_bg_rgb;
+        if !needs_update && !self.hwnd.0.is_null() {
+            return;
+        }
+
+        // Measure pill width dynamically for crisp balanced padding.
+        let mut text_w = 110i32;
+        // SAFETY: Queries screen DC for text measurement and immediately releases it.
+        unsafe {
+            let hdc = GetDC(None);
+            if !hdc.0.is_null() {
+                let old_font = SelectObject(hdc, HGDIOBJ(font.0));
+                let w = utf16_vec(&label);
+                let mut sz = SIZE::default();
+                if GetTextExtentPoint32W(hdc, &w, &mut sz).as_bool() {
+                    text_w = sz.cx;
+                }
+                let _ = SelectObject(hdc, old_font);
+                let _ = ReleaseDC(None, hdc);
+            }
+        }
+        let pill_w = (text_w + 38).max(144);
+        let pill_h = 28i32;
+
+        // Position in top-right corner of the primary monitor work area with 16px margin.
+        let mut work = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        // SAFETY: Queries primary monitor work area via `MonitorFromPoint(0, 0)`.
+        unsafe {
+            let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                work = mi.rcWork;
+            }
+        }
+        let x = (work.right - pill_w - 16).max(work.left + 8);
+        let y = work.top + 16;
+
+        if self.hwnd.0.is_null() && !self.create_window(pal, font) {
+            return;
+        }
+
+        // SAFETY: Updates heap `RunningIndicatorState` owned by `self.hwnd`.
+        let ptr =
+            unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) } as *mut RunningIndicatorState;
+        if let Some(st) = unsafe { ptr.as_mut() } {
+            st.text = label.clone();
+            st.dot_rgb = dot_rgb;
+            st.pal = pal;
+            st.font = font;
+        }
+
+        // SAFETY: Repositions topmost click-through pill without activating or stealing focus.
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                x,
+                y,
+                pill_w,
+                pill_h,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+        self.visible = true;
+        self.last_text = label;
+        self.last_dot_rgb = dot_rgb;
+        self.last_bg_rgb = pal.card_bg_rgb;
+    }
+
+    pub fn hide(&mut self) {
+        if self.visible && !self.hwnd.0.is_null() {
+            // SAFETY: Hides click-through floating pill cleanly when Idle/Stopping/Faulted.
+            let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+            self.visible = false;
+        }
+    }
+
+    pub fn destroy(&mut self) {
+        if !self.hwnd.0.is_null() {
+            // SAFETY: Destroys overlay window; `WM_NCDESTROY` frees `Box<RunningIndicatorState>`.
+            let _ = unsafe { DestroyWindow(self.hwnd) };
+            self.hwnd = HWND::default();
+            self.visible = false;
+        }
+    }
+
+    fn create_window(&mut self, pal: ThemePalette, font: HFONT) -> bool {
+        // SAFETY: Queries module instance for overlay class registration.
+        let Ok(hmodule) = (unsafe { GetModuleHandleW(None) }) else {
+            return false;
+        };
+        let hinstance = HINSTANCE(hmodule.0);
+        let class_name: Vec<u16> = "OttoRunningIndicatorOverlay"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW,
+            lpfnWndProc: Some(running_indicator_wnd_proc),
+            hInstance: hinstance,
+            hbrBackground: HBRUSH::default(),
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            ..Default::default()
+        };
+        // SAFETY: Safe to call repeatedly; returns 0 if already registered.
+        let _ = unsafe { RegisterClassExW(&wc) };
+
+        let empty_w: [u16; 1] = [0];
+        // SAFETY: Creates click-through, non-activating, topmost layered overlay popup.
+        let Ok(hwnd) = (unsafe {
+            CreateWindowExW(
+                WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_TOPMOST
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE,
+                PCWSTR(class_name.as_ptr()),
+                PCWSTR(empty_w.as_ptr()),
+                WS_POPUP | WS_DISABLED,
+                0,
+                0,
+                160,
+                28,
+                None,
+                None,
+                Some(hinstance),
+                None,
+            )
+        }) else {
+            return false;
+        };
+
+        let corner = DWMWCP_ROUND;
+        let disable_anim: i32 = 1;
+        // SAFETY: Configures tasteful translucency (alpha 228), Win11 rounded corners, and no DWM flash.
+        unsafe {
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 228, LWA_ALPHA);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const corner).cast(),
+                std::mem::size_of_val(&corner) as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                (&raw const disable_anim).cast(),
+                std::mem::size_of_val(&disable_anim) as u32,
+            );
+        }
+
+        let state = Box::new(RunningIndicatorState {
+            text: String::new(),
+            dot_rgb: pal.success_dot_rgb,
+            pal,
+            font,
+        });
+        // SAFETY: Stores heap state in `GWLP_USERDATA`; freed cleanly in `WM_NCDESTROY`.
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize) };
+        self.hwnd = hwnd;
+        true
+    }
+}
+
+unsafe extern "system" fn running_indicator_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            // SAFETY: Pairs `BeginPaint` with `EndPaint`.
+            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+            let mut rect = RECT::default();
+            // SAFETY: Queries overlay client bounds.
+            let _ = unsafe { GetClientRect(hwnd, &mut rect) };
+            // SAFETY: Reads live `RunningIndicatorState` owned by `hwnd`.
+            let ptr =
+                unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const RunningIndicatorState;
+            if let Some(st) = unsafe { ptr.as_ref() } {
+                with_double_buffer(hdc, rect, |mem_dc, rc| {
+                    fill_solid_rect(mem_dc, rc, st.pal.card_bg_rgb);
+                    draw_rounded_box(
+                        mem_dc,
+                        rc,
+                        12.0,
+                        st.pal.card_bg_rgb,
+                        Some(st.pal.border_rgb),
+                    );
+                    let cy = (rc.top + rc.bottom) as f32 * 0.5;
+                    draw_filled_circle(mem_dc, 14.0, cy, 3.8, st.dot_rgb);
+
+                    let mut text_w = utf16_vec(&st.text);
+                    let mut text_rc = RECT {
+                        left: 25,
+                        top: rc.top,
+                        right: rc.right - 10,
+                        bottom: rc.bottom,
+                    };
+                    // SAFETY: Draws status label in selected font and restores previous font.
+                    unsafe {
+                        let old_font = SelectObject(mem_dc, HGDIOBJ(st.font.0));
+                        SetBkMode(mem_dc, TRANSPARENT);
+                        SetTextColor(mem_dc, COLORREF(st.pal.fg_rgb));
+                        let _ = DrawTextW(
+                            mem_dc,
+                            &mut text_w,
+                            &mut text_rc,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                        );
+                        let _ = SelectObject(mem_dc, old_font);
+                    }
+                });
+            }
+            // SAFETY: Completes paint cycle.
+            let _ = unsafe { EndPaint(hwnd, &ps) };
+            LRESULT(0)
+        }
+        WM_NCDESTROY => {
+            // SAFETY: Reclaims heap `RunningIndicatorState` and clears `GWLP_USERDATA`.
+            let ptr =
+                unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *mut RunningIndicatorState;
+            if !ptr.is_null() {
+                // SAFETY: `ptr` came from `Box::into_raw` in `RunningIndicatorOverlay::create_window`.
                 let _ = unsafe { Box::from_raw(ptr) };
             }
             LRESULT(0)

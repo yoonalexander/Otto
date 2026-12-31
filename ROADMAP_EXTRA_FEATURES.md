@@ -266,10 +266,15 @@ v0.4.0 — Application-aware automation (COMPLETE — local, awaiting push/publi
   • Focus-loss protection (pause / skip / stop) & window-close stop (EnumWindows)
   • Profile-specific hotkeys (RegisterHotKey + conflict checks) & persisted app-specific profiles
 
-v0.5.0+ — Advanced automation (evaluate separately)
-  • Nested repeat groups, custom weekdays, multiple daily times
-  • On-screen indicator, keep-awake, CLI, full config import/export
-  • Evaluate UI Automation, pixel conditions, and local macro recording
+v0.5.0 — Power features & polish (COMPLETE — local, awaiting push/publish approval)
+  • Quick profile switching from system tray submenu (Idle-only)
+  • Custom weekday scheduling (bitmask) & multiple daily execution times
+  • Keep computer awake while running (SetThreadExecutionState RAII guard)
+  • On-screen floating running indicator pill (click-through, opt-in)
+  • Full config import/export, open config folder, & 3-copy rolling .bak backups
+
+Deferred past v0.5.0 (evaluate separately):
+  • Windows UI Automation targeting, local macro recording, CLI, hold-to-run hotkey, controller support
 ```
 
 ---

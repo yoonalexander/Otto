@@ -2847,6 +2847,7 @@ mod tests {
         let schedule = SchedulePlan {
             recurrence: ScheduleRecurrence::Once { at: target_dt },
             enabled: true,
+            extra_times: Vec::new(),
         };
         let actions = vec![ActionTarget::Keyboard(KeyboardAction::press(
             KeyChord::key(Key::Space),
@@ -2904,6 +2905,7 @@ mod tests {
                 second: 0,
             },
             enabled: true,
+            extra_times: Vec::new(),
         };
         let actions = vec![ActionTarget::Keyboard(KeyboardAction::press(
             KeyChord::key(Key::Space),

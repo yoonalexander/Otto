@@ -193,11 +193,20 @@ pub fn save_atomic(location: &StorageLocation, store: &ProfileStore) -> Result<(
         })?;
     }
 
-    // Windows `fs::rename` fails if the destination already exists. Move existing config
-    // to a short-lived backup so we never lose the old file if replacing fails.
+    // Windows `fs::rename` fails if the destination already exists. Rotate up to 3 rolling
+    // backups (`config.json.bak`, `.bak.1`, `.bak.2`) best-effort before replacing.
     let had_existing = location.config_path.exists();
     if had_existing {
-        let _ = fs::remove_file(&bak_path);
+        let bak1 = location.dir.join(format!("{BACKUP_FILE_NAME}.1"));
+        let bak2 = location.dir.join(format!("{BACKUP_FILE_NAME}.2"));
+        if bak1.exists() {
+            let _ = fs::remove_file(&bak2);
+            let _ = fs::rename(&bak1, &bak2);
+        }
+        if bak_path.exists() {
+            let _ = fs::remove_file(&bak1);
+            let _ = fs::rename(&bak_path, &bak1);
+        }
         fs::rename(&location.config_path, &bak_path).map_err(|e| {
             let _ = fs::remove_file(&tmp_path);
             StorageError::NotWritable {
@@ -220,9 +229,6 @@ pub fn save_atomic(location: &StorageLocation, store: &ProfileStore) -> Result<(
         });
     }
 
-    if had_existing {
-        let _ = fs::remove_file(&bak_path);
-    }
     Ok(())
 }
 
@@ -364,13 +370,15 @@ pub fn serialize_store(store: &ProfileStore) -> String {
         store.schema_version
     ));
     out.push_str(&format!(
-        "  \"settings\": {{\n    \"theme\": \"{}\",\n    \"minimize_to_tray\": {}\n  }},\n",
+        "  \"settings\": {{\n    \"theme\": \"{}\",\n    \"minimize_to_tray\": {},\n    \"keep_awake_while_running\": {},\n    \"show_running_indicator\": {}\n  }},\n",
         if store.settings.dark_mode {
             "dark"
         } else {
             "light"
         },
-        store.settings.minimize_to_tray
+        store.settings.minimize_to_tray,
+        store.settings.keep_awake_while_running,
+        store.settings.show_running_indicator
     ));
     out.push_str("  \"active_profile_id\": ");
     write_json_string(&mut out, &store.active_profile_id.0);
@@ -1115,9 +1123,32 @@ pub fn parse_store(input: &str) -> Result<ProfileStore, StorageError> {
                     });
                 }
             };
+            let keep_awake_while_running =
+                match s_obj.iter().find(|(k, _)| k == "keep_awake_while_running") {
+                    None => false,
+                    Some((_, JsonValue::Bool(b))) => *b,
+                    Some(_) => {
+                        return Err(StorageError::Corrupt {
+                            detail: "settings.keep_awake_while_running must be a boolean"
+                                .to_string(),
+                        });
+                    }
+                };
+            let show_running_indicator =
+                match s_obj.iter().find(|(k, _)| k == "show_running_indicator") {
+                    None => false,
+                    Some((_, JsonValue::Bool(b))) => *b,
+                    Some(_) => {
+                        return Err(StorageError::Corrupt {
+                            detail: "settings.show_running_indicator must be a boolean".to_string(),
+                        });
+                    }
+                };
             AppSettings {
                 dark_mode,
                 minimize_to_tray,
+                keep_awake_while_running,
+                show_running_indicator,
             }
         }
         Some(_) => {
@@ -1308,6 +1339,178 @@ fn parse_target_rule_object(
         on_focus_loss,
         stop_on_close,
     })
+}
+
+/// Serializes a [`SchedulePlan`] to JSON, supporting `custom_days` and optional `extra_times`.
+pub fn serialize_schedule_plan_json(plan: &crate::scheduler::schedule::SchedulePlan) -> String {
+    use crate::scheduler::schedule::ScheduleRecurrence;
+    let mut out = String::from("{");
+    out.push_str(&format!("\"enabled\": {}, ", plan.enabled));
+    match plan.recurrence {
+        ScheduleRecurrence::Daily {
+            hour,
+            minute,
+            second,
+        } => {
+            out.push_str(&format!(
+                "\"recurrence\": \"daily\", \"time\": \"{hour:02}:{minute:02}:{second:02}\""
+            ));
+        }
+        ScheduleRecurrence::Weekdays {
+            hour,
+            minute,
+            second,
+        } => {
+            out.push_str(&format!(
+                "\"recurrence\": \"weekdays\", \"time\": \"{hour:02}:{minute:02}:{second:02}\""
+            ));
+        }
+        ScheduleRecurrence::Once { at } => {
+            out.push_str(&format!(
+                "\"recurrence\": \"once\", \"date\": \"{:04}-{:02}-{:02}\", \"time\": \"{:02}:{:02}:{:02}\"",
+                at.year, at.month, at.day, at.hour, at.minute, at.second
+            ));
+        }
+        ScheduleRecurrence::CustomDays {
+            hour,
+            minute,
+            second,
+            weekday_mask,
+        } => {
+            out.push_str(&format!(
+                "\"recurrence\": \"custom_days\", \"weekday_mask\": {weekday_mask}, \"time\": \"{hour:02}:{minute:02}:{second:02}\""
+            ));
+        }
+    }
+    if !plan.extra_times.is_empty() {
+        out.push_str(", \"extra_times\": [");
+        for (i, &(h, m, s)) in plan.extra_times.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&format!("\"{h:02}:{m:02}:{s:02}\""));
+        }
+        out.push(']');
+    }
+    out.push('}');
+    out
+}
+
+/// Strictly parses a [`SchedulePlan`] from JSON.
+///
+/// Legacy payloads missing `"extra_times"` default cleanly to an empty list.
+pub fn parse_schedule_plan_json(
+    input: &str,
+) -> Result<crate::scheduler::schedule::SchedulePlan, StorageError> {
+    use crate::scheduler::schedule::{
+        LocalDateTime, SchedulePlan, ScheduleRecurrence, parse_schedule_times_list,
+    };
+    let mut parser = JsonParser::new(input);
+    let value = parser.parse_value()?;
+    parser.skip_ws();
+    if !parser.is_eof() {
+        return Err(StorageError::Corrupt {
+            detail: "trailing data after schedule plan JSON".to_string(),
+        });
+    }
+    let obj = value.as_object()?;
+    let enabled = match obj.iter().find(|(k, _)| k == "enabled") {
+        None => true,
+        Some((_, JsonValue::Bool(b))) => *b,
+        Some(_) => {
+            return Err(StorageError::Corrupt {
+                detail: "schedule field 'enabled' must be a boolean".to_string(),
+            });
+        }
+    };
+    let rec_str = get_string(obj, "recurrence")?;
+    let time_str = get_string(obj, "time")?;
+    let parsed_primary =
+        parse_schedule_times_list(&time_str).map_err(|detail| StorageError::Corrupt { detail })?;
+    let (hour, minute, second) = parsed_primary[0];
+
+    let recurrence = match rec_str.as_str() {
+        "daily" => ScheduleRecurrence::Daily {
+            hour,
+            minute,
+            second,
+        },
+        "weekdays" => ScheduleRecurrence::Weekdays {
+            hour,
+            minute,
+            second,
+        },
+        "once" => {
+            let date_str = get_string(obj, "date")?;
+            let (year, month, day) = crate::app::parse_schedule_date_ymd(&date_str)
+                .map_err(|detail| StorageError::Corrupt { detail })?;
+            let at = LocalDateTime::new(year, month, day, hour, minute, second).map_err(|e| {
+                StorageError::Corrupt {
+                    detail: e.to_string(),
+                }
+            })?;
+            ScheduleRecurrence::Once { at }
+        }
+        "custom_days" => {
+            let mask_u64 = get_u64(obj, "weekday_mask")?;
+            if mask_u64 == 0 || mask_u64 > 0x7F {
+                return Err(StorageError::Corrupt {
+                    detail: "schedule field 'weekday_mask' must be in 1..=127".to_string(),
+                });
+            }
+            ScheduleRecurrence::CustomDays {
+                hour,
+                minute,
+                second,
+                weekday_mask: mask_u64 as u8,
+            }
+        }
+        other => {
+            return Err(StorageError::Corrupt {
+                detail: format!("unknown schedule recurrence '{other}'"),
+            });
+        }
+    };
+
+    let mut extra_times = Vec::new();
+    if let Some((_, val)) = obj.iter().find(|(k, _)| k == "extra_times") {
+        match val {
+            JsonValue::Null => {}
+            JsonValue::Array(arr) => {
+                for item in arr {
+                    let s = item.as_str()?;
+                    let parsed = parse_schedule_times_list(s)
+                        .map_err(|d| StorageError::Corrupt { detail: d })?;
+                    extra_times.extend(parsed);
+                }
+                extra_times.sort_unstable();
+                extra_times.dedup();
+            }
+            _ => {
+                return Err(StorageError::Corrupt {
+                    detail: "schedule field 'extra_times' must be an array".to_string(),
+                });
+            }
+        }
+    }
+
+    Ok(SchedulePlan {
+        recurrence,
+        enabled,
+        extra_times,
+    })
+}
+
+/// Exports the complete [`ProfileStore`] (all profiles, hotkeys, target rules, and
+/// [`AppSettings`]) as schema-versioned JSON.
+pub fn export_full_config_json(store: &ProfileStore) -> String {
+    serialize_store(store)
+}
+
+/// Strictly parses and validates a full [`ProfileStore`] backup JSON string
+/// (enforces `MAX_JSON_DEPTH`, schema version, and all action/profile constraints).
+pub fn import_full_config_json(raw: &str) -> Result<ProfileStore, StorageError> {
+    parse_store(raw)
 }
 
 /// Exports a single [`Profile`] as a schema-versioned JSON string compatible with
@@ -2131,6 +2334,8 @@ mod tests {
             AppSettings {
                 dark_mode: true,
                 minimize_to_tray: true,
+                keep_awake_while_running: false,
+                show_running_indicator: false,
             }
         );
 
@@ -2138,17 +2343,138 @@ mod tests {
         store.settings = AppSettings {
             dark_mode: false,
             minimize_to_tray: false,
+            keep_awake_while_running: true,
+            show_running_indicator: true,
         };
         let json = serialize_store(&store);
         assert!(json.contains("\"theme\": \"light\""));
         assert!(json.contains("\"minimize_to_tray\": false"));
+        assert!(json.contains("\"keep_awake_while_running\": true"));
+        assert!(json.contains("\"show_running_indicator\": true"));
         let parsed = parse_store(&json).unwrap();
         assert_eq!(parsed.settings, store.settings);
 
-        // Legacy config missing "settings" defaults cleanly to dark + minimize_to_tray.
+        let mut store_off = ProfileStore::default_store();
+        store_off.settings.keep_awake_while_running = false;
+        store_off.settings.show_running_indicator = false;
+        let json_off = serialize_store(&store_off);
+        assert!(json_off.contains("\"keep_awake_while_running\": false"));
+        assert!(json_off.contains("\"show_running_indicator\": false"));
+        let parsed_off = parse_store(&json_off).unwrap();
+        assert!(!parsed_off.settings.keep_awake_while_running);
+        assert!(!parsed_off.settings.show_running_indicator);
+
+        // Legacy config missing "settings" defaults cleanly to dark + minimize_to_tray + keep_awake=false + indicator=false.
         let legacy = r#"{"schema_version":1,"active_profile_id":"default","profiles":[{"id":"default","name":"Default","actions":[]}]}"#;
         let legacy_parsed = parse_store(legacy).unwrap();
         assert_eq!(legacy_parsed.settings, AppSettings::default());
+        assert!(!legacy_parsed.settings.keep_awake_while_running);
+        assert!(!legacy_parsed.settings.show_running_indicator);
+    }
+
+    #[test]
+    fn full_config_export_import_round_trip_and_rejections() {
+        let mut store = ProfileStore::default_store();
+        store.settings = AppSettings {
+            dark_mode: false,
+            minimize_to_tray: false,
+            keep_awake_while_running: true,
+            show_running_indicator: true,
+        };
+        let p2 = store.create_profile("Work", Vec::new()).unwrap();
+        let hk = crate::hotkeys::conflict::HotkeyBinding {
+            role: crate::hotkeys::conflict::ControlHotkeyRole::Toggle,
+            key: Key::F7,
+            modifiers: crate::hotkeys::conflict::HotkeyModifiers::NONE,
+        };
+        store.set_profile_hotkey(&p2, Some(hk), &[]).unwrap();
+        store.profiles[1].target_rule = Some(crate::display::TargetWindowRule {
+            title_contains: Some("Docs".to_string()),
+            process_name: Some("chrome.exe".to_string()),
+            on_focus_loss: crate::display::FocusLossPolicy::Pause,
+            stop_on_close: true,
+        });
+
+        let json = export_full_config_json(&store);
+        let parsed = import_full_config_json(&json).unwrap();
+        assert_eq!(parsed.settings, store.settings);
+        assert_eq!(parsed.profiles.len(), 2);
+        assert_eq!(parsed.profiles[1].hotkey, Some(hk));
+        assert_eq!(
+            parsed.profiles[1].target_rule,
+            store.profiles[1].target_rule
+        );
+        assert_eq!(
+            parsed.profiles[0].actions[0].id,
+            store.profiles[0].actions[0].id
+        );
+
+        // Reject malformed JSON and unsupported future schema versions.
+        assert!(import_full_config_json("{not json").is_err());
+        let future = r#"{"schema_version":999,"active_profile_id":"default","profiles":[{"id":"default","name":"Default","actions":[]}]}"#;
+        assert!(matches!(
+            import_full_config_json(future),
+            Err(StorageError::UnsupportedSchemaVersion { .. })
+        ));
+    }
+
+    #[test]
+    fn save_atomic_rotates_three_rolling_backups() {
+        let dir = std::env::temp_dir().join(format!(
+            "otto_rolling_bak_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let loc = StorageLocation {
+            mode: StorageMode::Portable,
+            config_path: dir.join(CONFIG_FILE_NAME),
+            dir: dir.clone(),
+        };
+
+        let mut store = ProfileStore::default_store();
+        for name in ["v1", "v2", "v3", "v4"] {
+            store.profiles[0].name = name.to_string();
+            save_atomic(&loc, &store).unwrap();
+        }
+
+        assert!(loc.config_path.exists());
+        assert!(dir.join(BACKUP_FILE_NAME).exists());
+        assert!(dir.join(format!("{BACKUP_FILE_NAME}.1")).exists());
+        assert!(dir.join(format!("{BACKUP_FILE_NAME}.2")).exists());
+        assert!(!dir.join(format!("{BACKUP_FILE_NAME}.3")).exists());
+
+        assert_eq!(
+            parse_store(&fs::read_to_string(&loc.config_path).unwrap())
+                .unwrap()
+                .profiles[0]
+                .name,
+            "v4"
+        );
+        assert_eq!(
+            parse_store(&fs::read_to_string(dir.join(BACKUP_FILE_NAME)).unwrap())
+                .unwrap()
+                .profiles[0]
+                .name,
+            "v3"
+        );
+        assert_eq!(
+            parse_store(&fs::read_to_string(dir.join(format!("{BACKUP_FILE_NAME}.1"))).unwrap())
+                .unwrap()
+                .profiles[0]
+                .name,
+            "v2"
+        );
+        assert_eq!(
+            parse_store(&fs::read_to_string(dir.join(format!("{BACKUP_FILE_NAME}.2"))).unwrap())
+                .unwrap()
+                .profiles[0]
+                .name,
+            "v1"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2238,5 +2564,38 @@ mod tests {
 
         let legacy = r#"{"schema_version":1,"active_profile_id":"default","profiles":[{"id":"default","name":"Default","actions":[]}]}"#;
         assert_eq!(parse_store(legacy).unwrap().profiles[0].target_rule, None);
+    }
+
+    #[test]
+    fn schedule_plan_custom_days_and_extra_times_round_trip() {
+        use crate::scheduler::schedule::{SchedulePlan, ScheduleRecurrence, Weekday};
+        let mask = Weekday::Mon.bit() | Weekday::Wed.bit() | Weekday::Fri.bit();
+        let plan = SchedulePlan {
+            recurrence: ScheduleRecurrence::CustomDays {
+                hour: 9,
+                minute: 0,
+                second: 0,
+                weekday_mask: mask,
+            },
+            enabled: true,
+            extra_times: vec![(12, 30, 0), (17, 0, 0)],
+        };
+        let json = serialize_schedule_plan_json(&plan);
+        assert!(json.contains("\"custom_days\""));
+        assert!(json.contains("\"extra_times\""));
+        assert_eq!(parse_schedule_plan_json(&json).unwrap(), plan);
+
+        // Legacy payload without "extra_times" defaults cleanly to empty.
+        let legacy = r#"{"enabled":true,"recurrence":"daily","time":"08:15:00"}"#;
+        let parsed = parse_schedule_plan_json(legacy).unwrap();
+        assert!(parsed.extra_times.is_empty());
+        assert_eq!(
+            parsed.recurrence,
+            ScheduleRecurrence::Daily {
+                hour: 8,
+                minute: 15,
+                second: 0
+            }
+        );
     }
 }

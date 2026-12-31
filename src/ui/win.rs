@@ -20,6 +20,7 @@ use windows::Win32::Graphics::Gdi::{
     TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
 use windows::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
 };
@@ -28,6 +29,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU,
     VK_RETURN, VK_RWIN, VK_SHIFT,
 };
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     BS_OWNERDRAW, BeginDeferWindowPos, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
     DefWindowProcW, DeferWindowPos, DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL,
@@ -38,16 +40,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LoadIconW, MB_ICONINFORMATION, MB_OK, MINMAXINFO, MSG, MessageBoxW, NCCALCSIZE_PARAMS,
     PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage,
     RegisterClassExW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes,
-    SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_DRAWITEM, WM_ERASEBKGND, WM_GETMINMAXINFO,
-    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOVE,
-    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETFONT, WM_SETREDRAW, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WM_WTSSESSION_CHANGE,
-    WM_XBUTTONDOWN, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-    WS_EX_LAYERED, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP,
-    WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_DRAWITEM,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MOVE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT,
+    WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SETREDRAW, WM_SIZE,
+    WM_SYSKEYDOWN, WM_TIMER, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WNDCLASSEXW, WS_CAPTION,
+    WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE,
+    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::PCWSTR;
 
@@ -56,7 +59,7 @@ use crate::app::{
     LocalDateTime, MousePosMode, RunMode, STANDALONE_MODIFIER_KEY_LABEL, SystemPowerEvent,
     WallClock, duration_to_hmsms, parse_action_fields_with_modifiers, parse_clicks_str,
     parse_execution_options, parse_interval_hmsms, parse_mouse_action_fields_with_mode,
-    parse_mouse_drag_action_fields, parse_schedule_plan_fields, parse_scroll_action_fields,
+    parse_mouse_drag_action_fields, parse_schedule_plan_fields_ext, parse_scroll_action_fields,
     parse_sequence_repeat_fields, parse_trigger_fields, parse_type_text_action_fields,
 };
 use crate::automation::control::Phase;
@@ -77,23 +80,24 @@ use crate::input::win::WinKeyboardSink;
 use crate::input::win::mouse::{WinMouseSink, query_cursor_pos, query_virtual_desktop_bounds};
 use crate::profiles::{AppSettings, StorageMode};
 use crate::scheduler::clock::MonotonicClock;
-use crate::scheduler::schedule::ScheduleRecurrence;
+use crate::scheduler::schedule::{ScheduleRecurrence, format_weekday_mask};
 use crate::scheduler::sequence::SequenceRepeat;
 use crate::tray::{
     MENU_EXIT_OTTO, MENU_OPEN_OTTO, MENU_PAUSE, MENU_START, MENU_STOP, TrayIcon, WM_TRAY_ICON,
-    format_tray_tooltip, show_tray_menu,
+    format_tray_tooltip, profile_index_from_menu_id, show_tray_menu,
 };
 
 use super::capture::{CaptureResult, evaluate_capture_key};
 use super::draw::{
     ACTIVITY_HDR_H, ButtonVariant, CAPTION_BTN_GAP, CAPTION_BTN_H, CAPTION_BTN_W, CaptionIcon,
-    DrawItemStruct, GdiPlusGuard, ODT_BUTTON, ODT_STATIC, PANE_HDR_H, SIDEBAR_W, SS_OWNERDRAW,
-    TITLEBAR_H, TITLEBAR_RIGHT_CLUSTER_W, ThemeFadeOverlay, TooltipPopup, WM_TOOLTIP_HOVER,
-    WM_TOOLTIP_LEAVE, WorkspaceMetrics, apply_dwm_dark_mode, draw_caption_icon_button,
-    draw_chip_toggle, draw_dropdown_field, draw_gear_icon_button, draw_owner_button,
-    draw_rounded_box, draw_status_indicator, draw_theme_icon_button, draw_toggle_switch,
-    fill_solid_rect, install_button_hover, install_dialog_edit_keys, install_no_erase,
-    is_button_hovered, paint_edit_well, paint_workspace_chrome, set_dwm_dark_mode,
+    DrawItemStruct, GdiPlusGuard, ODT_BUTTON, ODT_STATIC, PANE_HDR_H, RunningIndicatorOverlay,
+    SIDEBAR_W, SS_OWNERDRAW, TITLEBAR_H, TITLEBAR_RIGHT_CLUSTER_W, ThemeFadeOverlay, TooltipPopup,
+    WM_TOOLTIP_HOVER, WM_TOOLTIP_LEAVE, WorkspaceMetrics, apply_dwm_dark_mode,
+    draw_caption_icon_button, draw_chip_toggle, draw_dropdown_field, draw_gear_icon_button,
+    draw_owner_button, draw_rounded_box, draw_status_indicator, draw_theme_icon_button,
+    draw_toggle_switch, fill_solid_rect, install_button_hover, install_dialog_edit_keys,
+    install_no_erase, is_button_hovered, paint_edit_well, paint_workspace_chrome,
+    set_dwm_dark_mode,
 };
 use super::dropdown::{DropdownRegistry, WM_DROPDOWN_CLOSED, WM_DROPDOWN_PICK};
 use super::instance::{InstanceError, SingleInstanceGuard};
@@ -242,6 +246,44 @@ const ID_PHK_WIN: usize = 1122;
 const ID_PHK_CLEAR: usize = 1123;
 const ID_PHK_CANCEL: usize = 1124;
 const ID_PHK_SAVE: usize = 1125;
+const ID_SCHED_DAYS_EDIT: usize = 1126;
+const ID_SET_KEEP_AWAKE_CHK: usize = 1127;
+const ID_SET_INDICATOR_CHK: usize = 1128;
+const ID_SET_OPEN_FOLDER: usize = 1129;
+const ID_SET_EXPORT_ALL: usize = 1130;
+const ID_SET_IMPORT_ALL: usize = 1131;
+
+/// RAII wrapper around `SetThreadExecutionState` ensuring Otto never leaves a
+/// keep-awake assertion active after Pause, Stop, Fault, Exit, or setting disable.
+struct KeepAwakeGuard {
+    active: bool,
+}
+
+impl KeepAwakeGuard {
+    const fn new() -> Self {
+        Self { active: false }
+    }
+
+    fn set_active(&mut self, active: bool) {
+        if self.active == active {
+            return;
+        }
+        if active {
+            // SAFETY: Plain Win32 flag call requesting system stay awake while running.
+            let _ = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
+        } else {
+            // SAFETY: Clears the calling thread's execution-state requirement cleanly.
+            let _ = unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+        }
+        self.active = active;
+    }
+}
+
+impl Drop for KeepAwakeGuard {
+    fn drop(&mut self) {
+        self.set_active(false);
+    }
+}
 
 const BN_CLICKED: u32 = 0;
 const EN_SETFOCUS: u32 = 0x0100;
@@ -353,6 +395,8 @@ struct AppWindowState {
     sched_time_edit: HWND,
     sched_date_label: HWND,
     sched_date_edit: HWND,
+    sched_days_label: HWND,
+    sched_days_edit: HWND,
     sched_apply_btn: HWND,
     type_btn: HWND,
     when_btn: HWND,
@@ -392,6 +436,7 @@ struct AppWindowState {
     dropdowns: DropdownRegistry,
     tooltip: TooltipPopup,
     theme_fade: ThemeFadeOverlay,
+    running_indicator: RunningIndicatorOverlay,
     restore_cursor_checked: bool,
     immediate_first_checked: bool,
     restore_knob_t: f32,
@@ -426,6 +471,7 @@ struct AppWindowState {
     tray: Option<TrayIcon>,
     hotkey_thread: Option<HotkeyThreadHandle>,
     session_guard: Option<SessionNotificationGuard>,
+    keep_awake: KeepAwakeGuard,
 }
 
 struct WinWallClock;
@@ -1219,9 +1265,16 @@ fn sync_mode_strip(st: &AppWindowState) {
     }
 
     let is_sched = mode == RunMode::Scheduled;
-    let is_sched_once = is_sched && st.dropdowns.selected(ID_SCHED_REC_COMBO) == 2;
+    let sched_rec = st.dropdowns.selected(ID_SCHED_REC_COMBO);
+    let is_sched_once = is_sched && sched_rec == 2;
+    let is_sched_custom = is_sched && sched_rec == 3;
     let sched_show = if is_sched { SW_SHOWNOACTIVATE } else { SW_HIDE };
     let sched_date_show = if is_sched_once {
+        SW_SHOWNOACTIVATE
+    } else {
+        SW_HIDE
+    };
+    let sched_days_show = if is_sched_custom {
         SW_SHOWNOACTIVATE
     } else {
         SW_HIDE
@@ -1239,6 +1292,10 @@ fn sync_mode_strip(st: &AppWindowState) {
     for h in [st.sched_date_label, st.sched_date_edit] {
         // SAFETY: Valid child control handle belonging to the main window.
         let _ = unsafe { ShowWindow(h, sched_date_show) };
+    }
+    for h in [st.sched_days_label, st.sched_days_edit] {
+        // SAFETY: Valid child control handle belonging to the main window.
+        let _ = unsafe { ShowWindow(h, sched_days_show) };
     }
 }
 
@@ -1262,28 +1319,39 @@ fn sync_mode_controls_from_controller(st: &mut AppWindowState) {
         }
     }
 
-    let plan = *st.controller.schedule_plan();
-    let (rec_idx, h, m, s, date_opt) = match plan.recurrence {
+    let plan = st.controller.schedule_plan().clone();
+    let (rec_idx, h, m, s, date_opt, days_opt) = match plan.recurrence {
         ScheduleRecurrence::Daily {
             hour,
             minute,
             second,
-        } => (0, hour, minute, second, None),
+        } => (0, hour, minute, second, None, None),
         ScheduleRecurrence::Weekdays {
             hour,
             minute,
             second,
-        } => (1, hour, minute, second, None),
+        } => (1, hour, minute, second, None, None),
         ScheduleRecurrence::Once { at } => (
             2,
             at.hour,
             at.minute,
             at.second,
             Some((at.year, at.month, at.day)),
+            None,
         ),
+        ScheduleRecurrence::CustomDays {
+            hour,
+            minute,
+            second,
+            weekday_mask,
+        } => (3, hour, minute, second, None, Some(weekday_mask)),
     };
     st.dropdowns.set_selected(ID_SCHED_REC_COMBO, rec_idx);
-    let time_w = wide(&format!("{h:02}:{m:02}:{s:02}"));
+    let mut time_parts = vec![format!("{h:02}:{m:02}:{s:02}")];
+    for &(eh, em, es) in &plan.extra_times {
+        time_parts.push(format!("{eh:02}:{em:02}:{es:02}"));
+    }
+    let time_w = wide(&time_parts.join(", "));
     // SAFETY: Valid EDIT child control.
     let _ = unsafe { SetWindowTextW(st.sched_time_edit, PCWSTR(time_w.as_ptr())) };
     if let Some((y, mo, d)) = date_opt {
@@ -1291,8 +1359,28 @@ fn sync_mode_controls_from_controller(st: &mut AppWindowState) {
         // SAFETY: Valid EDIT child control.
         let _ = unsafe { SetWindowTextW(st.sched_date_edit, PCWSTR(date_w.as_ptr())) };
     }
+    if let Some(mask) = days_opt {
+        let days_w = wide(&format_weekday_mask(mask));
+        // SAFETY: Valid EDIT child control.
+        let _ = unsafe { SetWindowTextW(st.sched_days_edit, PCWSTR(days_w.as_ptr())) };
+    }
     st.last_synced_mode = Some(mode);
     sync_mode_strip(st);
+}
+
+fn sync_running_indicator(state: &mut AppWindowState) {
+    let phase = state.controller.snapshot().phase;
+    let enabled = state.controller.settings().show_running_indicator;
+    if enabled && matches!(phase, Phase::Running | Phase::Paused) {
+        let stop_hk = state
+            .controller
+            .hotkey_label(ControlHotkeyRole::EmergencyStop);
+        state
+            .running_indicator
+            .show(phase, &stop_hk, state.theme.palette(), state.font_semibold);
+    } else {
+        state.running_indicator.hide();
+    }
 }
 
 fn sync_ui(state: &mut AppWindowState) {
@@ -1375,6 +1463,10 @@ fn sync_ui(state: &mut AppWindowState) {
     // SAFETY: Repaints the flat status indicator.
     let _ = unsafe { InvalidateRect(Some(state.status_hwnd), None, false) };
 
+    state.keep_awake.set_active(
+        state.controller.settings().keep_awake_while_running && snap.phase == Phase::Running,
+    );
+    sync_running_indicator(state);
     if state.last_phase != Some(snap.phase) {
         if let Some(ref mut tray) = state.tray {
             tray.update_tooltip(format_tray_tooltip(snap.phase));
@@ -3011,6 +3103,97 @@ unsafe extern "system" fn settings_wnd_proc(
                     }
                     LRESULT(0)
                 }
+                ID_SET_OPEN_FOLDER => {
+                    let Some(chrome) = dialog_chrome_mut(hwnd) else {
+                        return LRESULT(0);
+                    };
+                    let owner = chrome.owner;
+                    // SAFETY: Retrieves live `AppWindowState` pointer stored in owner's `GWLP_USERDATA`.
+                    let st_ptr =
+                        unsafe { GetWindowLongPtrW(owner, GWLP_USERDATA) } as *mut AppWindowState;
+                    if !st_ptr.is_null() {
+                        // SAFETY: Main UI thread owns `AppWindowState` exclusively during message dispatch.
+                        let st = unsafe { &mut *st_ptr };
+                        if let Some(loc) = st.controller.storage_location() {
+                            let verb = wide("open");
+                            let dir_w = wide(&loc.dir.display().to_string());
+                            // SAFETY: Opens the directory path directly via ShellExecuteW "open"
+                            // with NUL-terminated UTF-16 strings (zero shell command injection).
+                            unsafe {
+                                ShellExecuteW(
+                                    Some(hwnd),
+                                    PCWSTR(verb.as_ptr()),
+                                    PCWSTR(dir_w.as_ptr()),
+                                    PCWSTR::null(),
+                                    PCWSTR::null(),
+                                    SW_SHOWNORMAL,
+                                );
+                            }
+                        } else {
+                            show_error(st, "No configuration folder is attached.".to_string());
+                        }
+                    }
+                    LRESULT(0)
+                }
+                ID_SET_EXPORT_ALL => {
+                    let Some(chrome) = dialog_chrome_mut(hwnd) else {
+                        return LRESULT(0);
+                    };
+                    let owner = chrome.owner;
+                    // SAFETY: Retrieves live `AppWindowState` pointer stored in owner's `GWLP_USERDATA`.
+                    let st_ptr =
+                        unsafe { GetWindowLongPtrW(owner, GWLP_USERDATA) } as *mut AppWindowState;
+                    if !st_ptr.is_null() {
+                        // SAFETY: Main UI thread owns `AppWindowState` exclusively during message dispatch.
+                        let st = unsafe { &mut *st_ptr };
+                        let path = st.controller.default_full_backup_path();
+                        match st.controller.export_full_config_to_path(&path) {
+                            Ok(()) => {
+                                st.controller.log_info(format!(
+                                    "Exported full backup to '{}'.",
+                                    path.display()
+                                ));
+                                sync_ui(st);
+                            }
+                            Err(err) => show_error(st, err.to_string()),
+                        }
+                    }
+                    LRESULT(0)
+                }
+                ID_SET_IMPORT_ALL => {
+                    let Some(chrome) = dialog_chrome_mut(hwnd) else {
+                        return LRESULT(0);
+                    };
+                    let owner = chrome.owner;
+                    // SAFETY: Retrieves live `AppWindowState` pointer stored in owner's `GWLP_USERDATA`.
+                    let st_ptr =
+                        unsafe { GetWindowLongPtrW(owner, GWLP_USERDATA) } as *mut AppWindowState;
+                    if !st_ptr.is_null() {
+                        // SAFETY: Main UI thread owns `AppWindowState` exclusively during message dispatch.
+                        let st = unsafe { &mut *st_ptr };
+                        let path = st.controller.default_full_backup_path();
+                        match st.controller.import_full_config_from_file(&path) {
+                            Ok(()) => {
+                                let new_theme = if st.controller.settings().dark_mode {
+                                    ThemeMode::Dark
+                                } else {
+                                    ThemeMode::Light
+                                };
+                                if st.theme != new_theme {
+                                    st.theme = new_theme;
+                                    apply_theme_visual(st, owner);
+                                    finish_theme_fade(st, owner);
+                                }
+                                reregister_profile_hotkeys(owner, st);
+                                sync_ui(st);
+                                // SAFETY: Closes Settings dialog cleanly after full import.
+                                let _ = unsafe { DestroyWindow(hwnd) };
+                            }
+                            Err(err) => show_error(st, err.to_string()),
+                        }
+                    }
+                    LRESULT(0)
+                }
                 ID_SET_SAVE => {
                     let Some(chrome) = dialog_chrome_mut(hwnd) else {
                         return LRESULT(0);
@@ -3018,6 +3201,8 @@ unsafe extern "system" fn settings_wnd_proc(
                     let owner = chrome.owner;
                     let dark_mode = chrome.dropdowns.selected(ID_SET_THEME_COMBO) == 0;
                     let minimize_to_tray = chrome.is_toggle_on(ID_SET_TRAY_CHK);
+                    let keep_awake_while_running = chrome.is_toggle_on(ID_SET_KEEP_AWAKE_CHK);
+                    let show_running_indicator = chrome.is_toggle_on(ID_SET_INDICATOR_CHK);
                     // SAFETY: Retrieves live `AppWindowState` pointer stored in owner's `GWLP_USERDATA`.
                     let st_ptr =
                         unsafe { GetWindowLongPtrW(owner, GWLP_USERDATA) } as *mut AppWindowState;
@@ -3032,6 +3217,8 @@ unsafe extern "system" fn settings_wnd_proc(
                         st.controller.update_settings(AppSettings {
                             dark_mode,
                             minimize_to_tray,
+                            keep_awake_while_running,
+                            show_running_indicator,
                         });
                         if st.theme != new_theme {
                             st.theme = new_theme;
@@ -3068,9 +3255,9 @@ fn open_settings_window(owner: HWND, st: &AppWindowState) {
         "OttoSettingsWindow",
         "Settings",
         460,
-        366,
+        468,
         settings_wnd_proc,
-        278,
+        380,
         None,
         ID_SET_SAVE,
         ID_SET_CLOSE,
@@ -3098,8 +3285,8 @@ fn open_settings_window(owner: HWND, st: &AppWindowState) {
         140,
     );
 
-    // Window behavior
-    chrome.add_label(dlg, hinstance, "Window", 20, 82, 130, 20, true);
+    // Window & power behavior
+    chrome.add_label(dlg, hinstance, "Window & Power", 20, 82, 160, 20, true);
     chrome.add_chip(
         dlg,
         hinstance,
@@ -3110,9 +3297,29 @@ fn open_settings_window(owner: HWND, st: &AppWindowState) {
         106,
         250,
     );
+    chrome.add_chip(
+        dlg,
+        hinstance,
+        "Keep computer awake while running",
+        ID_SET_KEEP_AWAKE_CHK,
+        settings.keep_awake_while_running,
+        20,
+        136,
+        266,
+    );
+    chrome.add_chip(
+        dlg,
+        hinstance,
+        "Show on-screen running indicator",
+        ID_SET_INDICATOR_CHK,
+        settings.show_running_indicator,
+        20,
+        166,
+        266,
+    );
 
     // Global hotkeys summary + link
-    chrome.add_label(dlg, hinstance, "Global Hotkeys", 20, 144, 150, 20, true);
+    chrome.add_label(dlg, hinstance, "Global Hotkeys", 20, 204, 150, 20, true);
     let bindings = st.controller.hotkeys();
     let toggle_txt = bindings
         .iter()
@@ -3125,7 +3332,7 @@ fn open_settings_window(owner: HWND, st: &AppWindowState) {
         .map(ToString::to_string)
         .unwrap_or_else(|| "Unset".to_string());
     let hk_summary = format!("Start / Pause: {toggle_txt}  ·  Stop: {stop_txt}");
-    chrome.add_label(dlg, hinstance, &hk_summary, 20, 168, 250, 20, false);
+    chrome.add_label(dlg, hinstance, &hk_summary, 20, 228, 250, 20, false);
     chrome.add_button(
         dlg,
         hinstance,
@@ -3133,7 +3340,7 @@ fn open_settings_window(owner: HWND, st: &AppWindowState) {
         ID_SET_HOTKEYS_BTN,
         ButtonVariant::Secondary,
         282,
-        163,
+        223,
         142,
         26,
     );
@@ -3144,7 +3351,7 @@ fn open_settings_window(owner: HWND, st: &AppWindowState) {
         hinstance,
         "Configuration Storage",
         20,
-        200,
+        260,
         180,
         20,
         true,
@@ -3160,15 +3367,48 @@ fn open_settings_window(owner: HWND, st: &AppWindowState) {
         }
         None => "In-memory only (no config file attached)".to_string(),
     };
-    chrome.add_label(dlg, hinstance, &storage_line, 20, 222, 410, 18, false);
+    chrome.add_label(dlg, hinstance, &storage_line, 20, 282, 410, 18, false);
+    chrome.add_button(
+        dlg,
+        hinstance,
+        "Open folder",
+        ID_SET_OPEN_FOLDER,
+        ButtonVariant::Secondary,
+        20,
+        306,
+        104,
+        26,
+    );
+    chrome.add_button(
+        dlg,
+        hinstance,
+        "Export all…",
+        ID_SET_EXPORT_ALL,
+        ButtonVariant::Secondary,
+        132,
+        306,
+        104,
+        26,
+    );
+    chrome.add_button(
+        dlg,
+        hinstance,
+        "Import all…",
+        ID_SET_IMPORT_ALL,
+        ButtonVariant::Secondary,
+        244,
+        306,
+        104,
+        26,
+    );
 
     // About
     chrome.add_label(
         dlg,
         hinstance,
-        "Otto v0.3.0 · MIT License · Offline native Win32 (zero telemetry)",
+        "Otto v0.5.0 · MIT License · Offline native Win32 (zero telemetry)",
         20,
-        250,
+        348,
         410,
         18,
         false,
@@ -3182,7 +3422,7 @@ fn open_settings_window(owner: HWND, st: &AppWindowState) {
         ID_SET_CLOSE,
         ButtonVariant::Ghost,
         268,
-        290,
+        392,
         74,
         28,
     );
@@ -3193,7 +3433,7 @@ fn open_settings_window(owner: HWND, st: &AppWindowState) {
         ID_SET_SAVE,
         ButtonVariant::Primary,
         350,
-        290,
+        392,
         74,
         28,
     );
@@ -4339,15 +4579,22 @@ fn layout_workspace(hwnd: HWND, st: &AppWindowState) {
         24,
     );
     let mut sx = ms_right - 56 - 8;
-    if st.dropdowns.selected(ID_SCHED_REC_COMBO) == 2 {
+    let sched_sel = st.dropdowns.selected(ID_SCHED_REC_COMBO);
+    if sched_sel == 2 {
         sx -= 86;
         defer_move(&mut hdwp, st.sched_date_edit, sx, ms_y + 2, 86, 18);
         sx -= 38;
         defer_move(&mut hdwp, st.sched_date_label, sx, ms_y + 3, 34, 18);
         sx -= 8;
+    } else if sched_sel == 3 {
+        sx -= 92;
+        defer_move(&mut hdwp, st.sched_days_edit, sx, ms_y + 2, 92, 18);
+        sx -= 38;
+        defer_move(&mut hdwp, st.sched_days_label, sx, ms_y + 3, 34, 18);
+        sx -= 8;
     }
-    sx -= 68;
-    defer_move(&mut hdwp, st.sched_time_edit, sx, ms_y + 2, 68, 18);
+    sx -= 124;
+    defer_move(&mut hdwp, st.sched_time_edit, sx, ms_y + 2, 124, 18);
     sx -= 38;
     defer_move(&mut hdwp, st.sched_time_label, sx, ms_y + 3, 34, 18);
     sx -= 100;
@@ -4803,7 +5050,10 @@ unsafe extern "system" fn wnd_proc(
                         let rec_idx = st.dropdowns.selected(ID_SCHED_REC_COMBO);
                         let time_raw = get_edit_text(st.sched_time_edit);
                         let date_raw = get_edit_text(st.sched_date_edit);
-                        match parse_schedule_plan_fields(rec_idx, &time_raw, &date_raw) {
+                        let days_raw = get_edit_text(st.sched_days_edit);
+                        match parse_schedule_plan_fields_ext(
+                            rec_idx, &time_raw, &date_raw, &days_raw,
+                        ) {
                             Ok(plan) => match st.controller.set_schedule_plan(plan) {
                                 Ok(()) => {
                                     st.controller.log_info(format!(
@@ -4857,6 +5107,7 @@ unsafe extern "system" fn wnd_proc(
                         s.dark_mode = st.theme == ThemeMode::Dark;
                         st.controller.update_settings(s);
                         apply_theme_visual(st, hwnd);
+                        sync_running_indicator(st);
                         if animating && st.theme_fade.commit_transition(hwnd) {
                             // SAFETY: Starts smooth 150ms cross-fade timer (8ms interval, killed on completion).
                             let _ = unsafe { SetTimer(Some(hwnd), TIMER_THEME_FADE, 8, None) };
@@ -5079,7 +5330,17 @@ unsafe extern "system" fn wnd_proc(
                         // SAFETY: Destroys our own window; triggers `WM_DESTROY` -> `PostQuitMessage`.
                         let _ = unsafe { DestroyWindow(hwnd) };
                     }
-                    _ => {}
+                    other => {
+                        let count = st.controller.profiles().profiles.len();
+                        if let Some(idx) = profile_index_from_menu_id(other, count) {
+                            let target_id = st.controller.profiles().profiles[idx].id.clone();
+                            if let Err(err) = st.controller.select_profile(&target_id) {
+                                show_error(st, err.to_string());
+                            } else {
+                                sync_ui(st);
+                            }
+                        }
+                    }
                 }
             }
             LRESULT(0)
@@ -5498,10 +5759,20 @@ unsafe extern "system" fn wnd_proc(
         WM_TRAY_ICON => {
             let mouse_msg = (lparam.0 as u32) & 0xFFFF;
             if mouse_msg == WM_RBUTTONUP {
-                let phase = window_state_mut(hwnd)
-                    .map(|st| st.controller.snapshot().phase)
-                    .unwrap_or(Phase::Idle);
-                show_tray_menu(hwnd, phase);
+                let (phase, names, active_idx) = if let Some(st) = window_state_mut(hwnd) {
+                    let phase = st.controller.snapshot().phase;
+                    let store = st.controller.profiles();
+                    let names: Vec<String> =
+                        store.profiles.iter().map(|p| p.name.clone()).collect();
+                    let active_idx = store
+                        .profiles
+                        .iter()
+                        .position(|p| p.id == store.active_profile_id);
+                    (phase, names, active_idx)
+                } else {
+                    (Phase::Idle, Vec::new(), None)
+                };
+                show_tray_menu(hwnd, phase, &names, active_idx);
             } else if mouse_msg == WM_LBUTTONUP || mouse_msg == WM_LBUTTONDBLCLK {
                 if let Some(st) = window_state_mut(hwnd) {
                     sync_ui(st);
@@ -5721,6 +5992,7 @@ unsafe extern "system" fn wnd_proc(
             if let Some(st) = window_state_mut(hwnd) {
                 st.theme_fade.destroy();
                 st.tooltip.destroy();
+                st.running_indicator.destroy();
                 if let Some(hotkeys) = st.hotkey_thread.take() {
                     hotkeys.shutdown();
                 }
@@ -5729,6 +6001,7 @@ unsafe extern "system" fn wnd_proc(
                     tray.remove();
                 }
                 let _ = st.session_guard.take();
+                st.keep_awake.set_active(false);
                 for brush in [
                     &mut st.sidebar_brush,
                     &mut st.card_brush,
@@ -6159,6 +6432,7 @@ pub fn run_app() -> Result<(), String> {
             "Daily".to_string(),
             "Weekdays".to_string(),
             "Once".to_string(),
+            "Custom".to_string(),
         ],
         0,
     );
@@ -6166,6 +6440,8 @@ pub fn run_app() -> Result<(), String> {
     let sched_time_edit = make_edit("09:00:00", ID_SCHED_TIME_EDIT);
     let sched_date_label = make_muted_label("Date:");
     let sched_date_edit = make_edit("2026-12-31", ID_SCHED_DATE_EDIT);
+    let sched_days_label = make_muted_label("Days:");
+    let sched_days_edit = make_edit("Mon,Wed,Fri", ID_SCHED_DAYS_EDIT);
     let sched_apply_btn = make_owner_btn("Apply", ID_SCHED_APPLY);
     let btn_start = make_owner_btn("\u{25B6} Start  F8", ID_BTN_START);
     let btn_stop = make_owner_btn("\u{25A1} Stop", ID_BTN_STOP);
@@ -6586,6 +6862,8 @@ pub fn run_app() -> Result<(), String> {
         sched_time_edit,
         sched_date_label,
         sched_date_edit,
+        sched_days_label,
+        sched_days_edit,
         sched_apply_btn,
         type_btn,
         when_btn,
@@ -6625,6 +6903,7 @@ pub fn run_app() -> Result<(), String> {
         dropdowns,
         tooltip,
         theme_fade,
+        running_indicator: RunningIndicatorOverlay::default(),
         restore_cursor_checked: false,
         immediate_first_checked: false,
         restore_knob_t: 0.0,
@@ -6659,6 +6938,7 @@ pub fn run_app() -> Result<(), String> {
         tray,
         hotkey_thread,
         session_guard,
+        keep_awake: KeepAwakeGuard::new(),
     });
     layout_workspace(hwnd, &state);
     sync_editor_visibility(&state);

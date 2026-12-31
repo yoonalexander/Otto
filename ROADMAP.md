@@ -1,6 +1,6 @@
 # Roadmap
 
-Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **v0.4.0 release prep (local, awaiting user approval to commit/push/tag/publish)** (**v0.3.0** pushed at `50a3bd6`, **v0.2.0** pushed at `9055ed8`, **v0.1.0** released at tag `v0.1.0` / `7b39940`).
+Statuses: planned → implemented → verified → reviewed. Currently authorized work package: **v0.5.0 release prep (local, awaiting user approval to commit/push/tag/publish)** (**v0.4.0** pushed at `357cbc6`, **v0.3.0** pushed at `50a3bd6`, **v0.2.0** pushed at `9055ed8`, **v0.1.0** released at tag `v0.1.0` / `7b39940`).
 
 ## Phase 0 – Foundation: **Reviewed (approved and closed at `40cb37f`)**
 - P0-1 Environment inspection, stack evaluation, docs – reviewed.
@@ -70,8 +70,15 @@ Statuses: planned → implemented → verified → reviewed. Currently authorize
 - **Profile-Specific Global Hotkeys (Reviewed).** Added optional `Profile.hotkey: Option<HotkeyBinding>` persisted in JSON, `HotkeyEvent::ProfilePressed(usize)` via `RegisterHotKey` (`MOD_NOREPEAT`, never drops `EmergencyStop`), full conflict checks against global hotkeys & other profiles, Idle-only switching, `"Profile hotkey…"` dialog, and sidebar badges.
 - **App-Specific Profiles & Persisted Target Rule (Reviewed).** Attached `target_rule: Option<TargetWindowRule>` directly to `Profile` (persisted in `config.json`, swapped automatically on profile switch, duplicated with clone), added pure `find_matching_profile_for_window`, and compact sidebar `· <app>` / `[<hotkey>]` badges.
 
-## v0.5.0+ Future Work
-Future development shifts to **v0.5.0+** candidates tracked in [ROADMAP_EXTRA_FEATURES.md](ROADMAP_EXTRA_FEATURES.md). Nothing in that file is authorized for implementation until promoted into a work package above.
+## v0.5.0 — Power Features & Polish: **Verified locally (awaiting approval to commit/push/tag/publish)**
+- **Quick Profile Switching from Tray (Reviewed).** Added `Profiles` submenu (`MENU_PROFILE_BASE = 2100`, up to `64` profiles) with `MF_CHECKED` active indicator and Idle-only gating.
+- **Custom Weekday Scheduling & Multiple Daily Times (Reviewed).** Added `ScheduleRecurrence::CustomDays { weekday_mask }` (`Mon..=Sun` bitmask, e.g., `MWF` / `Mon,Wed,Fri`) and `extra_times: Vec<(u8, u8, u8)>` (comma-separated `HH:MM:SS`) in `SchedulePlan` with full backward-compatible JSON and Contextual Mode Strip controls.
+- **Keep Computer Awake While Running (Reviewed).** Added opt-in `AppSettings::keep_awake_while_running` (default `false`) and RAII `KeepAwakeGuard` (`Win32_System_Power` / `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` while `Running`, cleared immediately on `Pause`/`Stop`/`Fault`/`Exit`).
+- **On-Screen Floating Running Indicator Pill (Reviewed).** Added opt-in `AppSettings::show_running_indicator` (default `false`) and click-through layered `RunningIndicatorOverlay` (`HTTRANSPARENT`, `228` alpha, `DWMWCP_ROUND`, top-right of primary work area, zero timers/idle CPU) displaying `Running · <StopKey> Stop` / `Paused · <StopKey> Stop`.
+- **Full Config Import/Export, Open Folder & Rolling Backups (Reviewed).** Added 3-copy rolling `.bak` rotation in `save_atomic`, `export_full_config_json`/`import_full_config_json` (Idle-only, never auto-starts), and `Open folder` / `Export all…` / `Import all…` buttons in `OttoSettingsWindow`.
+
+## Future Candidates (Post-v0.5.0)
+Remaining speculative/heavy candidates (UI Automation, local macro recording, CLI mode, hold-to-run hotkey, controller support) are deferred in [ROADMAP_EXTRA_FEATURES.md](ROADMAP_EXTRA_FEATURES.md). Nothing in that file is authorized for implementation until promoted into a work package above.
 
 ## Open questions
 None blocking P1-1.

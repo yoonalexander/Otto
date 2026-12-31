@@ -10,8 +10,9 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HICON, MF_GRAYED, MF_SEPARATOR,
-    MF_STRING, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu, WM_APP,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HICON, MF_CHECKED, MF_GRAYED,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TrackPopupMenu, WM_APP,
 };
 use windows::core::PCWSTR;
 
@@ -29,6 +30,25 @@ pub const MENU_START: usize = 2003;
 pub const MENU_PAUSE: usize = 2004;
 /// Tray context menu command: stop active automation.
 pub const MENU_STOP: usize = 2005;
+/// Base tray context menu command ID for quick profile switching (`2100..2164`).
+/// Kept distinct from `MENU_OPEN_OTTO..=MENU_STOP` (`2001..=2005`) and profile context IDs (`3001..`).
+pub const MENU_PROFILE_BASE: usize = 2100;
+/// Maximum number of profiles displayed in the tray submenu.
+pub const MAX_TRAY_PROFILES: usize = 64;
+
+/// Maps a tray `WM_COMMAND` menu ID to its profile index if within range.
+pub const fn profile_index_from_menu_id(cmd: usize, profile_count: usize) -> Option<usize> {
+    let capped = if profile_count > MAX_TRAY_PROFILES {
+        MAX_TRAY_PROFILES
+    } else {
+        profile_count
+    };
+    if cmd >= MENU_PROFILE_BASE && cmd < MENU_PROFILE_BASE + capped {
+        Some(cmd - MENU_PROFILE_BASE)
+    } else {
+        None
+    }
+}
 
 /// Enable/disable states for tray control menu items derived from engine [`Phase`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,8 +183,14 @@ impl Drop for TrayIcon {
     }
 }
 
-/// Shows the tray context menu with items enabled/disabled according to `phase`.
-pub fn show_tray_menu(hwnd: HWND, phase: Phase) {
+/// Shows the tray context menu with items enabled/disabled according to `phase`
+/// and a `Profiles` submenu for quick Idle-only profile switching.
+pub fn show_tray_menu(
+    hwnd: HWND,
+    phase: Phase,
+    profile_names: &[String],
+    active_index: Option<usize>,
+) {
     // SAFETY: Creates a temporary popup menu handle owned by this function.
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
         return;
@@ -172,6 +198,7 @@ pub fn show_tray_menu(hwnd: HWND, phase: Phase) {
 
     let states = menu_item_states(phase);
     let open_label: Vec<u16> = "Open Otto\0".encode_utf16().collect();
+    let profiles_label: Vec<u16> = "Profiles\0".encode_utf16().collect();
     let start_label: Vec<u16> = if phase == Phase::Paused {
         "Resume\0"
     } else {
@@ -201,6 +228,42 @@ pub fn show_tray_menu(hwnd: HWND, phase: Phase) {
 
     // SAFETY: `menu` is valid and all labels are NUL-terminated UTF-16 slices alive here.
     let _ = unsafe { AppendMenuW(menu, MF_STRING, MENU_OPEN_OTTO, PCWSTR(open_label.as_ptr())) };
+
+    // Build `Profiles` submenu (owned by `menu` once attached via `MF_POPUP`).
+    if !profile_names.is_empty()
+        // SAFETY: Creates a submenu attached to `menu` below (or destroyed if attach fails).
+        && let Ok(sub) = unsafe { CreatePopupMenu() }
+    {
+        let idle = phase == Phase::Idle;
+        for (idx, name) in profile_names.iter().take(MAX_TRAY_PROFILES).enumerate() {
+            let mut label: Vec<u16> = name.encode_utf16().collect();
+            label.push(0);
+            let mut flags = MF_STRING;
+            if active_index == Some(idx) {
+                flags |= MF_CHECKED;
+            }
+            if !idle {
+                flags |= MF_GRAYED;
+            }
+            // SAFETY: `sub` is valid and `label` is NUL-terminated UTF-16.
+            let _ =
+                unsafe { AppendMenuW(sub, flags, MENU_PROFILE_BASE + idx, PCWSTR(label.as_ptr())) };
+        }
+        // SAFETY: Attaches `sub` as a popup submenu of `menu`; `DestroyMenu(menu)` frees both.
+        if unsafe {
+            AppendMenuW(
+                menu,
+                MF_POPUP,
+                sub.0 as usize,
+                PCWSTR(profiles_label.as_ptr()),
+            )
+        }
+        .is_err()
+        {
+            // SAFETY: Attach failed, so destroy `sub` explicitly to avoid leaking it.
+            let _ = unsafe { DestroyMenu(sub) };
+        }
+    }
     // SAFETY: Appends a standard menu separator.
     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
     // SAFETY: `menu` is valid and `start_label` is NUL-terminated UTF-16.
@@ -299,6 +362,29 @@ mod tests {
                 pause_enabled: false,
                 stop_enabled: false,
             }
+        );
+    }
+
+    #[test]
+    fn profile_menu_id_mapping_bounds_and_no_collision() {
+        assert_eq!(profile_index_from_menu_id(MENU_OPEN_OTTO, 5), None);
+        assert_eq!(profile_index_from_menu_id(MENU_EXIT_OTTO, 5), None);
+        assert_eq!(profile_index_from_menu_id(MENU_START, 5), None);
+        assert_eq!(profile_index_from_menu_id(MENU_PAUSE, 5), None);
+        assert_eq!(profile_index_from_menu_id(MENU_STOP, 5), None);
+        assert_eq!(profile_index_from_menu_id(MENU_PROFILE_BASE, 3), Some(0));
+        assert_eq!(
+            profile_index_from_menu_id(MENU_PROFILE_BASE + 2, 3),
+            Some(2)
+        );
+        assert_eq!(profile_index_from_menu_id(MENU_PROFILE_BASE + 3, 3), None);
+        assert_eq!(
+            profile_index_from_menu_id(MENU_PROFILE_BASE + MAX_TRAY_PROFILES - 1, 100),
+            Some(MAX_TRAY_PROFILES - 1)
+        );
+        assert_eq!(
+            profile_index_from_menu_id(MENU_PROFILE_BASE + MAX_TRAY_PROFILES, 100),
+            None
         );
     }
 }

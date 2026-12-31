@@ -26,6 +26,154 @@ impl Weekday {
             Weekday::Mon | Weekday::Tue | Weekday::Wed | Weekday::Thu | Weekday::Fri
         )
     }
+
+    /// Bitmask value (`bit 0 = Mon` .. `bit 6 = Sun`).
+    pub const fn bit(self) -> u8 {
+        match self {
+            Weekday::Mon => 1 << 0,
+            Weekday::Tue => 1 << 1,
+            Weekday::Wed => 1 << 2,
+            Weekday::Thu => 1 << 3,
+            Weekday::Fri => 1 << 4,
+            Weekday::Sat => 1 << 5,
+            Weekday::Sun => 1 << 6,
+        }
+    }
+
+    pub const fn short_name(self) -> &'static str {
+        match self {
+            Weekday::Mon => "Mon",
+            Weekday::Tue => "Tue",
+            Weekday::Wed => "Wed",
+            Weekday::Thu => "Thu",
+            Weekday::Fri => "Fri",
+            Weekday::Sat => "Sat",
+            Weekday::Sun => "Sun",
+        }
+    }
+}
+
+/// All weekdays in Monday-first order.
+pub const ALL_WEEKDAYS: [Weekday; 7] = [
+    Weekday::Mon,
+    Weekday::Tue,
+    Weekday::Wed,
+    Weekday::Thu,
+    Weekday::Fri,
+    Weekday::Sat,
+    Weekday::Sun,
+];
+
+/// Formats a weekday bitmask (`0x01..=0x7F`) as e.g. `"Mon,Wed,Fri"`.
+pub fn format_weekday_mask(mask: u8) -> String {
+    let parts: Vec<&str> = ALL_WEEKDAYS
+        .iter()
+        .filter(|d| (mask & d.bit()) != 0)
+        .map(|d| d.short_name())
+        .collect();
+    parts.join(",")
+}
+
+/// Parses a weekday bitmask from comma-separated names (`"Mon,Wed,Fri"`), compact letters
+/// (`"MWF"`, `"MTWRFSU"`), or 1-based numbers (`"1,3,5"` where 1=Mon, 7=Sun).
+pub fn parse_weekday_mask(raw: &str) -> Result<u8, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter at least one weekday (e.g. Mon,Wed,Fri or MWF).".to_string());
+    }
+    let mut mask = 0u8;
+    if trimmed.contains(',') || trimmed.contains(' ') {
+        for token in trimmed.split([',', ' ']).filter(|s| !s.is_empty()) {
+            let bit = match token.to_ascii_lowercase().as_str() {
+                "mon" | "monday" | "m" | "1" => Weekday::Mon.bit(),
+                "tue" | "tues" | "tuesday" | "t" | "2" => Weekday::Tue.bit(),
+                "wed" | "wednesday" | "w" | "3" => Weekday::Wed.bit(),
+                "thu" | "thur" | "thurs" | "thursday" | "r" | "4" => Weekday::Thu.bit(),
+                "fri" | "friday" | "f" | "5" => Weekday::Fri.bit(),
+                "sat" | "saturday" | "s" | "6" => Weekday::Sat.bit(),
+                "sun" | "sunday" | "u" | "7" => Weekday::Sun.bit(),
+                other => {
+                    return Err(format!(
+                        "Unknown weekday '{other}' (use Mon,Tue,Wed,Thu,Fri,Sat,Sun or MWF)."
+                    ));
+                }
+            };
+            mask |= bit;
+        }
+    } else if let Some(bit) = match trimmed.to_ascii_lowercase().as_str() {
+        "mon" | "monday" | "1" => Some(Weekday::Mon.bit()),
+        "tue" | "tues" | "tuesday" | "2" => Some(Weekday::Tue.bit()),
+        "wed" | "wednesday" | "3" => Some(Weekday::Wed.bit()),
+        "thu" | "thur" | "thurs" | "thursday" | "4" => Some(Weekday::Thu.bit()),
+        "fri" | "friday" | "5" => Some(Weekday::Fri.bit()),
+        "sat" | "saturday" | "6" => Some(Weekday::Sat.bit()),
+        "sun" | "sunday" | "7" => Some(Weekday::Sun.bit()),
+        _ => None,
+    } {
+        mask |= bit;
+    } else {
+        for ch in trimmed.chars() {
+            let bit = match ch.to_ascii_uppercase() {
+                'M' => Weekday::Mon.bit(),
+                'T' => Weekday::Tue.bit(),
+                'W' => Weekday::Wed.bit(),
+                'R' => Weekday::Thu.bit(),
+                'F' => Weekday::Fri.bit(),
+                'S' => Weekday::Sat.bit(),
+                'U' => Weekday::Sun.bit(),
+                other => {
+                    return Err(format!(
+                        "Unknown weekday code '{other}' (use M,T,W,R,F,S,U or Mon,Wed,Fri)."
+                    ));
+                }
+            };
+            mask |= bit;
+        }
+    }
+    if mask == 0 {
+        return Err("Select at least one weekday.".to_string());
+    }
+    Ok(mask)
+}
+
+/// Parses a comma-separated list of `HH:MM:SS` times, sorted and deduplicated.
+pub fn parse_schedule_times_list(raw: &str) -> Result<Vec<(u8, u8, u8)>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter at least one time in HH:MM:SS format.".to_string());
+    }
+    let mut times = Vec::new();
+    for part in trimmed.split(',') {
+        let s = part.trim();
+        if s.is_empty() {
+            continue;
+        }
+        let segs: Vec<&str> = s.split(':').collect();
+        if segs.len() != 3 {
+            return Err(format!(
+                "Invalid time '{s}'; use HH:MM:SS (e.g. 09:00:00, 12:30:00)."
+            ));
+        }
+        let h: u8 = segs[0]
+            .parse()
+            .map_err(|_| format!("Invalid hour in '{s}'."))?;
+        let m: u8 = segs[1]
+            .parse()
+            .map_err(|_| format!("Invalid minute in '{s}'."))?;
+        let sec: u8 = segs[2]
+            .parse()
+            .map_err(|_| format!("Invalid second in '{s}'."))?;
+        if h > 23 || m > 59 || sec > 59 {
+            return Err(format!("Time '{s}' out of range (00:00:00..=23:59:59)."));
+        }
+        times.push((h, m, sec));
+    }
+    if times.is_empty() {
+        return Err("Enter at least one time in HH:MM:SS format.".to_string());
+    }
+    times.sort_unstable();
+    times.dedup();
+    Ok(times)
 }
 
 /// Proleptic Gregorian local date-time (naive, no timezone offset stored).
@@ -179,16 +327,52 @@ fn civil_from_days(z: i64) -> Option<(i32, u8, u8)> {
 /// Recurrence rule for scheduled execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScheduleRecurrence {
-    Once { at: LocalDateTime },
-    Daily { hour: u8, minute: u8, second: u8 },
-    Weekdays { hour: u8, minute: u8, second: u8 },
+    Once {
+        at: LocalDateTime,
+    },
+    Daily {
+        hour: u8,
+        minute: u8,
+        second: u8,
+    },
+    Weekdays {
+        hour: u8,
+        minute: u8,
+        second: u8,
+    },
+    /// Runs on selected days of the week (`bit 0 = Mon` .. `bit 6 = Sun`).
+    CustomDays {
+        hour: u8,
+        minute: u8,
+        second: u8,
+        weekday_mask: u8,
+    },
 }
 
 /// A scheduled automation plan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SchedulePlan {
     pub recurrence: ScheduleRecurrence,
     pub enabled: bool,
+    /// Optional additional daily times (`(hour, minute, second)`) evaluated alongside the
+    /// primary time for `Daily`, `Weekdays`, and `CustomDays` recurrences.
+    pub extra_times: Vec<(u8, u8, u8)>,
+}
+
+impl SchedulePlan {
+    /// Returns all sorted, deduplicated `(hour, minute, second)` times for a recurring plan.
+    fn all_times(&self, primary: (u8, u8, u8)) -> Vec<(u8, u8, u8)> {
+        let mut times = Vec::with_capacity(1 + self.extra_times.len());
+        times.push(primary);
+        for &(h, m, s) in &self.extra_times {
+            if h <= 23 && m <= 59 && s <= 59 {
+                times.push((h, m, s));
+            }
+        }
+        times.sort_unstable();
+        times.dedup();
+        times
+    }
 }
 
 /// Errors returned when validating a [`SchedulePlan`].
@@ -239,33 +423,59 @@ pub fn next_run_after(plan: &SchedulePlan, now: &LocalDateTime) -> Option<LocalD
             minute,
             second,
         } => {
-            let today = now.with_time(hour, minute, second);
-            if !today.is_valid() {
-                return None;
+            let times = plan.all_times((hour, minute, second));
+            for day_offset in 0..=1 {
+                let base = now.add_days(day_offset)?;
+                for &(h, m, s) in &times {
+                    let cand = base.with_time(h, m, s);
+                    if cand.is_valid() && cand > *now {
+                        return Some(cand);
+                    }
+                }
             }
-            if today > *now {
-                Some(today)
-            } else {
-                today.add_days(1)
-            }
+            None
         }
         ScheduleRecurrence::Weekdays {
             hour,
             minute,
             second,
         } => {
-            let mut candidate = now.with_time(hour, minute, second);
-            if !candidate.is_valid() {
+            let times = plan.all_times((hour, minute, second));
+            for day_offset in 0..=7 {
+                let base = now.add_days(day_offset)?;
+                if !base.weekday().is_weekday() {
+                    continue;
+                }
+                for &(h, m, s) in &times {
+                    let cand = base.with_time(h, m, s);
+                    if cand.is_valid() && cand > *now {
+                        return Some(cand);
+                    }
+                }
+            }
+            None
+        }
+        ScheduleRecurrence::CustomDays {
+            hour,
+            minute,
+            second,
+            weekday_mask,
+        } => {
+            if weekday_mask == 0 || (weekday_mask & !0x7F) != 0 {
                 return None;
             }
-            if candidate <= *now {
-                candidate = candidate.add_days(1)?;
-            }
-            for _ in 0..7 {
-                if candidate.weekday().is_weekday() {
-                    return Some(candidate);
+            let times = plan.all_times((hour, minute, second));
+            for day_offset in 0..=7 {
+                let base = now.add_days(day_offset)?;
+                if (weekday_mask & base.weekday().bit()) == 0 {
+                    continue;
                 }
-                candidate = candidate.add_days(1)?;
+                for &(h, m, s) in &times {
+                    let cand = base.with_time(h, m, s);
+                    if cand.is_valid() && cand > *now {
+                        return Some(cand);
+                    }
+                }
             }
             None
         }
@@ -320,7 +530,7 @@ pub fn evaluate_tick(
 
     let (count, latest_due) = match plan.recurrence {
         ScheduleRecurrence::Once { .. } => (1u64, first_due),
-        ScheduleRecurrence::Daily { .. } => {
+        ScheduleRecurrence::Daily { .. } if plan.extra_times.is_empty() => {
             let first_day = days_from_civil(first_due.year, first_due.month, first_due.day);
             let now_day = days_from_civil(now.year, now.month, now.day);
             let mut latest_day = now_day;
@@ -334,7 +544,9 @@ pub fn evaluate_tick(
                 .unwrap_or(first_due);
             (count, latest)
         }
-        ScheduleRecurrence::Weekdays { .. } => {
+        ScheduleRecurrence::Daily { .. }
+        | ScheduleRecurrence::Weekdays { .. }
+        | ScheduleRecurrence::CustomDays { .. } => {
             let mut count = 1u64;
             let mut latest = first_due;
             const MAX_SCAN: u64 = 10_000;
@@ -404,6 +616,7 @@ mod tests {
                 at: dt(2026, 12, 25, 12, 0, 0),
             },
             enabled: true,
+            extra_times: Vec::new(),
         };
         assert_eq!(
             next_run_after(&once_future, &now),
@@ -415,6 +628,7 @@ mod tests {
                 at: dt(2026, 12, 25, 9, 0, 0),
             },
             enabled: true,
+            extra_times: Vec::new(),
         };
         assert_eq!(next_run_after(&once_past, &now), None);
 
@@ -425,6 +639,7 @@ mod tests {
                 second: 0,
             },
             enabled: true,
+            extra_times: Vec::new(),
         };
         assert_eq!(
             next_run_after(&daily, &now),
@@ -443,6 +658,7 @@ mod tests {
                 second: 0,
             },
             enabled: true,
+            extra_times: Vec::new(),
         };
         assert_eq!(
             next_run_after(&weekdays, &now),
@@ -464,6 +680,7 @@ mod tests {
                 second: 0,
             },
             enabled: true,
+            extra_times: Vec::new(),
         };
 
         // Exact hit within 60 s grace window.
@@ -498,6 +715,7 @@ mod tests {
                 second: 0,
             },
             enabled: true,
+            extra_times: Vec::new(),
         };
         let ev = evaluate_tick(
             &daily,
@@ -508,5 +726,94 @@ mod tests {
         assert!(!ev.due_now);
         assert_eq!(ev.skipped_missed, 0);
         assert_eq!(ev.next_run, Some(dt(2026, 11, 1, 2, 30, 0)));
+    }
+
+    #[test]
+    fn custom_days_bitmask_skips_unselected_and_rejects_empty() {
+        let mwf = Weekday::Mon.bit() | Weekday::Wed.bit() | Weekday::Fri.bit();
+        let plan = SchedulePlan {
+            recurrence: ScheduleRecurrence::CustomDays {
+                hour: 9,
+                minute: 0,
+                second: 0,
+                weekday_mask: mwf,
+            },
+            enabled: true,
+            extra_times: Vec::new(),
+        };
+        assert_eq!(dt(2026, 6, 15, 10, 0, 0).weekday(), Weekday::Mon);
+        assert_eq!(
+            next_run_after(&plan, &dt(2026, 6, 15, 10, 0, 0)),
+            Some(dt(2026, 6, 17, 9, 0, 0))
+        );
+        assert_eq!(
+            next_run_after(&plan, &dt(2026, 6, 19, 10, 0, 0)),
+            Some(dt(2026, 6, 22, 9, 0, 0))
+        );
+        let empty = SchedulePlan {
+            recurrence: ScheduleRecurrence::CustomDays {
+                hour: 9,
+                minute: 0,
+                second: 0,
+                weekday_mask: 0,
+            },
+            enabled: true,
+            extra_times: Vec::new(),
+        };
+        assert_eq!(next_run_after(&empty, &dt(2026, 6, 15, 8, 0, 0)), None);
+        let invalid = SchedulePlan {
+            recurrence: ScheduleRecurrence::CustomDays {
+                hour: 9,
+                minute: 0,
+                second: 0,
+                weekday_mask: 0x80,
+            },
+            enabled: true,
+            extra_times: Vec::new(),
+        };
+        assert_eq!(next_run_after(&invalid, &dt(2026, 6, 15, 8, 0, 0)), None);
+    }
+
+    #[test]
+    fn multiple_daily_times_picks_earliest_upcoming() {
+        let plan = SchedulePlan {
+            recurrence: ScheduleRecurrence::Daily {
+                hour: 9,
+                minute: 0,
+                second: 0,
+            },
+            enabled: true,
+            extra_times: vec![(17, 0, 0), (12, 30, 0)],
+        };
+        assert_eq!(
+            next_run_after(&plan, &dt(2026, 6, 15, 10, 0, 0)),
+            Some(dt(2026, 6, 15, 12, 30, 0))
+        );
+        assert_eq!(
+            next_run_after(&plan, &dt(2026, 6, 15, 13, 0, 0)),
+            Some(dt(2026, 6, 15, 17, 0, 0))
+        );
+        assert_eq!(
+            next_run_after(&plan, &dt(2026, 6, 15, 18, 0, 0)),
+            Some(dt(2026, 6, 16, 9, 0, 0))
+        );
+    }
+
+    #[test]
+    fn parse_weekday_mask_and_times_list() {
+        let mwf = Weekday::Mon.bit() | Weekday::Wed.bit() | Weekday::Fri.bit();
+        assert_eq!(parse_weekday_mask("Mon,Wed,Fri").unwrap(), mwf);
+        assert_eq!(parse_weekday_mask("MWF").unwrap(), mwf);
+        assert_eq!(parse_weekday_mask("1,3,5").unwrap(), mwf);
+        assert_eq!(format_weekday_mask(mwf), "Mon,Wed,Fri");
+        assert!(parse_weekday_mask("").is_err());
+        assert!(parse_weekday_mask("Funday").is_err());
+
+        assert_eq!(
+            parse_schedule_times_list("17:00:00, 09:00:00, 12:30:00, 09:00:00").unwrap(),
+            vec![(9, 0, 0), (12, 30, 0), (17, 0, 0)]
+        );
+        assert!(parse_schedule_times_list("").is_err());
+        assert!(parse_schedule_times_list("25:00:00").is_err());
     }
 }

@@ -17,9 +17,10 @@ use crate::input::key::{Key, KeyChord, Modifier};
 use crate::input::mouse::{MouseButton, MousePosition};
 
 pub use storage::{
-    LoadOutcome, StorageError, StorageLocation, StorageMode, export_profile_json,
-    export_profile_to_path, import_profile_from_path, import_profile_json, load_store, parse_store,
-    resolve_storage_location, save_atomic, serialize_store,
+    LoadOutcome, StorageError, StorageLocation, StorageMode, export_full_config_json,
+    export_profile_json, export_profile_to_path, import_full_config_json, import_profile_from_path,
+    import_profile_json, load_store, parse_store, resolve_storage_location, save_atomic,
+    serialize_store,
 };
 
 /// Current profile store schema version.
@@ -152,6 +153,11 @@ pub struct AppSettings {
     /// `true` (default) hides Otto to the system tray on close/minimize; `false` exits on close
     /// and minimizes normally to the taskbar.
     pub minimize_to_tray: bool,
+    /// `true` keeps Windows awake via `SetThreadExecutionState` while automation is `Running`.
+    pub keep_awake_while_running: bool,
+    /// `true` displays a click-through floating status pill in the top-right corner of the
+    /// primary monitor while automation is `Running` or `Paused`.
+    pub show_running_indicator: bool,
 }
 
 impl Default for AppSettings {
@@ -159,6 +165,8 @@ impl Default for AppSettings {
         Self {
             dark_mode: true,
             minimize_to_tray: true,
+            keep_awake_while_running: false,
+            show_running_indicator: false,
         }
     }
 }

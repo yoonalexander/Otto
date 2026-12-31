@@ -42,7 +42,10 @@ use crate::profiles::{
     load_store, save_atomic,
 };
 use crate::scheduler::clock::Clock;
-pub use crate::scheduler::schedule::{LocalDateTime, SchedulePlan, ScheduleRecurrence};
+pub use crate::scheduler::schedule::{
+    LocalDateTime, SchedulePlan, ScheduleRecurrence, format_weekday_mask,
+    parse_schedule_times_list, parse_weekday_mask,
+};
 pub use crate::scheduler::sequence::SequenceRepeat;
 use crate::scheduler::sequence::{SequencePlan, SequenceStep};
 
@@ -71,6 +74,7 @@ fn default_schedule_plan() -> SchedulePlan {
             second: 0,
         },
         enabled: true,
+        extra_times: Vec::new(),
     }
 }
 
@@ -755,7 +759,24 @@ pub fn parse_schedule_plan_fields(
     time_str: &str,
     date_str: &str,
 ) -> Result<SchedulePlan, String> {
-    let (hour, minute, second) = parse_schedule_time_hms(time_str)?;
+    parse_schedule_plan_fields_ext(recurrence_idx, time_str, date_str, "")
+}
+
+/// Parses Schedule mode UI fields including `3 = Custom` weekday mask and comma-separated
+/// multiple daily times (`"09:00:00, 12:30:00, 17:00:00"`).
+pub fn parse_schedule_plan_fields_ext(
+    recurrence_idx: usize,
+    time_str: &str,
+    date_str: &str,
+    days_str: &str,
+) -> Result<SchedulePlan, String> {
+    let times = parse_schedule_times_list(time_str)?;
+    let (hour, minute, second) = times[0];
+    let extra_times = if recurrence_idx == 2 {
+        Vec::new()
+    } else {
+        times[1..].to_vec()
+    };
     let recurrence = match recurrence_idx {
         0 => ScheduleRecurrence::Daily {
             hour,
@@ -768,16 +789,29 @@ pub fn parse_schedule_plan_fields(
             second,
         },
         2 => {
+            if times.len() > 1 {
+                return Err("Once schedule accepts a single HH:MM:SS time.".to_string());
+            }
             let (year, month, day) = parse_schedule_date_ymd(date_str)?;
             let at = LocalDateTime::new(year, month, day, hour, minute, second)
                 .map_err(|e| e.to_string())?;
             ScheduleRecurrence::Once { at }
+        }
+        3 => {
+            let weekday_mask = parse_weekday_mask(days_str)?;
+            ScheduleRecurrence::CustomDays {
+                hour,
+                minute,
+                second,
+                weekday_mask,
+            }
         }
         _ => return Err("Select a valid schedule recurrence.".to_string()),
     };
     Ok(SchedulePlan {
         recurrence,
         enabled: true,
+        extra_times,
     })
 }
 
@@ -1657,6 +1691,71 @@ impl AppController {
             .unwrap_or_else(std::env::temp_dir);
         let id = &self.profiles.active_profile().id.0;
         base.join(format!("exported-{id}.json"))
+    }
+
+    /// Default path used for full-configuration backup export/import.
+    pub fn default_full_backup_path(&self) -> std::path::PathBuf {
+        let base = self
+            .storage
+            .as_ref()
+            .map(|s| s.dir.clone())
+            .unwrap_or_else(std::env::temp_dir);
+        base.join("otto-config-backup.json")
+    }
+
+    /// Exports the full configuration (all profiles, hotkeys, target rules, and settings)
+    /// to `path` via temp-file + atomic rename without mutating the active store.
+    pub fn export_full_config_to_path(&self, path: &std::path::Path) -> Result<(), AppError> {
+        let mut store = self.profiles.clone();
+        store.active_profile_mut().actions = self.actions.clone();
+        let json = crate::profiles::export_full_config_json(&store);
+        let parent = path
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let tmp_path = parent.join("otto-config-backup.json.tmp");
+        std::fs::write(&tmp_path, json.as_bytes()).map_err(|e| {
+            AppError::Storage(StorageError::NotWritable {
+                dir: parent.clone(),
+                mode: crate::profiles::StorageMode::Portable,
+                detail: e.to_string(),
+            })
+        })?;
+        let _ = std::fs::remove_file(path);
+        if let Err(e) = std::fs::rename(&tmp_path, path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(AppError::Storage(StorageError::NotWritable {
+                dir: parent,
+                mode: crate::profiles::StorageMode::Portable,
+                detail: e.to_string(),
+            }));
+        }
+        Ok(())
+    }
+
+    /// Strictly imports a full configuration backup from `path` (Idle-only, never auto-starts).
+    ///
+    /// Leaves the active store completely untouched on malformed JSON or unsupported schema version.
+    pub fn import_full_config_from_file(&mut self, path: &std::path::Path) -> Result<(), AppError> {
+        self.ensure_idle()?;
+        let content = std::fs::read_to_string(path).map_err(|e| {
+            AppError::Storage(StorageError::Corrupt {
+                detail: format!("could not read '{}': {e}", path.display()),
+            })
+        })?;
+        let parsed =
+            crate::profiles::import_full_config_json(&content).map_err(AppError::Storage)?;
+        self.profiles = parsed;
+        self.actions = self.profiles.active_profile().actions.clone();
+        self.target_rule = self.profiles.active_profile().target_rule.clone();
+        self.edit_history.clear();
+        self.log.info(format!(
+            "Imported full configuration ({} profile(s)) from '{}'.",
+            self.profiles.profiles.len(),
+            path.display()
+        ));
+        self.persist_if_enabled();
+        Ok(())
     }
 
     /// Updates a profile's optional global switch hotkey after validating no collision with
@@ -2754,7 +2853,7 @@ impl AppController {
                 }
                 (
                     RunPlan::Scheduled {
-                        schedule: self.schedule_plan,
+                        schedule: self.schedule_plan.clone(),
                         actions,
                         wall_clock: Arc::clone(&self.wall_clock),
                         grace_secs: 60,
