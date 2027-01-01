@@ -27,8 +27,8 @@
     if (heroShot) {
       heroShot.src = isLight ? "./assets/otto-light-hero.png" : "./assets/otto-dark-hero.png";
       heroShot.alt = isLight
-        ? "Otto running on Windows in light mode showing profiles, actions, inline editor, and activity log"
-        : "Otto running on Windows in dark mode showing profiles, actions, inline editor, and activity log";
+        ? "Otto v0.5.0 running on Windows in light mode showing profiles, contextual mode strip, actions, inline editor, and activity log"
+        : "Otto v0.5.0 running on Windows in dark mode showing profiles, contextual mode strip, actions, inline editor, and activity log";
     }
     setInspectorShot(theme);
   }
@@ -186,20 +186,20 @@
      ------------------------------------------------------------------------ */
   const regionCopy = {
     profiles: {
-      title: "Profiles & drag-and-drop sidebar",
-      copy: "Organize separate automation sets with rename, duplicate, drag-and-drop reordering, starter templates, Undo/Redo, and JSON import/export. Saved atomically with automatic .bak recovery."
+      title: "Profiles, hotkeys & tray switching",
+      copy: "Organize separate automation sets with per-profile Target App rules, optional profile-specific global hotkeys, drag-and-drop reordering, and quick switching from the system tray submenu. Saved atomically with 3-copy rolling .bak backups."
     },
     actions: {
-      title: "Action list & inline editor",
-      copy: "Configure keyboard chords across 121 key identities, 5 mouse buttons, fixed/relative coordinates, hold durations up to 1 hour, and Before/After chaining—with a focused key-capture popup."
+      title: "Action list, Mode Strip & inline editor",
+      copy: "Filter all 121 keys in the searchable picker, choose Tap / Down / Up modes or interpolated Mouse Drag, attach On start / On completion / After elapsed or Before/After triggers, and use custom Dark/Light right-click context menus."
     },
     guards: {
-      title: "Smart guards & global hotkeys",
-      copy: "Scope automation to a Target App window or Pixel Color condition without global hooks. Control runs anywhere with customizable RegisterHotKey bindings (default F8 / F9)."
+      title: "Smart guards, window-close stop & hotkeys",
+      copy: "Scope each profile to a Target App with optional stop-on-window-close (EnumWindows) or Pixel Color condition—zero global hooks. Control runs via F8 / F9 or per-profile RegisterHotKey bindings, plus opt-in keep-awake and floating running pill."
     },
     log: {
-      title: "Bounded FIFO activity log",
-      copy: "Inspect lifecycle transitions, dispatches, skipped ticks, and validation warnings in real time. Typed Unicode text is never written to the log."
+      title: "Cascadia Mono bounded FIFO activity log",
+      copy: "Inspect lifecycle transitions, dispatches, skipped ticks, window-close stops, and validation warnings in real time. Typed Unicode text is never written to the log."
     }
   };
 
@@ -249,6 +249,7 @@
     space: { label: "Space", held: "Space", interval: 1800, hold: 250, releaseOrder: "Space" },
     chord: { label: "Ctrl+Shift+S", held: "Ctrl + Shift + S", interval: 2400, hold: 700, releaseOrder: "S → Shift → Ctrl" },
     click: { label: "Left Click (960, 540)", held: "Left Button", interval: 2000, hold: 200, releaseOrder: "Left Button (cursor restored)" },
+    drag: { label: "Mouse Drag (200,300 → 720,540)", held: "Left Button (dragging)", interval: 2600, hold: 650, releaseOrder: "Left Button (mid-drag cleanup)" },
     chain: { label: "Space → Enter", held: "Space, then Enter", interval: 2200, hold: 300, releaseOrder: "Enter → Space" }
   };
 

@@ -4,9 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Otto — Lightweight, offline Windows keyboard and mouse automation</title>
-  <meta name="description" content="Otto automates repetitive keyboard presses, shortcuts, mouse clicks, scrolls, and timed sequences on Windows. Single 842 KiB offline Rust executable with native Win32 UI." />
-  <meta property="og:title" content="Otto — Desktop automation in 842 KiB" />
-  <meta property="og:description" content="Lightweight, offline keyboard and mouse automation for Windows 10 and 11. Single standalone Otto.exe, zero telemetry, no admin rights." />
+  <meta name="description" content="Otto automates repetitive keyboard presses, shortcuts, mouse clicks, drags, scrolls, and timed sequences on Windows. Single 0.98 MiB offline Rust executable with native Win32 UI." />
+  <meta property="og:title" content="Otto — Desktop automation under 1 MiB" />
+  <meta property="og:description" content="Lightweight, offline keyboard and mouse automation for Windows 10 and 11. Single standalone Otto.exe (0.98 MiB), zero telemetry, no admin rights." />
   <meta property="og:type" content="website" />
   <meta property="og:image" content="./assets/otto-dark-hero.png" />
   <link rel="icon" type="image/png" href="./assets/otto-app-icon-compact.png" />
@@ -75,9 +75,9 @@
     <!-- 1. OPENING / HERO -->
     <section id="top" class="chapter chapter-hero is-active" data-chapter="Overview">
       <div class="hero-copy">
-        <h1 class="ts-title hero-title">Desktop automation in 842 KiB.</h1>
+        <h1 class="ts-title hero-title">Desktop automation under 1 MiB.</h1>
         <p class="hero-lead">
-          Otto automates repetitive keyboard presses, shortcuts, mouse clicks, scrolls, and timed sequences on Windows. It ships as one offline Rust executable with a native Win32 interface—no runtime installer, no browser engine, and no administrator rights.
+          Otto automates repetitive keyboard presses, shortcuts, mouse clicks, drags, scrolls, and timed sequences on Windows. It ships as one 0.98 MiB offline Rust executable with a native Win32 interface—no runtime installer, no browser engine, and no administrator rights.
         </p>
         <div class="hero-actions">
           <a class="ts-button" href="https://github.com/yoonalexander/Otto/releases/latest" target="_blank" rel="noopener noreferrer">Download Otto.exe</a>
@@ -85,7 +85,7 @@
           <a class="text-action" href="https://github.com/yoonalexander/Otto" target="_blank" rel="noopener noreferrer">Source on GitHub</a>
         </div>
         <p class="hero-meta">
-          <span>v0.1.0</span>
+          <span>v0.5.0</span>
           <span>Windows 10 22H2 / Windows 11 (x64)</span>
           <span>MIT License</span>
           <span>Zero telemetry</span>
@@ -98,12 +98,12 @@
           src="./assets/otto-dark-hero.png"
           width="1152"
           height="784"
-          alt="Otto running on Windows in dark mode showing profiles, actions, inline editor, and activity log"
+          alt="Otto v0.5.0 running on Windows in dark mode showing profiles, contextual mode strip, actions, inline editor, and activity log"
           fetchpriority="high"
         />
         <figcaption class="frame-caption">
-          <span>Native Win32 workspace with profiles, inline action editor, guards, and bounded activity log.</span>
-          <span class="caption-spec">251 ms cold start · 16.84 MB idle RAM</span>
+          <span>Native Win32 workspace with profiles, contextual mode strip, inline action editor, guards, and bounded activity log.</span>
+          <span class="caption-spec">0.98 MiB · 219 ms cold start · 19.65 MB idle RAM</span>
         </figcaption>
       </figure>
     </section>
@@ -139,6 +139,7 @@
                 <option value="space">Space — Keyboard tap</option>
                 <option value="chord">Ctrl+Shift+S — Held keyboard chord</option>
                 <option value="click">Left Click (Fixed 960, 540) — Restore cursor</option>
+                <option value="drag">Mouse Drag (200,300 → 720,540) — Interpolated</option>
                 <option value="chain">Space → After #1: Enter — Action chain</option>
               </select>
             </div>
@@ -211,7 +212,7 @@
       <div class="chapter-header">
         <h2 class="ts-title chapter-title">One window, zero browser engine</h2>
         <p class="chapter-lead">
-          Drawn directly with Win32 and GDI+. Inspect the real Dark and Light themes and explore each workspace region.
+          Drawn directly with Win32 and GDI+, set in Segoe UI Variable Text and Cascadia Mono, with a zero-lag dual-DIB Dark/Light theme cross-fade and custom right-click menus.
         </p>
       </div>
 
@@ -242,9 +243,9 @@
             <div class="inspector-highlight" id="inspector-highlight" data-region="profiles" aria-hidden="true"></div>
           </div>
           <div class="inspector-detail" id="inspector-detail" aria-live="polite">
-            <h3 class="detail-title" id="inspector-title">Profiles &amp; drag-and-drop sidebar</h3>
+            <h3 class="detail-title" id="inspector-title">Profiles, hotkeys &amp; tray switching</h3>
             <p class="detail-copy" id="inspector-copy">
-              Organize separate automation sets with rename, duplicate, drag-and-drop reordering, starter templates, Undo/Redo, and JSON import/export. Saved atomically with automatic .bak recovery.
+              Organize separate automation sets with per-profile Target App rules, optional profile-specific global hotkeys, drag-and-drop reordering, and quick switching from the system tray submenu. Saved atomically with 3-copy rolling .bak backups.
             </p>
           </div>
         </div>
@@ -263,24 +264,25 @@
       <div class="spec-tabs" role="tablist" aria-label="Feature categories">
         <button type="button" class="spec-tab is-active" role="tab" aria-selected="true" aria-controls="panel-keyboard" id="tab-keyboard">Keyboard</button>
         <button type="button" class="spec-tab" role="tab" aria-selected="false" aria-controls="panel-mouse" id="tab-mouse">Mouse</button>
-        <button type="button" class="spec-tab" role="tab" aria-selected="false" aria-controls="panel-modes" id="tab-modes">Modes &amp; chaining</button>
+        <button type="button" class="spec-tab" role="tab" aria-selected="false" aria-controls="panel-modes" id="tab-modes">Modes &amp; scheduling</button>
         <button type="button" class="spec-tab" role="tab" aria-selected="false" aria-controls="panel-guards" id="tab-guards">Smart guards</button>
+        <button type="button" class="spec-tab" role="tab" aria-selected="false" aria-controls="panel-system" id="tab-system">Tray &amp; settings</button>
       </div>
 
       <div class="spec-panels">
         <div class="spec-panel" id="panel-keyboard" role="tabpanel" aria-labelledby="tab-keyboard">
           <dl class="spec-ledger">
             <div class="spec-row">
-              <dt>121 keyboard identities</dt>
-              <dd>Letters, digits, F1–F24, navigation, system keys, numpad, OEM punctuation, multimedia keys, and distinct left/right modifiers.</dd>
+              <dt>121 identities &amp; searchable picker</dt>
+              <dd>Letters, digits, F1–F24, navigation, system keys, numpad, OEM punctuation, multimedia keys, and distinct left/right modifiers. Type directly in the key dropdown to filter instantaneously.</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Tap, Key Down &amp; Key Up modes</dt>
+              <dd>Send standard taps, interruptible holds up to 1 hour, or explicit <code>Down</code> / <code>Up</code> actions. Conservative held-input tracking prevents double-presses and releases everything in reverse order on Stop or Pause.</dd>
             </div>
             <div class="spec-row">
               <dt>Canonical key chords</dt>
               <dd>Modifiers press in deterministic Ctrl → Shift → Alt → Win order and release in exact reverse. Duplicate or conflicting left/right modifiers are rejected before launch.</dd>
-            </div>
-            <div class="spec-row">
-              <dt>Interruptible holds</dt>
-              <dd>Zero-hold taps or continuous holds up to 1 hour. Every hold waits on a condition variable—never a blocking sleep—so Stop interrupts in microseconds.</dd>
             </div>
             <div class="spec-row">
               <dt>Privacy-safe text typing</dt>
@@ -296,16 +298,16 @@
               <dd>Left, Right, Middle, X1 (Mouse 4), and X2 (Mouse 5) with multi-click, scrolling, and interruptible button holds.</dd>
             </div>
             <div class="spec-row">
-              <dt>Virtual-desktop coordinates</dt>
-              <dd>Click at current cursor position, fixed physical coordinates (including negative-origin secondary monitors), or relative pixel offsets.</dd>
+              <dt>Mouse Drag-and-Drop</dt>
+              <dd>Move to start, press button, smoothly interpolate across 1–200 steps (up to 60 s), and release—with strict held-button tracking and clean mid-drag cancel recovery.</dd>
             </div>
             <div class="spec-row">
-              <dt>Visual position picker</dt>
-              <dd>Topmost crosshair overlay spans your multi-monitor desktop to capture coordinates cleanly. Automatically revalidates on <code>WM_DISPLAYCHANGE</code> and never silently redirects to another monitor.</dd>
+              <dt>Virtual-desktop &amp; visual picker</dt>
+              <dd>Click at current cursor, fixed physical coordinates (including negative-origin secondary monitors), or relative offsets. Topmost crosshair picker revalidates on <code>WM_DISPLAYCHANGE</code> and never silently redirects.</dd>
             </div>
             <div class="spec-row">
               <dt>Smart cursor restore</dt>
-              <dd>Optional <code>restore_cursor</code> returns the pointer after a fixed click only if you haven't moved the mouse yourself.</dd>
+              <dd>Optional <code>restore_cursor</code> returns the pointer after a fixed click or drag only if you haven't moved the mouse yourself.</dd>
             </div>
           </dl>
         </div>
@@ -313,20 +315,20 @@
         <div class="spec-panel" id="panel-modes" role="tabpanel" aria-labelledby="tab-modes" hidden>
           <dl class="spec-ledger">
             <div class="spec-row">
-              <dt>Drift-free Interval mode</dt>
-              <dd>Computes deadlines on a monotonic grid (<code>D_n = start + n × interval</code>). Verified over 8 simulated hours (28,800 ticks) with zero accumulated drift and no missed-tick burst catch-up.</dd>
+              <dt>Interval, Sequence &amp; Mode Strip</dt>
+              <dd>Drift-free monotonic Interval grid (<code>D_n = start + n × interval</code>) and ordered Sequence mode (<code>Infinite</code>, <code>Once</code>, or <code>Count</code>), configured through the contextual Mode Settings Strip.</dd>
             </div>
             <div class="spec-row">
-              <dt>Sequence &amp; Scheduled modes</dt>
-              <dd>Run ordered steps once, N times, or continuously, or trigger on calendar schedules (<code>Once</code>, <code>Daily</code>, <code>Weekdays</code>) that handle DST and sleep safely.</dd>
+              <dt>Custom weekdays &amp; multiple times</dt>
+              <dd>Scheduled mode supports <code>Once</code>, <code>Daily</code>, <code>Weekdays</code>, custom weekday masks (e.g., <code>Mon,Wed,Fri</code> or <code>MWF</code>), and multiple comma-separated daily times with DST and missed-run safety.</dd>
             </div>
             <div class="spec-row">
-              <dt>Before / After chaining</dt>
-              <dd>Attach follow-up or prerequisite actions with optional millisecond delays. Built-in graph cycle detection prevents infinite trigger loops.</dd>
+              <dt>Lifecycle &amp; chained triggers</dt>
+              <dd>Combine <code>Before</code> / <code>After</code> chaining (with cycle detection) with <code>On start</code>, <code>On completion</code> (natural finishes only), and <code>After elapsed</code> (1 ms – 24 h) triggers.</dd>
             </div>
             <div class="spec-row">
-              <dt>Execution limits</dt>
-              <dd>Optional startup countdown, maximum run count, maximum duration, and immediate-first execution per profile.</dd>
+              <dt>Stable Action IDs &amp; limits</dt>
+              <dd>Persistent <code>ActionId</code>s survive reordering and edits. Supports startup countdown, max runs, max duration, and immediate-first execution.</dd>
             </div>
           </dl>
         </div>
@@ -334,20 +336,41 @@
         <div class="spec-panel" id="panel-guards" role="tabpanel" aria-labelledby="tab-guards" hidden>
           <dl class="spec-ledger">
             <div class="spec-row">
-              <dt>Target App focus guard</dt>
-              <dd>Restricts actions to a specific foreground application without installing any global Windows hooks, with optional window-relative coordinates.</dd>
+              <dt>Per-profile Target App &amp; close guard</dt>
+              <dd>Scope each profile to a specific foreground app without global hooks. Optional <strong>Stop if target window closes</strong> (read-only <code>EnumWindows</code>) aborts cleanly and releases held inputs if the target exits.</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Profile-specific global hotkeys</dt>
+              <dd>Bind a dedicated <code>RegisterHotKey</code> shortcut to any profile to switch while Idle, with collision checks against <code>F8</code>, <code>F9</code>, and other profiles.</dd>
             </div>
             <div class="spec-row">
               <dt>Pixel Color condition</dt>
               <dd>Samples a chosen screen coordinate before firing so an action only dispatches when the expected pixel color is present.</dd>
             </div>
             <div class="spec-row">
-              <dt>Sleep &amp; session-lock stop</dt>
-              <dd>Listens to <code>WM_POWERBROADCAST</code> and <code>WM_WTSSESSION_CHANGE</code> to stop active automation when Windows sleeps or locks—and never auto-restarts on wake.</dd>
+              <dt>Sleep, lock &amp; single-instance guards</dt>
+              <dd>Stops active runs on Windows sleep or session lock (never auto-restarts on wake) and blocks duplicate instances from competing over hotkeys or held keys.</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div class="spec-panel" id="panel-system" role="tabpanel" aria-labelledby="tab-system" hidden>
+          <dl class="spec-ledger">
+            <div class="spec-row">
+              <dt>Quick tray profile switching</dt>
+              <dd>Right-click Otto's system tray icon to switch across up to 64 profiles from the <code>Profiles</code> submenu (safely disabled while running).</dd>
             </div>
             <div class="spec-row">
-              <dt>Single-instance protection</dt>
-              <dd>Prevents duplicate instances from competing over hotkeys, profiles, or held keys.</dd>
+              <dt>Keep computer awake while running</dt>
+              <dd>Opt-in Settings toggle uses <code>SetThreadExecutionState</code> strictly while <code>Running</code> and automatically clears on Pause, Stop, Fault, or Exit.</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Floating running indicator pill</dt>
+              <dd>Opt-in click-through, non-activating top-right badge showing <code>Running · F9 Stop</code> or <code>Paused · F9 Stop</code> matching your theme—zero timers, zero idle CPU.</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Settings &amp; rolling backups</dt>
+              <dd>Unified Settings dialog persists Dark/Light theme and tray behavior, adds full-config <code>Export all…</code> / <code>Import all…</code>, and maintains 3-copy rolling <code>.bak</code> backups.</dd>
             </div>
           </dl>
         </div>
@@ -367,7 +390,7 @@
         <div class="safety-block">
           <h3>Zero global keyboard or mouse hooks</h3>
           <p>
-            Otto registers <kbd>F8</kbd> (Start/Pause/Resume) and <kbd>F9</kbd> (Emergency Stop) via Win32 <code>RegisterHotKey</code> on a dedicated message thread. It never installs <code>WH_KEYBOARD_LL</code> or <code>WH_MOUSE_LL</code> hooks, so it cannot spy on unrelated typing or slow down system input.
+            Otto registers <kbd>F8</kbd> (Start/Pause/Resume), <kbd>F9</kbd> (Emergency Stop), and optional per-profile shortcuts via Win32 <code>RegisterHotKey</code> on a dedicated message thread—and never drops Emergency Stop on partial failure. No <code>WH_KEYBOARD_LL</code> or <code>WH_MOUSE_LL</code> hooks are ever installed.
           </p>
         </div>
 
@@ -397,9 +420,9 @@
     <!-- 6. MEASURED BENCHMARKS & AUDIT -->
     <section id="benchmarks" class="chapter" data-chapter="Benchmarks">
       <div class="chapter-header">
-        <h2 class="ts-title chapter-title">Measured on v0.1.0, never estimated</h2>
+        <h2 class="ts-title chapter-title">Measured on v0.5.0, never estimated</h2>
         <p class="chapter-lead">
-          Every figure below was measured directly against the v0.1.0 release build on Windows x64. We treat bloat as a bug.
+          Every figure below was measured directly against the v0.5.0 release build on Windows x64. We treat bloat as a bug.
         </p>
       </div>
 
@@ -407,12 +430,12 @@
         <div class="metric-row">
           <div class="metric-label">
             <strong>Release binary</strong>
-            <span>Single standalone Otto.exe</span>
+            <span>Single standalone Otto.exe (1,029,632 bytes)</span>
           </div>
           <div class="metric-bar-wrap" aria-hidden="true">
-            <div class="metric-bar" style="--fill: 8.4%;"></div>
+            <div class="metric-bar" style="--fill: 9.8%;"></div>
           </div>
-          <div class="metric-value mono">842.0 KiB</div>
+          <div class="metric-value mono">0.98 MiB</div>
         </div>
 
         <div class="metric-row">
@@ -421,9 +444,9 @@
             <span>Launch to MainWindowHandle</span>
           </div>
           <div class="metric-bar-wrap" aria-hidden="true">
-            <div class="metric-bar" style="--fill: 25.1%;"></div>
+            <div class="metric-bar" style="--fill: 21.9%;"></div>
           </div>
-          <div class="metric-value mono">251 ms</div>
+          <div class="metric-value mono">219 ms</div>
         </div>
 
         <div class="metric-row">
@@ -432,9 +455,9 @@
             <span>Visible window WorkingSet64</span>
           </div>
           <div class="metric-bar-wrap" aria-hidden="true">
-            <div class="metric-bar" style="--fill: 56.1%;"></div>
+            <div class="metric-bar" style="--fill: 65.5%;"></div>
           </div>
-          <div class="metric-value mono">16.84 MB</div>
+          <div class="metric-value mono">19.65 MB</div>
         </div>
 
         <div class="metric-row">
@@ -443,9 +466,9 @@
             <span>Max latency across 20 mid-hold cancels</span>
           </div>
           <div class="metric-bar-wrap" aria-hidden="true">
-            <div class="metric-bar" style="--fill: 4%;"></div>
+            <div class="metric-bar" style="--fill: 2.5%;"></div>
           </div>
-          <div class="metric-value mono">21 µs</div>
+          <div class="metric-value mono">7 µs</div>
         </div>
 
         <div class="metric-row">
@@ -454,15 +477,26 @@
             <span>Max acknowledgement / held-input release</span>
           </div>
           <div class="metric-bar-wrap" aria-hidden="true">
-            <div class="metric-bar" style="--fill: 9%;"></div>
+            <div class="metric-bar" style="--fill: 5%;"></div>
           </div>
-          <div class="metric-value mono">167 µs / 20 µs</div>
+          <div class="metric-value mono">28 µs / 21 µs</div>
+        </div>
+
+        <div class="metric-row">
+          <div class="metric-label">
+            <strong>Automated test suite</strong>
+            <span>Unit, latency, smoke &amp; 8-hour simulated soak</span>
+          </div>
+          <div class="metric-bar-wrap" aria-hidden="true">
+            <div class="metric-bar metric-bar-pass" style="--fill: 100%;"></div>
+          </div>
+          <div class="metric-value mono">246 passed, 0 failed</div>
         </div>
 
         <div class="metric-row">
           <div class="metric-label">
             <strong>Dependency audit</strong>
-            <span>cargo audit 0.23.0 across 16 crates</span>
+            <span>windows = "0.62.2" only · cargo audit (16 crates)</span>
           </div>
           <div class="metric-bar-wrap" aria-hidden="true">
             <div class="metric-bar metric-bar-pass" style="--fill: 100%;"></div>
@@ -491,7 +525,7 @@
           <dl class="path-list">
             <div>
               <dt>Default mode</dt>
-              <dd><code>%LOCALAPPDATA%\Otto\config.json</code></dd>
+              <dd><code>%LOCALAPPDATA%\Otto\config.json</code> with automatic 3-copy rolling <code>.bak</code> backups and full-config <code>Export all…</code> / <code>Import all…</code> in Settings.</dd>
             </div>
             <div>
               <dt>Portable mode</dt>
@@ -520,6 +554,26 @@
             <pre><code>.\scripts\check.ps1</code></pre>
             <button type="button" class="copy-btn" data-copy=".\scripts\check.ps1" aria-label="Copy verification command">Copy</button>
           </div>
+
+          <h3>Shipped through v0.5.0</h3>
+          <dl class="release-list">
+            <div>
+              <dt><a href="https://github.com/yoonalexander/Otto/blob/main/docs/RELEASE_NOTES_v0.5.0.md" target="_blank" rel="noopener noreferrer">v0.5.0</a></dt>
+              <dd>Tray <code>Profiles</code> submenu, custom weekday masks &amp; multiple daily times, keep computer awake, opt-in floating running pill, full config backup &amp; 3-copy rolling <code>.bak</code>.</dd>
+            </div>
+            <div>
+              <dt><a href="https://github.com/yoonalexander/Otto/blob/main/docs/RELEASE_NOTES_v0.4.0.md" target="_blank" rel="noopener noreferrer">v0.4.0</a></dt>
+              <dd>Target window-close stop guard (<code>EnumWindows</code>), profile-specific global hotkeys, and persisted per-profile Target App rules.</dd>
+            </div>
+            <div>
+              <dt><a href="https://github.com/yoonalexander/Otto/blob/main/docs/RELEASE_NOTES_v0.3.0.md" target="_blank" rel="noopener noreferrer">v0.3.0</a></dt>
+              <dd>Stable <code>ActionId</code>s, searchable 121-key picker, custom Dark/Light right-click context menus, and dedicated Settings dialog.</dd>
+            </div>
+            <div>
+              <dt><a href="https://github.com/yoonalexander/Otto/blob/main/docs/RELEASE_NOTES_v0.2.0.md" target="_blank" rel="noopener noreferrer">v0.2.0</a></dt>
+              <dd>Mouse Drag-and-Drop, explicit Key Down/Up modes, <code>On start</code> / <code>On completion</code> / <code>After elapsed</code> triggers, contextual Mode Strip, Segoe UI Variable + Cascadia Mono, dual-DIB theme cross-fade.</dd>
+            </div>
+          </dl>
         </div>
       </div>
     </section>
@@ -528,27 +582,27 @@
     <section id="download" class="chapter chapter-download" data-chapter="Download">
       <div class="download-box">
         <div class="download-head">
-          <h2 class="ts-title chapter-title">Download Otto v0.1.0</h2>
+          <h2 class="ts-title chapter-title">Download Otto v0.5.0</h2>
           <p class="chapter-lead">
-            Windows 10 22H2 and Windows 11 (x64). Free and MIT-licensed.
+            Windows 10 22H2 and Windows 11 (x64). Free and MIT-licensed. All v0.1.0–v0.4.0 configs load unchanged.
           </p>
         </div>
 
         <div class="download-actions">
-          <a class="ts-button" href="https://github.com/yoonalexander/Otto/releases/latest" target="_blank" rel="noopener noreferrer">Download Otto.exe (842 KiB)</a>
-          <a class="ts-button ts-button-secondary" href="https://github.com/yoonalexander/Otto/releases/latest" target="_blank" rel="noopener noreferrer">Portable ZIP (425 KiB)</a>
+          <a class="ts-button" href="https://github.com/yoonalexander/Otto/releases/latest" target="_blank" rel="noopener noreferrer">Download Otto.exe (0.98 MiB)</a>
+          <a class="ts-button ts-button-secondary" href="https://github.com/yoonalexander/Otto/releases/latest" target="_blank" rel="noopener noreferrer">Portable ZIP (491 KiB)</a>
         </div>
 
         <div class="checksums">
           <div class="checksum-row">
             <span class="checksum-file">Otto.exe · SHA-256</span>
-            <code class="checksum-hash">210594E64602FAA9C7379506A649127AC206EFDBFF8D21C1E4BF33933B8DBDA8</code>
-            <button type="button" class="copy-btn" data-copy="210594E64602FAA9C7379506A649127AC206EFDBFF8D21C1E4BF33933B8DBDA8">Copy</button>
+            <code class="checksum-hash">A33354F9878B9FA2857D5F8910FA4ECC4A13E5C9E50AD5BF0A2E72435673CB3F</code>
+            <button type="button" class="copy-btn" data-copy="A33354F9878B9FA2857D5F8910FA4ECC4A13E5C9E50AD5BF0A2E72435673CB3F">Copy</button>
           </div>
           <div class="checksum-row">
-            <span class="checksum-file">Otto-v0.1.0-windows-x64.zip · SHA-256</span>
-            <code class="checksum-hash">E714C5D0645227A11712C58E809ED61E96B47DD0C34410BA1E1718AAC4A81208</code>
-            <button type="button" class="copy-btn" data-copy="E714C5D0645227A11712C58E809ED61E96B47DD0C34410BA1E1718AAC4A81208">Copy</button>
+            <span class="checksum-file">Otto-v0.5.0-windows-x64.zip · SHA-256</span>
+            <code class="checksum-hash">40DAAD521B9C9B5EA4C96CD49BD02637967ED9D878A7B97C52E96522963B5389</code>
+            <button type="button" class="copy-btn" data-copy="40DAAD521B9C9B5EA4C96CD49BD02637967ED9D878A7B97C52E96522963B5389">Copy</button>
           </div>
         </div>
       </div>
@@ -559,7 +613,7 @@
   <footer class="site-footer">
     <div class="site-footer-inner">
       <div class="footer-brand">
-        <span>Otto v0.1.0</span>
+        <span>Otto v0.5.0</span>
         <span class="footer-sep">·</span>
         <span>MIT License</span>
       </div>
@@ -567,7 +621,7 @@
         <a href="https://github.com/yoonalexander/Otto/blob/main/FEATURES.md" target="_blank" rel="noopener noreferrer">Features</a>
         <a href="https://github.com/yoonalexander/Otto/blob/main/docs/BENCHMARKS.md" target="_blank" rel="noopener noreferrer">Benchmarks</a>
         <a href="https://github.com/yoonalexander/Otto/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture</a>
-        <a href="https://github.com/yoonalexander/Otto/blob/main/docs/RELEASE_NOTES_v0.1.0.md" target="_blank" rel="noopener noreferrer">Release Notes</a>
+        <a href="https://github.com/yoonalexander/Otto/blob/main/docs/RELEASE_NOTES_v0.5.0.md" target="_blank" rel="noopener noreferrer">Release Notes</a>
         <a href="https://github.com/yoonalexander/Otto/issues" target="_blank" rel="noopener noreferrer">Issues</a>
         <a href="./vendor/OFL.txt">Font License</a>
       </nav>

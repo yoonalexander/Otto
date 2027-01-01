@@ -996,6 +996,43 @@ html[data-theme="light"] .theme-icon-sun { display: none; }
   color: var(--ink-muted);
 }
 
+.release-list {
+  margin: 0;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.release-list > div {
+  display: grid;
+  grid-template-columns: 3.75rem minmax(0, 1fr);
+  gap: 0.25rem 0.75rem;
+  align-items: baseline;
+}
+
+.release-list dt {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.release-list dt a {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  text-decoration-color: var(--line-strong);
+}
+
+.release-list dt a:hover,
+.release-list dt a:focus-visible {
+  text-decoration-color: var(--ink);
+}
+
+.release-list dd {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--ink-muted);
+  line-height: 1.5;
+}
+
 .install-note {
   margin: 0 0 0.6rem;
   font-size: 0.9rem;
